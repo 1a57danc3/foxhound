@@ -538,6 +538,9 @@ pub fn emit(
     let exact_only = matches!(&original, Err(ShaderError::Unsupported { what, .. }) if *what == lower::MASK_ELSEWHERE);
     if stuck && native.stage == HwStage::Cs && native.wave64 && lower::host_max_wave() == 32 {
         let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
+        if why {
+            eprintln!("WAVE64-SHADER digest={:02x?}", c.digest);
+        }
         let report = |what: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| {
             if why {
                 match r {
@@ -624,12 +627,9 @@ pub fn emit(
         let wide_option = std::env::var_os("VICTORY_WAVE_WIDE");
         // Both archived kernels use one logical wave per group and have
         // validated wave32 PSOs on RTX. Explicit policy wins.
-        // The volumetric light's two tiled programs (plain
-        // and with local lights, the game, build the supported build) are of that shape too: groups of 64,
-        // an LDS read and write in one lane-branch region, so no other form translates
-        // them on 32-lane hosts and their dispatches were dropped (no volumetric light
-        // or fog on NVIDIA). Widened, they translate (4 and 7 branches taken wave-wide).
-        // The underwater one likewise (29 branches).
+        // Four volumetric kernels of the title also
+        // have LDS reads and writes in a single lane-branch region. Keep
+        // this digest-scoped: independent half-waves can't exchange there.
         // A heap defragmentation program (groups of 128) holds two console waves, which walk the heap
         // each its own way: their host waves meet per console wave ([`widen`]). (A
         // collection program of groups of 1024 does not fit that way: its own LDS
@@ -942,7 +942,11 @@ fn emit_program(
     });
     let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
     match again {
-        Ok((shader, Some(w))) if w <= *wave => {
+        // A host-loop retry that still needs wave64 on a wave32 host did
+        // not solve the original lowering failure. Preserve the original
+        // LDS/exchange block IDs so widen() can widen their enclosing guest
+        // branches rather than concluding that there is nothing to widen.
+        Ok((shader, Some(w))) if w <= *wave && w <= lower::host_max_wave() => {
             if why {
                 eprintln!("WAVE-LOOPS {} loop branches taken by each host wave together", loops.len());
             }
