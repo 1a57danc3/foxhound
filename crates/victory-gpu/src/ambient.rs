@@ -70,27 +70,82 @@ pub(crate) enum Role {
     Miss,
 }
 
+/// A program's name in the title's shader container, kept as its length and
+/// FNV-1a hash only: no names of the title are in this repository. Every name
+/// looked for starts with the compute prefix `CS_`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Name {
+    pub len: usize,
+    pub fnv: u64,
+}
+
+/// FNV-1a, 64 bits.
+pub(crate) const fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let mut i = 0;
+    while i < bytes.len() {
+        h = (h ^ bytes[i] as u64).wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    h
+}
+
+/// The places in `container` where `name` starts.
+pub(crate) fn starts(container: &[u8], name: Name) -> impl Iterator<Item = usize> + '_ {
+    container
+        .windows(3)
+        .enumerate()
+        .filter(|(_, w)| *w == b"CS_")
+        .map(|(at, _)| at)
+        .filter(move |&at| container.get(at..at + name.len).is_some_and(|w| fnv1a(w) == name.fnv))
+}
+
+/// Whether `container` holds `name` anywhere.
+pub(crate) fn holds(container: &[u8], name: Name) -> bool {
+    starts(container, name).next().is_some()
+}
+
+/// The names the stand-in follows.
+struct Names {
+    resolve: Name,
+    radiance: Name,
+    air: Name,
+    /// Followed by the eight hex digits of a variant's hash and `_`.
+    miss: Name,
+}
+
+const TITLE: Names = Names {
+    resolve: Name { len: 31, fnv: 0x29db_9b1e_7101_035a },
+    radiance: Name { len: 27, fnv: 0xbf86_bed2_7f1e_1975 },
+    air: Name { len: 41, fnv: 0x5e42_4180_d956_b43c },
+    miss: Name { len: 11, fnv: 0x7471_fc99_f17a_0d35 },
+};
+
 /// The program's part in this, by its name in the container.
 pub(crate) fn role(container: &[u8]) -> Option<Role> {
-    let has = |name: &[u8]| container.windows(name.len()).any(|w| w == name);
-    if has(b"CS_Test_Resolve") {
+    role_in(container, &TITLE)
+}
+
+fn role_in(container: &[u8], names: &Names) -> Option<Role> {
+    if holds(container, names.resolve) {
         Some(Role::Resolve)
-    } else if has(b"CS_Test_Radiance") {
+    } else if holds(container, names.radiance) {
         Some(Role::Radiance)
-    } else if has(b"CS_Test_Air") {
+    } else if holds(container, names.air) {
         Some(Role::Air)
-    } else if is_miss(container) {
+    } else if is_miss(container, names.miss) {
         Some(Role::Miss)
     } else {
         None
     }
 }
 
-/// `CS_TestMiss_` and the eight hex digits of a variant's hash.
-fn is_miss(container: &[u8]) -> bool {
-    const NAME: &[u8] = b"CS_TestMiss_";
-    container.windows(NAME.len() + 9).any(|w| {
-        w.starts_with(NAME) && w[NAME.len()..NAME.len() + 8].iter().all(u8::is_ascii_hexdigit) && w[NAME.len() + 8] == b'_'
+/// The miss program's name, then the eight hex digits of a variant's hash and `_`.
+fn is_miss(container: &[u8], name: Name) -> bool {
+    starts(container, name).any(|at| {
+        container
+            .get(at + name.len..at + name.len + 9)
+            .is_some_and(|w| w[..8].iter().all(u8::is_ascii_hexdigit) && w[8] == b'_')
     })
 }
 
@@ -460,7 +515,9 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    if (any(isnan(found)) || any(isinf(found)) || any(found < 0.0)) found = 0.0;
     float3 was = unpack(light[p]);
+    if (any(isnan(was)) || any(isinf(was)) || any(was < 0.0)) was = 0.0;
     // Magenta/violet garbage the probes' memory held (green far under red and
     // blue): dropped, as VIctory-Belobug-AMD does (ambient.rs, "Filter magenta
     // garbage probes"). Seen on an RTX 5080 as a purple-blue glow on a lit
@@ -795,6 +852,14 @@ mod tests {
 
     #[test]
     fn roles_by_name() {
+        let name = |n: &[u8]| Name { len: n.len(), fnv: fnv1a(n) };
+        let names = Names {
+            resolve: name(b"CS_Test_Resolve"),
+            radiance: name(b"CS_Test_Radiance"),
+            air: name(b"CS_Test_Air"),
+            miss: name(b"CS_TestMiss_"),
+        };
+        let role = |c: &[u8]| role_in(c, &names);
         assert_eq!(role(b"..CS_Program36.."), Some(Role::Resolve));
         assert_eq!(role(b"..CS_Program35.."), Some(Role::Radiance));
         assert_eq!(role(b"CS_Program34"), Some(Role::Air));
@@ -802,6 +867,13 @@ mod tests {
         assert_eq!(role(b"..CS_Program33.."), Some(Role::Miss));
         assert_eq!(role(b"..CS_Program31.."), None);
         assert_eq!(role(b"..CS_Program15.."), None);
+        assert_eq!(role(b"..CS_Program32"), None);
+    }
+
+    #[test]
+    fn fnv1a_is_the_64_bit_one() {
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"CS_Test_Air"), 0xf200_1d5a_9a36_765f);
     }
 
     /// The keep and raise as they act on the light, frame after frame, for
