@@ -506,7 +506,7 @@ namespace Foxhound
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
-            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY",
+            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -572,7 +572,13 @@ namespace Foxhound
             // for 1, 3 and 4), borderless full screen, and frames shown at the next refresh, so its capture of the
             // window gets whole frames.
             // AMD FSR 3 frame generation (the layer checks AMD's signatures; without the files it stays off and says so).
-            if (s.Get("framegen", "0") == "fsr") env["VICTORY_FSR_FRAMEGEN"] = "1";
+            if (s.Get("framegen", "0") == "fsr")
+            {
+                env["VICTORY_FSR_FRAMEGEN"] = "1";
+                // Generation kept inside the picture, the letterbox and binocular bars cleared (VIctory-NVIDIA 12e9a1c9).
+                env["VICTORY_FG_RECT"] = "auto";
+                env["VICTORY_FG_BARS_CLEAR"] = "1";
+            }
             if (s.Get("framegen", "0") == "lossless")
             {
                 // As in the one Lossless Scaling session that did not freeze the development PC (2026-11-30): a window
