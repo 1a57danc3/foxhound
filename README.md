@@ -27,7 +27,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
 
    | Setting | Choices |
    |---|---|
-   | Resolution | 1080p class (Series S profile: lightest, no DLSS), 1440p (Series X profile, the tested one), 4K (Series X profile) |
+   | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 4K (Series X profile) |
    | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
    | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
    | Display | Fullscreen (borderless), borderless window, window with a title bar |
@@ -37,6 +37,13 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    | Frame rate | 30 fps (the title's own), 40, 60 (see *What frame rate will I get?*) |
    | Process priority, Log, further switches | as named |
    | Layer build | Release, or Diagnostics if you built `victory-diag.exe` and put it beside the launcher: F2 then saves the frame being drawn for a bug hunt |
+
+   **DLSS and Frame Generation are greyed out** until the launcher knows where NVIDIA's Streamline SDK is.
+   NVIDIA's licence does not let us ship it, so you download it once: `streamline-sdk-v2.14.16.zip` from
+   <https://github.com/NVIDIA-RTX/Streamline/releases>, unpack it anywhere, then in the launcher window press the
+   button in the **Streamline folder** row and choose the unpacked folder (or its `bin\x64`, which holds
+   `sl.interposer.dll`). A folder named `streamline` beside `Foxhound.exe` is found without asking. No other
+   DLL is needed.
 
 5. Behind a loading screen the launcher translates the title's shaders (2 to 5 minutes, once per version of
    foxhound) and compiles the pipelines earlier runs asked for (seconds; minutes after an update of foxhound or
