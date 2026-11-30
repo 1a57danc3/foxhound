@@ -554,7 +554,7 @@ fn bury(finished: u64) {
     };
     // Dropped by a thread of their own (`VICTORY_BURY_ASIDE=0`: here, as
     // before). The caller is the thread that lands flights and tells the
-    // title the card is done: in one timeline its stage "read-backs,
+    // title the card is done: in run opt2-tl's timeline its stage "read-backs,
     // telling the title" took 15 to 27 ms ten times in 2.4 s with nothing of
     // its own parts inside (some 20,000 slot references a frame released
     // here, and host copies whose release frees their memory), and the
@@ -569,7 +569,7 @@ fn bury(finished: u64) {
     // before. (At the helpers' priority and with a bound of 40,000 the
     // caller's stalls were back, three or four of 17 to 25 ms in the same
     // 60 frames, and the frame's threads stood "woken, not running" longer:
-    // two runs. The bound is far now, the priority normal.)
+    // runs opt5-tl, opt6-w8. The bound is far now, the priority normal.)
     static ASIDE: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Vec<(u64, Retired)>>>>> = OnceLock::new();
     let aside = ASIDE.get_or_init(|| {
         if std::env::var_os("VICTORY_BURY_ASIDE").is_some_and(|v| v == "0") {
@@ -3653,14 +3653,13 @@ fn touches(ranges: &[(usize, usize)], from: usize, to: usize) -> bool {
 fn join_ranges(ranges: &mut Vec<(usize, usize)>, more: impl IntoIterator<Item = (usize, usize)>) {
     ranges.extend(more.into_iter().filter(|r| r.0 < r.1));
     ranges.sort_unstable();
-    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for &(from, to) in ranges.iter() {
-        match out.last_mut() {
-            Some(last) if from <= last.1 => last.1 = last.1.max(to),
-            _ => out.push((from, to)),
+    ranges.dedup_by(|next, previous| {
+        if next.0 <= previous.1 {
+            previous.1 = previous.1.max(next.1);
+            return true;
         }
-    }
-    *ranges = out;
+        false
+    });
 }
 
 /// Whether anything is in the air.
@@ -3991,7 +3990,7 @@ fn stale_of(
 /// this): the title's lists wait for memory values, which cuts a frame into
 /// some 29 parts, each prepared on its own: the write watch asked, the heaps'
 /// records, the title's bytes under the flights' writes, a list that sends
-/// what changed and one that compares. (In one run, 12 of 28 parts
+/// what changed and one that compares. (Run submit-1, an interior scene, 12 of 28 parts
 /// joined, eight at most: the thread works 51.4 ms a frame instead of 54.8, the
 /// frame is 0.6 to 3 ms shorter.) What differs here: the parts are taken
 /// off one queue's entries of the line (`crate::queue`), still go to the queue
@@ -6142,7 +6141,7 @@ impl Host {
             telling = match item {
                 Late::Run(mut flight) => {
                     last = flight.number;
-                    // (Spans of their own: one timeline had single
+                    // (Spans of their own: run opt1-ab's timeline had single
                     // frames of 22 and 45 ms in this stage, and nothing said
                     // in which part.)
                     {
@@ -9623,7 +9622,7 @@ fn ahead_of_writes() -> bool {
 /// Whether everything a submission refreshes is brought up to date in one go,
 /// on several threads, ahead of its steps (`VICTORY_REFRESH_FRONT=1`, and with
 /// `VICTORY_JOIN_PARTS`, which needs it; else in groups where the steps ask
-/// for it). Measured on its own at nothing (one run: refreshes 17.1 ms a
+/// for it). Measured on its own at nothing (run submit-1: refreshes 17.1 ms a
 /// frame without, 18.3 with).
 ///
 /// A submission's refreshes were done in up to five groups one after the other
