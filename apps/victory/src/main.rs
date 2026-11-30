@@ -3,6 +3,8 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+#[cfg(windows)]
+mod agility;
 mod census;
 mod inspect;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -153,6 +155,11 @@ enum Command {
     Replay(Box<replay::Replay>),
     /// Show the resolved configuration and check it.
     Config,
+    /// Fetch Microsoft's D3D12 Agility SDK runtime (`D3D12Core.dll`, from
+    /// nuget.org, kept only when Microsoft signed it) into `D3D12` beside
+    /// this program: Windows 10 needs it (see agility.rs).
+    #[cfg(windows)]
+    GetD3d12,
     /// Check NVIDIA Streamline, DLSS and DLSS Frame Generation on this PC
     /// without the title (`VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_MODE`,
     /// `VICTORY_DLSS_PRESET`): what loads and what this GPU supports; with
@@ -186,6 +193,9 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // Before anything uses Direct3D 12: the Agility SDK version it reads (agility.rs).
+    #[cfg(windows)]
+    agility::match_d3d12_core();
     victory_core::logging::init("info");
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
@@ -249,6 +259,8 @@ fn main() -> Result<()> {
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(*options),
         Command::Config => show_config(),
+        #[cfg(windows)]
+        Command::GetD3d12 => agility::get_d3d12(),
         #[cfg(windows)]
         Command::UpscalerCheck { output, device, present } => {
             let size = output
