@@ -389,11 +389,13 @@ pub(crate) fn noting() -> bool {
 
 /// Whether the presents go through FidelityFX's swap chain (frame generation
 /// can be switched while the title runs).
+#[allow(dead_code)] // no caller yet (FSR 3 frame generation port)
 pub(crate) fn live_swap_chain() -> bool {
     SWAP_CHAIN.load(Acquire)
 }
 
 /// Frames shown for each one rendered: 2 while frame generation runs.
+#[allow(dead_code)] // no caller yet (FSR 3 frame generation port)
 pub(crate) fn shown_per_frame() -> Option<u32> {
     (SWAP_CHAIN.load(Relaxed) && ON.load(Relaxed)).then_some(2)
 }

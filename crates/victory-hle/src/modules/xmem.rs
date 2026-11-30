@@ -751,7 +751,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
 }
 
 /// Page numbers count 4 KiB frames, so a 64 KiB page's is a multiple of
-/// 16: a title may keep them as 21-bit `number >> 4` and rebuild
+/// 16: the title keeps them as 21-bit `number >> 4` and rebuilds
 /// them with `<< 4` (128 GiB of pages at most).
 const FRAMES: usize = PAGE >> 12;
 
@@ -1616,9 +1616,9 @@ const GROUP: usize = 64;
 /// mapping takes little of the time, [`WIDE`] while the title streams as fast
 /// as its pages are mapped, [`Busy`]).
 ///
-/// shortcut: `auto` is not the default. Textures were there in time
-/// with it (one run), but where each call takes 0.3
-/// ms of something that only one at a time gets (until some point in play,
+/// shortcut: `auto` is not the default. The intro's diner was there in time
+/// with it (one run, textures-d3), but in an interior scene, where each call takes 0.3
+/// ms of something that only one at a time gets (until a step of the mission,
 /// after which it takes 0.01), 16 threads map no more pages than one, and the
 /// groups hold the mapping lock: 260 ms a frame against 125 (textures-d4, -d2).
 ///
@@ -2172,7 +2172,7 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
 /// GPU side's page-mapping copies read what the pool shows from our books
 /// alone. Each such view was a map (45 us) and later an unmap (110 us, the
 /// TLB shootdown), and a heavy scene's streaming thread spent 846 ms of 1.7 s
-/// in them (one timeline), on the frame's critical path.
+/// in them (timeline tl.120), on the frame's critical path.
 ///
 /// Page-mapping copies (`map_alias`) map as before: the GPU side reads the
 /// textures there. Mapping side by side (`VICTORY_MAP_THREADS` over 1)
@@ -2207,7 +2207,7 @@ const SOFT_COPIES: u8 = 2;
 /// guards' protection changes take too. In 143 s of run stream2: 445,503
 /// maps (20.1 s) and 349,175 unmaps (32.6 s); the title's 359,969 mapping
 /// calls took 23.8 s and its 3,294 page-mapping copies 33.7 s, one of them
-/// 467 ms of a frame of 608 (one timeline). A view kept in the books is
+/// 467 ms of a frame of 608 (timeline tl.120). A view kept in the books is
 /// one split of a placeholder the first time its addresses are used and no
 /// call after that.
 ///
@@ -3085,7 +3085,7 @@ mod tests {
         assert!(lazy(c));
         assert_eq!(map_pages(c, 3, std::ptr::null(), true), c);
         assert!(!lazy(c));
-        assert!(physical().views.get(&(c as usize)).is_none());
+        assert!(!physical().views.contains_key(&(c as usize)));
         assert_eq!(host(c), MEM_RESERVE);
         assert_eq!(map_pages(c, 3, pages.as_ptr(), false), c);
         // SAFETY: mapped.
@@ -3096,7 +3096,7 @@ mod tests {
         assert_eq!(map_pages(d, 3, pages.as_ptr(), true), d);
         assert_eq!(map_pages(at(d, 1), 1, std::ptr::null(), true), at(d, 1));
         assert!(lazy(d) && lazy(at(d, 2)));
-        assert!(physical().views.get(&(at(d, 1) as usize)).is_none());
+        assert!(!physical().views.contains_key(&(at(d, 1) as usize)));
         assert!(materialize(at(d, 2) as usize, 1));
         assert!(!lazy(at(d, 2)) && lazy(d));
         // SAFETY: mapped now.
@@ -3189,7 +3189,7 @@ mod tests {
         assert_eq!(read(heap, 1), ((true, 1), vec![2]));
         // Unmapped: gone, with no view of the host's ever there.
         assert!(alias_as((heap + PAGE) as u64, 0, PAGE as u64, false, true));
-        assert!(!lazy(heap + PAGE) && physical().views.get(&(heap + PAGE)).is_none());
+        assert!(!lazy(heap + PAGE) && !physical().views.contains_key(&(heap + PAGE)));
         assert_eq!(soft_runs(heap, 4 * PAGE), [(heap, PAGE), (heap + 2 * PAGE, PAGE)]);
         assert_eq!(read(heap + PAGE, 2 * PAGE).0, (false, PAGE));
         // The CPU touches one: the handler maps it with its page's bytes,
