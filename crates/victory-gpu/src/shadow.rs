@@ -964,7 +964,9 @@ fn card_hashed_of(start: usize, size: usize, piece: usize) -> (usize, usize) {
 }
 
 /// Pieces of `ranges` as sorted disjoint runs (`from`/`to` are piece-aligned
-/// bounds, unused by sync rehash passes).
+/// bounds, unused by sync rehash passes): the bitset join the batched passes'
+/// [`joined_piece_runs`] is checked against.
+#[cfg(test)]
 fn card_piece_runs_of(start: usize, len: usize, ranges: &[(usize, usize)]) -> Vec<CardSpan> {
     if ranges.is_empty() || len == 0 {
         return Vec::new();
@@ -5222,11 +5224,6 @@ impl Shadow {
     pub(crate) fn card_run(&self, from: usize, to: usize) -> CardSpan {
         let to = to.min(self.len as usize);
         card_span_of(self.start as usize, from.min(to.saturating_sub(1)), to)
-    }
-
-    /// Pieces of `ranges` as sorted disjoint runs.
-    pub(crate) fn card_piece_runs(&self, ranges: &[(usize, usize)]) -> Vec<CardSpan> {
-        card_piece_runs_of(self.start as usize, self.len as usize, ranges)
     }
 
     /// The offsets of piece `i` of `span` that lie in the span.
