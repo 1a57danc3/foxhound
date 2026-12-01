@@ -2446,7 +2446,34 @@ pub(crate) fn targets_room_kept() -> u64 {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map_or(1024 << 20, |mb| mb.min(8192) << 20)
     });
-    targets_kept(most, made, targets, now.saturating_sub(since), settle)
+    // Once the targets have settled, a later growth brings back only room for
+    // a new scene's worth (512 MiB past what they settled at), not the whole
+    // reserve: a growth of 64 MiB brought back 1.3 GB of it (2026-12-02, room
+    // start on the bench, 15 of 20 looks "no room" with the targets at 1.3 to
+    // 1.7 GB and creeping up). `VICTORY_CARD_ROOM_FOR_TARGETS_AFTER_MB=0`: as
+    // before.
+    static SETTLED_AT: AtomicU64 = AtomicU64::new(0);
+    static AFTER: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let after = *AFTER.get_or_init(|| {
+        std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_AFTER_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(512 << 20, |mb| mb << 20)
+    });
+    let kept = targets_kept(most, made, targets, now.saturating_sub(since), settle);
+    let settled_at = SETTLED_AT.load(Relaxed);
+    if kept == 0 && targets >= made.min(most / 2) {
+        SETTLED_AT.fetch_max(targets, Relaxed);
+    }
+    targets_kept_after(kept, settled_at, targets, after)
+}
+
+/// What [`targets_room_kept`] keeps once the targets have settled at
+/// `settled_at` bytes (0: not yet): nothing while they stay within `after`
+/// of it, else `kept`. `after` 0: `kept`, as before.
+#[cfg(any(windows, test))]
+fn targets_kept_after(kept: u64, settled_at: u64, targets: u64, after: u64) -> u64 {
+    if after > 0 && settled_at > 0 && targets < settled_at + after { 0 } else { kept }
 }
 
 /// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of
@@ -6331,6 +6358,13 @@ float4 lit() : SV_Target { return 1.0; }
         // world (259 to 652 MB).
         assert_eq!(targets_kept(most, made, 1428 * MIB, 20_000, 20_000), 0);
         assert_eq!(targets_kept(most, made, 291 * MIB, 600_000, 20_000), 2781 * MIB);
+
+        // Settled at 1,600 MB: a growth of 64 MiB keeps nothing back; a new
+        // scene's 512 MiB more does; 0 turns this off.
+        assert_eq!(targets_kept_after(1366 * MIB, 1600 * MIB, 1706 * MIB, 512 * MIB), 0);
+        assert_eq!(targets_kept_after(900 * MIB, 1600 * MIB, 2172 * MIB, 512 * MIB), 900 * MIB);
+        assert_eq!(targets_kept_after(1366 * MIB, 0, 1706 * MIB, 512 * MIB), 1366 * MIB);
+        assert_eq!(targets_kept_after(1366 * MIB, 1600 * MIB, 1706 * MIB, 0), 1366 * MIB);
     }
 
     /// A placed texture viewed from a later level has a host copy of that
