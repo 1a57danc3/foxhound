@@ -365,8 +365,8 @@ pub fn seen() -> ([u64; 5], usize) {
 /// 2 s limit).
 const FRAME_BUILDS: usize = 256;
 const FRAME_INPUT_BYTES: u64 = 64 << 20;
-/// (Refits are built whole until rule g's real refits: fewer of them, and their bytes count.)
-const FRAME_REFITS: usize = 256;
+/// (A refit is an update in place where rule g allows, else built whole: its bytes count either way.)
+const FRAME_REFITS: usize = 1024;
 
 /// What this frame has recorded so far, against the caps.
 #[derive(Default)]
@@ -424,13 +424,14 @@ pub fn record_at(list: *const std::ffi::c_void) {
             let any = !take.is_empty();
             let full = || REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() > budget_bytes();
             for (req, inputs) in take {
+                let refit = req.refit;
                 // Past the budget with nothing evictable: refused (counted), never past it; a
                 // refit, built in its structure's buffer, takes no more.
                 if !req.refit && full() {
                     dropped();
                     continue;
                 }
-                rec::build(host_list, req.console, &inputs, frame);
+                rec::build(host_list, req.console, &inputs, frame, refit);
             }
             evict(frame);
             #[cfg(windows)]
@@ -515,11 +516,13 @@ mod rec {
 
     use super::{Geometry, Inputs, Kind, REGISTRY};
 
-    /// A host structure: its buffer, that buffer's GPU address and size.
+    /// A host structure: its buffer, that buffer's GPU address and size, and the shape it was
+    /// built with (kind, element count, build flags: a refit needs the same, rule g).
     struct HostAs {
         buffer: ID3D12Resource,
         gpu: u64,
         size: u64,
+        shape: (Kind, u32, u32),
     }
     // SAFETY: D3D12 objects are free-threaded.
     unsafe impl Send for HostAs {}
@@ -804,7 +807,7 @@ void clamp(uint3 id : SV_DispatchThreadID) {
     }
 
     /// Records the host build of `console` from `inputs` at this place of `list`; whether it was.
-    pub(super) fn build(list: &crate::host::HostList, console: u64, inputs: &Inputs, frame: u64) -> bool {
+    pub(super) fn build(list: &crate::host::HostList, console: u64, inputs: &Inputs, frame: u64, refit: bool) -> bool {
         let Some(host) = crate::host::host() else { return false };
         let (Ok(device), Ok(cmd)) = (host.device.cast::<ID3D12Device5>(), list.list.cast::<ID3D12GraphicsCommandList4>()) else {
             return false;
@@ -841,13 +844,19 @@ void clamp(uint3 id : SV_DispatchThreadID) {
                 (Kind::Top, *flags, names, i)
             }
         };
-        let _ = flags;
+        let shape = (kind, build_inputs.NumDescs, flags & BUILD_FLAGS);
+        // A refit (rule g): an update of the structure in place, only where it was built with
+        // ALLOW_UPDATE and has the same kind, element count and flags; else built whole.
+        let update = refit.then(|| HOSTS.lock().unwrap_or_else(|e| e.into_inner()).get(&console).filter(|h| h.shape == shape && shape.2 & super::ALLOW_UPDATE != 0).map(|h| (h.buffer.clone(), h.gpu))).flatten();
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
         // SAFETY: inputs whose geometry descriptions live through the call.
         unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&build_inputs, &mut info) };
         if info.ResultDataMaxSizeInBytes == 0 {
             super::dropped();
             return false;
+        }
+        if let Some((buffer, gpu)) = update {
+            return refit_in_place(list, &cmd, &device, &host.device, console, build_inputs, buffer, gpu, kind, frame);
         }
         // The structure's buffer: its previous one where the new one fits (the address stays, and
         // top levels that name it stay right), else a new one, the old retired and the top levels
@@ -895,7 +904,7 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         }
         list.keep(&result);
         list.keep(&scratch);
-        if let Some(old) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).insert(console, HostAs { buffer: result, gpu: result_gpu, size })
+        if let Some(old) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).insert(console, HostAs { buffer: result, gpu: result_gpu, size, shape })
             && moved
         {
             RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((frame, old));
@@ -909,6 +918,59 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         // traces share one queue.)
         if had && kind == Kind::Bottom {
             registry.moved(console, seq);
+        }
+        true
+    }
+
+    /// A refit of `console` in its own buffer (`gpu`): source and destination the same, PERFORM_UPDATE,
+    /// the update scratch; the structure is rebuilt as far as the top levels naming it are
+    /// concerned (stale until they are built again).
+    #[allow(clippy::too_many_arguments)]
+    fn refit_in_place(
+        list: &crate::host::HostList,
+        cmd: &ID3D12GraphicsCommandList4,
+        device: &ID3D12Device5,
+        plain: &ID3D12Device,
+        console: u64,
+        mut inputs: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
+        result: ID3D12Resource,
+        gpu: u64,
+        kind: Kind,
+        frame: u64,
+    ) -> bool {
+        inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(inputs.Flags.0 | super::PERFORM_UPDATE as i32);
+        let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+        // SAFETY: inputs whose descriptions live through the call (the caller's).
+        unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
+        let Some(scratch) = buffer(plain, info.UpdateScratchDataSizeInBytes.max(256), false) else {
+            super::dropped();
+            return false;
+        };
+        // SAFETY: a live buffer.
+        let scratch_gpu = unsafe { scratch.GetGPUVirtualAddress() };
+        let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+            DestAccelerationStructureData: gpu,
+            Inputs: inputs,
+            SourceAccelerationStructureData: gpu,
+            ScratchAccelerationStructureData: scratch_gpu,
+        };
+        // SAFETY: an open list; the structure's own buffer as source and destination (an update
+        // in place, which DXR allows), barriers before and after (rule e).
+        unsafe {
+            let barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
+            list.list.ResourceBarrier(std::slice::from_ref(&barrier));
+            cmd.BuildRaytracingAccelerationStructure(&desc, None);
+            list.list.ResourceBarrier(&[barrier]);
+        }
+        list.keep(&result);
+        list.keep(&scratch);
+        let seq = super::next_build();
+        let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = registry.get(console).cloned() {
+            registry.built(console, kind, e.bytes, frame, seq, e.names);
+            if kind == Kind::Bottom {
+                registry.moved(console, seq);
+            }
         }
         true
     }
