@@ -9,6 +9,15 @@
 //! RayQuery_CommittedStatus 184, RayQuery_CommittedRayT 200; the committed instance and primitive
 //! accessors 207-210. The same values are in VIctory-NVIDIA's lifting module (rq_op, after
 //! Leslie-d-a/VIctory-NVIDIA-HWRT and dakisback2, GPL-3.0), checked against, not copied.
+//!
+//! Before anything calls [`emit`] (review): the commit that first does
+//! - raises the module to shader model 6.5 or above and sets the ray-tracing tier 1.1 feature
+//!   bit in its shader flags (else the validator or the runtime refuses it);
+//! - passes a real handle of an SRV declared as a ray-tracing acceleration structure (the test's
+//!   placeholder only checks the declarations);
+//! - validates one emitted module with the DXIL validator (a wrong function attribute fails
+//!   validation, not compilation: the ops that change the query are plain nounwind, the state
+//!   reads readonly, as here).
 
 use super::bitcode::{Attr, Term, V};
 use super::shader::Shader;
@@ -65,13 +74,16 @@ pub(crate) fn emit(s: &mut Shader, block: usize, structure: V, ray: &Ray) -> Que
     let handle = s.op(block, "allocateRayQuery", Attr::NoUnwind, i32t, op::ALLOCATE, &[constant_flags]);
     let [ox, oy, oz] = ray.origin;
     let [dx, dy, dz] = ray.direction;
+    // The ray's own flags (the console's: ACCEPT_FIRST_HIT, CULL_*, passed through) with
+    // FORCE_OPAQUE always among them; DXR lets the dynamic flags add to the constant ones.
+    let flags = s.m.bin(block, super::bitcode::Bin::Or, ray.flags, constant_flags);
     s.op(
         block,
         "rayQuery_TraceRayInline",
         Attr::NoUnwind,
         void,
         op::TRACE_INLINE,
-        &[handle, structure, ray.flags, ray.mask, ox, oy, oz, ray.t_min, dx, dy, dz, ray.t_max],
+        &[handle, structure, flags, ray.mask, ox, oy, oz, ray.t_min, dx, dy, dz, ray.t_max],
     );
     // while (q.Proceed()) {}: with every candidate opaque, nothing is to be done for one.
     let (head, exit) = (s.m.new_block(), s.m.new_block());
