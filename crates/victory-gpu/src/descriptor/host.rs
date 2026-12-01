@@ -1032,8 +1032,8 @@ const PAGE_WRITE_AFTER: u64 = 2;
 /// ranges; locks one mutex and calls nothing.
 pub(crate) fn page_written(at: usize, len: usize) {
     use std::sync::atomic::Ordering::Relaxed;
-    /// Ranges kept until a pass takes them.
-    const MOST: usize = 1 << 15;
+    // Ranges kept until a pass takes them ([`kept_ranges`]).
+    let (keep, most) = kept_ranges();
     let (start, end) = (at as u64, at.saturating_add(len) as u64);
     if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
         return;
@@ -1046,9 +1046,14 @@ pub(crate) fn page_written(at: usize, len: usize) {
         last.1 = end;
         return;
     }
-    if ranges.len() >= MOST {
-        PAGE_WRITES[1].fetch_add(ranges.len() as u64, Relaxed);
-        ranges.clear();
+    if ranges.len() >= most {
+        if keep {
+            join(&mut ranges);
+        }
+        if ranges.len() >= most {
+            PAGE_WRITES[1].fetch_add(ranges.len() as u64, Relaxed);
+            ranges.clear();
+        }
     }
     ranges.push((start, end));
 }
@@ -1091,6 +1096,16 @@ fn stale_rule() -> Rule {
     })
 }
 
+/// How many ranges of mapped or written memory are kept until a texture pass takes them, and
+/// whether they are joined ([`join`]) before any are thrown away: 131,072 and joined, so that a
+/// burst of mapping on several threads loses no notice of a texture's arrival (after upstream
+/// VIctory a1bd1c0b). `VICTORY_REMAP_KEEP=0`: 32,768, all thrown away when full, as before.
+fn kept_ranges() -> (bool, usize) {
+    static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let keep = *KEEP.get_or_init(|| std::env::var_os("VICTORY_REMAP_KEEP").is_none_or(|v| v != "0"));
+    (keep, if keep { 1 << 17 } else { 1 << 15 })
+}
+
 /// The runtime mapped or unmapped title memory `[at, at + len)`, or is
 /// about to write it through the kernel (`crate::watch`): the placed
 /// textures there may have arrived, gone, or changed with no descriptor
@@ -1099,8 +1114,8 @@ fn stale_rule() -> Rule {
 /// locks held: this locks one mutex of its own and calls nothing.
 pub(crate) fn remapped(at: usize, len: usize) {
     use std::sync::atomic::Ordering::Relaxed;
-    /// Ranges kept until a pass takes them.
-    const MOST: usize = 1 << 15;
+    // Ranges kept until a pass takes them ([`kept_ranges`]).
+    let (keep, most) = kept_ranges();
     let (start, end) = (at as u64, at.saturating_add(len) as u64);
     if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
         return;
@@ -1114,11 +1129,16 @@ pub(crate) fn remapped(at: usize, len: usize) {
         last.1 = end;
         return;
     }
-    if ranges.len() >= MOST {
-        // No pass runs (no shader that picks textures by index is bound):
-        // the slots there are looked at when they are due, as before.
-        STALE[2].fetch_add(ranges.len() as u64, Relaxed);
-        ranges.clear();
+    if ranges.len() >= most {
+        if keep {
+            join(&mut ranges);
+        }
+        if ranges.len() >= most {
+            // No pass runs (no shader that picks textures by index is bound):
+            // the slots there are looked at when they are due, as before.
+            STALE[2].fetch_add(ranges.len() as u64, Relaxed);
+            ranges.clear();
+        }
     }
     ranges.push((start, end));
 }
