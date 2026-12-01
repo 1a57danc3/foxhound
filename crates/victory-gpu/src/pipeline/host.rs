@@ -503,6 +503,11 @@ impl HostPipeline {
             None => stages,
         };
         let host = host()?;
+        // `VICTORY_PIPELINE_JOURNAL=1`: noted while it is made; refused if
+        // making it ended an earlier run (`super::journal`).
+        let key = stages.iter().map(|(s, _)| s.hash.as_str()).collect::<Vec<_>>().join("+");
+        let detail = stages.iter().map(|(s, _)| format!("{}-{}", s.stage, s.container.len())).collect::<Vec<_>>().join("+");
+        let _pending = super::journal::enter(&key, &detail)?;
 
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
         // SAFETY: the feature query writes the structure of the given size.

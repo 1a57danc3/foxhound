@@ -1145,8 +1145,12 @@ pub(crate) fn library_removal_note() -> String {
 /// early, in `dir` (a folder of the cache) across runs.
 #[cfg(windows)]
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
+    journal::use_dir(dir.with_file_name("pipeline-journal"));
     library::use_pipeline_cache(dir);
 }
+
+#[cfg(windows)]
+mod journal;
 
 /// Saves the pipeline cache now if anything was added (at the end of a run).
 #[cfg(windows)]
