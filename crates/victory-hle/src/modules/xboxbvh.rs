@@ -221,7 +221,10 @@ extern "system" fn build(this: *mut c_void, list: *mut c_void, desc: *const Buil
     // Hardware ray tracing (P1): the same build, kept for a host structure beside the title's.
     if victory_gpu::hwrt::enabled() {
         match read::<BuildDesc>(desc as u64).and_then(|d| host_inputs(&d.inputs).map(|i| (d.dest, i))) {
-            Some((dest, inputs)) => victory_gpu::hwrt::asked_build(dest, inputs, posts > 0),
+            Some((dest, inputs)) => {
+                victory_gpu::hwrt::asked_build(dest, inputs, posts > 0);
+                victory_gpu::hwrt::record_at(list.cast_const());
+            }
             None => victory_gpu::hwrt::dropped(),
         }
     }

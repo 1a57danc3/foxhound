@@ -307,6 +307,307 @@ pub fn seen() -> ([u64; 5], usize) {
     asked_state(|a| (a.seen, a.backlog.len()))
 }
 
+/// Per-frame caps of what is recorded (the private plan's 2c: a submission well inside Windows'
+/// 2 s limit).
+const FRAME_BUILDS: usize = 256;
+const FRAME_INPUT_BYTES: u64 = 64 << 20;
+const FRAME_REFITS: usize = 2048;
+
+/// What this frame has recorded so far, against the caps.
+#[derive(Default)]
+struct FrameShare {
+    frame: u64,
+    builds: usize,
+    bytes: u64,
+    refits: usize,
+}
+
+static SHARE: std::sync::Mutex<FrameShare> = std::sync::Mutex::new(FrameShare { frame: 0, builds: 0, bytes: 0, refits: 0 });
+
+/// At the title's list `list`, where it asked its library for a build: the waiting builds this
+/// frame may still take are recorded there, on the host (P1: beside the title's own).
+/// (`list`: the title's command list object, as its library was given it.)
+#[cfg(windows)]
+pub fn record_at(list: *const std::ffi::c_void) {
+    let list: crate::object::This = list.cast();
+    if !enabled() {
+        return;
+    }
+    let _ = crate::list::external(
+        list,
+        Box::new(|host_list| {
+            let frame = crate::frame::current();
+            let take = {
+                let mut share = SHARE.lock().unwrap_or_else(|e| e.into_inner());
+                if share.frame != frame {
+                    *share = FrameShare { frame, ..FrameShare::default() };
+                }
+                let (b, by, r) = (FRAME_BUILDS - share.builds, FRAME_INPUT_BYTES.saturating_sub(share.bytes), FRAME_REFITS - share.refits);
+                let taken = asked_state(|a| {
+                    a.backlog
+                        .take(b, by, r)
+                        .into_iter()
+                        .filter_map(|req| a.inputs.remove(&(req.console, req.refit)).map(|i| (req, i)))
+                        .collect::<Vec<_>>()
+                });
+                for (req, _) in &taken {
+                    if req.refit {
+                        share.refits += 1;
+                    } else {
+                        share.builds += 1;
+                        share.bytes += req.input_bytes;
+                    }
+                }
+                taken
+            };
+            let mut any = false;
+            for (req, inputs) in take {
+                any |= rec::build(host_list, req.console, &inputs, frame);
+            }
+            any
+        }),
+    );
+}
+
+/// The host side of the builds: structures on the card, keyed by the console address.
+#[cfg(windows)]
+mod rec {
+    use std::collections::{BTreeMap, BTreeSet};
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    use windows::core::Interface;
+
+    use super::{Geometry, Inputs, Kind, REGISTRY};
+
+    /// A host structure: its buffer and that buffer's GPU address.
+    struct HostAs {
+        buffer: ID3D12Resource,
+        gpu: u64,
+    }
+    // SAFETY: D3D12 objects are free-threaded.
+    unsafe impl Send for HostAs {}
+
+    static HOSTS: std::sync::Mutex<BTreeMap<u64, HostAs>> = std::sync::Mutex::new(BTreeMap::new());
+
+    /// The host structure for console address `console`, if one is built: its GPU address.
+    pub(super) fn host_address(console: u64) -> Option<u64> {
+        HOSTS.lock().unwrap_or_else(|e| e.into_inner()).get(&console).map(|h| h.gpu)
+    }
+
+    /// Drops the host structure of `console` (its memory went, or it was evicted). The lists that
+    /// named it keep it alive until they are reset.
+    pub(super) fn drop_host(console: u64) {
+        HOSTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&console);
+    }
+
+    /// A DXR vertex format for a console format code: the plain ones only (a packed encoding is
+    /// not taken until the census shows what it is).
+    fn vertex_format(code: u32) -> Option<DXGI_FORMAT> {
+        match code {
+            6 => Some(DXGI_FORMAT_R32G32B32_FLOAT),
+            10 => Some(DXGI_FORMAT_R16G16B16A16_FLOAT),
+            13 => Some(DXGI_FORMAT_R16G16B16A16_SNORM),
+            34 => Some(DXGI_FORMAT_R16G16_FLOAT),
+            _ => None,
+        }
+    }
+
+    /// A DXR index format for a console format code (none without indices).
+    fn index_format(code: u32, count: u32) -> Option<(DXGI_FORMAT, u64)> {
+        match (code, count) {
+            (_, 0) => Some((DXGI_FORMAT_UNKNOWN, 0)),
+            (57, _) => Some((DXGI_FORMAT_R16_UINT, 2)),
+            (42, _) => Some((DXGI_FORMAT_R32_UINT, 4)),
+            _ => None,
+        }
+    }
+
+    /// A buffer on the card for a structure (always in the structure state, rule f) or for
+    /// scratch (unordered access).
+    fn buffer(device: &ID3D12Device, size: u64, structure: bool) -> Option<ID3D12Resource> {
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: size.max(256).next_multiple_of(256),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let state = if structure { D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE } else { D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: plain creation of a device-local buffer.
+        unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made) }.ok()?;
+        made
+    }
+
+    /// The host address of `len` bytes of title memory at `address`, brought up to date when the
+    /// list is submitted and kept alive until it is reset.
+    fn title_bytes(list: &crate::host::HostList, address: u64, len: u64) -> Option<u64> {
+        let copy = crate::shadow::find(address, len)?;
+        copy.refresh(list, address, len);
+        Some(copy.gpu(address))
+    }
+
+    fn geometry(list: &crate::host::HostList, g: &Geometry) -> Option<D3D12_RAYTRACING_GEOMETRY_DESC> {
+        let vertex_format = vertex_format(g.vertex_format)?;
+        let (index_format, index_bytes) = index_format(g.index_format, g.index_count)?;
+        let vertices = title_bytes(list, g.vertex_buffer, u64::from(g.vertex_count) * g.vertex_stride)?;
+        let indices = if g.index_count > 0 { title_bytes(list, g.index_buffer, u64::from(g.index_count) * index_bytes)? } else { 0 };
+        let transform = if g.transform != 0 { title_bytes(list, g.transform, 48)? } else { 0 };
+        Some(D3D12_RAYTRACING_GEOMETRY_DESC {
+            Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            Flags: D3D12_RAYTRACING_GEOMETRY_FLAGS(g.flags as i32),
+            Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+                Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                    Transform3x4: transform,
+                    IndexFormat: index_format,
+                    VertexFormat: vertex_format,
+                    IndexCount: g.index_count,
+                    VertexCount: g.vertex_count,
+                    IndexBuffer: indices,
+                    VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: vertices, StrideInBytes: g.vertex_stride },
+                },
+            },
+        })
+    }
+
+    /// `count` instance descriptions (64 bytes each) at title address `at`, with each one's
+    /// bottom level remapped to the host structure (an instance whose bottom level is not built
+    /// gets mask 0: rays pass it), put in an upload buffer kept by the list; its GPU address and
+    /// the bottom levels named.
+    fn instances(list: &crate::host::HostList, at: u64, count: u32) -> Option<(u64, BTreeSet<u64>)> {
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let host = crate::host::host()?;
+        let len = u64::from(count) * 64;
+        let mut bytes = vec![0u8; len as usize];
+        // SAFETY: the kernel copies at most `len` bytes into `bytes` and fails where nothing can
+        // be read.
+        let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, bytes.as_mut_ptr().cast(), bytes.len(), std::ptr::null_mut()) };
+        if ok == 0 {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        for d in bytes.chunks_exact_mut(64) {
+            let console = u64::from_le_bytes(d[56..64].try_into().expect("8 bytes"));
+            match host_address(console) {
+                Some(gpu) => {
+                    names.insert(console);
+                    d[56..64].copy_from_slice(&gpu.to_le_bytes());
+                }
+                None => {
+                    // InstanceMask (the high byte of the word at 48) 0, and no structure.
+                    d[51] = 0;
+                    d[56..64].fill(0);
+                }
+            }
+        }
+        let (buffer, data) = host.upload_buffer(len)?;
+        // SAFETY: an upload buffer of `len` bytes, mapped at `data`.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
+        list.keep(&buffer);
+        // SAFETY: a live buffer.
+        Some((unsafe { buffer.GetGPUVirtualAddress() }, names))
+    }
+
+    /// Records the host build of `console` from `inputs` at this place of `list`; whether it was.
+    pub(super) fn build(list: &crate::host::HostList, console: u64, inputs: &Inputs, frame: u64) -> bool {
+        let Some(host) = crate::host::host() else { return false };
+        let (Ok(device), Ok(cmd)) = (host.device.cast::<ID3D12Device5>(), list.list.cast::<ID3D12GraphicsCommandList4>()) else {
+            return false;
+        };
+        let geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>;
+        let (kind, flags, names, build_inputs) = match inputs {
+            Inputs::Bottom { geometries: gs, flags } => {
+                let Some(gs) = gs.iter().map(|g| geometry(list, g)).collect::<Option<Vec<_>>>() else {
+                    super::dropped();
+                    return false;
+                };
+                geometries = gs;
+                let i = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+                    Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS((*flags & !super::PERFORM_UPDATE) as i32),
+                    NumDescs: geometries.len() as u32,
+                    DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+                    Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: geometries.as_ptr() },
+                };
+                (Kind::Bottom, *flags, BTreeSet::new(), i)
+            }
+            Inputs::Top { instances: at, count, flags } => {
+                let Some((gpu, names)) = instances(list, *at, *count) else {
+                    super::dropped();
+                    return false;
+                };
+                let i = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+                    Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS((*flags & !super::PERFORM_UPDATE) as i32),
+                    NumDescs: *count,
+                    DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+                    Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { InstanceDescs: gpu },
+                };
+                (Kind::Top, *flags, names, i)
+            }
+        };
+        let _ = flags;
+        let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+        // SAFETY: inputs whose geometry descriptions live through the call.
+        unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&build_inputs, &mut info) };
+        if info.ResultDataMaxSizeInBytes == 0 {
+            super::dropped();
+            return false;
+        }
+        let (Some(result), Some(scratch)) =
+            (buffer(&host.device, info.ResultDataMaxSizeInBytes, true), buffer(&host.device, info.ScratchDataSizeInBytes, false))
+        else {
+            super::dropped();
+            return false;
+        };
+        // SAFETY: live buffers.
+        let (result_gpu, scratch_gpu) = unsafe { (result.GetGPUVirtualAddress(), scratch.GetGPUVirtualAddress()) };
+        let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+            DestAccelerationStructureData: result_gpu,
+            Inputs: build_inputs,
+            SourceAccelerationStructureData: 0,
+            ScratchAccelerationStructureData: scratch_gpu,
+        };
+        // SAFETY: an open list; buffers of the sizes the device gave, in their states; the
+        // inputs' memory brought up to date before the list runs.
+        unsafe {
+            cmd.BuildRaytracingAccelerationStructure(&desc, None);
+            // A barrier after it: a top level built later, or a query, reads it (rule e).
+            let barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
+            list.list.ResourceBarrier(&[barrier]);
+        }
+        list.keep(&result);
+        list.keep(&scratch);
+        HOSTS.lock().unwrap_or_else(|e| e.into_inner()).insert(console, HostAs { buffer: result, gpu: result_gpu });
+        let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        registry.built(console, kind, info.ResultDataMaxSizeInBytes + info.ScratchDataSizeInBytes, frame, names);
+        true
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_plain_formats_are_taken() {
+            assert_eq!(vertex_format(6), Some(DXGI_FORMAT_R32G32B32_FLOAT));
+            assert_eq!(vertex_format(16), None);
+            assert_eq!(index_format(57, 3), Some((DXGI_FORMAT_R16_UINT, 2)));
+            assert_eq!(index_format(53, 3), None);
+            assert_eq!(index_format(53, 0), Some((DXGI_FORMAT_UNKNOWN, 0)));
+        }
+    }
+}
+
+/// The host structures' registry (bytes against the budget, what may be evicted).
+static REGISTRY: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry { entries: BTreeMap::new(), bytes: 0 });
+
 /// The counts at the last line, to say what came since.
 static LAST_SEEN: std::sync::Mutex<[u64; 5]> = std::sync::Mutex::new([0; 5]);
 
