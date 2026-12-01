@@ -192,6 +192,7 @@ macro_rules! once {
 
 pub(crate) mod fg_rect;
 pub(crate) mod fsr;
+pub(crate) mod gate;
 
 struct Library(windows_sys::Win32::Foundation::HMODULE);
 
@@ -1740,6 +1741,8 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         }
         false
     };
+    // Only while the title's own frames hold their rate ([`gate`]); asked on every title present.
+    let on = gate::allow("DLSS Frame Generation") && on;
     // (Switched on again with more generated frames: [`FG_RAISE`].)
     let raise = on && calls.framegen_on && FG_RAISE.swap(false, Relaxed);
     if on != calls.framegen_on || raise {
@@ -2158,9 +2161,12 @@ fn texture(
 
 /// For the frame-rate line.
 pub(crate) fn line(frames: f64) {
+    let gate_counts = gate::counts();
     if let Some((on, off, failed, hudless)) = fsr::line_counts() {
         tracing::info!(
-            "FSR 3 frame generation: {on} presents with it on ({hudless} with the colour without the interface), {off} off, {failed} prepare dispatches failed"
+            "FSR 3 frame generation: {on} presents with it on ({hudless} with the colour without the interface), {off} off, {failed} prepare dispatches failed; by the frame rate {} switches, {} presents held off",
+            gate_counts.0,
+            gate_counts.1
         );
     }
     let Some(plan) = PLAN.get() else { return };
@@ -2181,7 +2187,7 @@ pub(crate) fn line(frames: f64) {
         let (missed, all) = (TITLE_MARKERS_MISSED.swap(0, Relaxed), TITLE_MARKERS_ALL.swap(0, Relaxed));
         tracing::info!(
             "DLSS Frame Generation: {on} presents with it on, {off} off, {shown} frames shown by it (status {:#x}, {} generated \
-             a frame asked); latency markers set where the title does it: {} of {all} (VICTORY_FRAMEGEN_MARKERS={}){}{}",
+             a frame asked); latency markers set where the title does it: {} of {all} (VICTORY_FRAMEGEN_MARKERS={}){}{}; by the frame rate {} switches, {} presents held off",
             FG_STATUS.load(Relaxed),
             FG_FRAMES_ASKED.load(Relaxed),
             all - missed.min(all),
@@ -2189,7 +2195,9 @@ pub(crate) fn line(frames: f64) {
             if FG_READY.load(Relaxed) && SWAP_CHAIN_PROXIED.load(Relaxed) { "" } else { "; not running (see above)" },
             // A second in which one frame is shown for each present is read against this: with another
             // program's window in front the generation is not shown.
-            if window_in_front() { "; our window in front" } else { "; another window in front" }
+            if window_in_front() { "; our window in front" } else { "; another window in front" },
+            gate_counts.0,
+            gate_counts.1
         );
         // Where the time of a frame goes in Streamline's calls.
         let t: Vec<u64> = TIMES.iter().map(|t| t.swap(0, Relaxed)).collect();

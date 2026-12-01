@@ -673,7 +673,8 @@ pub(crate) fn before_present(
     if !line {
         once!(warn, "FSR 3 frame generation: the line of submissions did not start; frame generation stays off");
     }
-    let wanted = line;
+    // Only while the title's own frames hold their rate (`super::gate`); asked on every title present.
+    let wanted = super::gate::allow("FSR frame generation") && line;
     let fresh = if wanted { super::fresh_inputs() } else { None };
     // The context, made at the first upscaling (its sizes are the title's)
     // and again when they change.
