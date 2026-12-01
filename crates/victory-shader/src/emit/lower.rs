@@ -7804,7 +7804,7 @@ impl<'a> Lower<'a> {
                     // otherwise walk structures nothing built, at the card's cost; refused then,
                     // as before.
                     let traces = || self.x.p.blocks.iter().flat_map(|b| &b.insts).any(|i| i.name().starts_with("image_bvh"));
-                    if super::shader::heap_view_addresses() && (super::intersect::structures_built() || !traces()) {
+                    if super::shader::heap_view_addresses() && (intersect::structures_built() || !traces()) {
                         self.heap_view_address(inst, site)
                     } else {
                         None

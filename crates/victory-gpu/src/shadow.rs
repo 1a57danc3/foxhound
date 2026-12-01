@@ -5608,7 +5608,7 @@ impl Shadow {
     /// on, as with [`Shadow::keep_stores`]; counted once.
     pub(crate) fn keep_card_words(&self) {
         if self.card.is_some() && card_words_kept(self.len) && !self.words_kept.swap(true, Ordering::Relaxed) {
-            self.kept_at.store(crate::watch::asked(), Ordering::Relaxed);
+            self.kept_at.store(crate::watch::last_asking(), Ordering::Relaxed);
             self.changes_only.store(true, Ordering::Relaxed);
             WORDS_KEPT[0].fetch_add(1, Ordering::Relaxed);
         }
@@ -5992,7 +5992,7 @@ impl Shadow {
     /// says.
     pub(crate) fn mark_card_words_kept(&self) {
         if !self.words_kept.swap(true, Ordering::Relaxed) {
-            self.kept_at.store(crate::watch::asked(), Ordering::Relaxed);
+            self.kept_at.store(crate::watch::last_asking(), Ordering::Relaxed);
         }
         self.changes_only.store(true, Ordering::Relaxed);
     }

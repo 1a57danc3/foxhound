@@ -3646,7 +3646,7 @@ impl HostHeap {
             // (As `mirror`.)
             let stale = self.note_buffer(index, Some(&view), true);
             let old = view_at(shown as u32, (shown >> 32) as u32);
-            let kept = old.is_some_and(|old| match kin(&old, &view) {
+            let kept = old.as_ref().is_some_and(|old| match kin(old, &view) {
                 Kin::Same => true,
                 kin => kin.kept(keep_shown()),
             });
@@ -5140,7 +5140,7 @@ impl HostHeap {
                     return Some(view);
                 }
                 let old = view_at(shown as u32, (shown >> 32) as u32);
-                let kept = old.is_some_and(|old| match kin(&old, &view) {
+                let kept = old.as_ref().is_some_and(|old| match kin(old, &view) {
                     Kin::Same => true,
                     kin => kin.kept(keep_shown()),
                 });
@@ -6440,10 +6440,10 @@ mod ages {
         {
             let pair = (dimension(old), dimension(new));
             let mut pairs = PAIRS.lock().unwrap_or_else(|e| e.into_inner());
-            match pairs.iter_mut().find(|(p, _)| *p == pair) {
-                Some((_, n)) => *n += 1,
-                None if pairs.len() < 64 => pairs.push((pair, 1)),
-                None => {}
+            if let Some((_, n)) = pairs.iter_mut().find(|(p, _)| *p == pair) {
+                *n += 1;
+            } else if pairs.len() < 64 {
+                pairs.push((pair, 1));
             }
         }
     }
