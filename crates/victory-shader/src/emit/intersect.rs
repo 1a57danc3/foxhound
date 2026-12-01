@@ -39,6 +39,67 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+thread_local! {
+    /// Whether the program being translated traces shadow rays while no structures are built
+    /// ([`occlusion_program`]); set by [`crate::emit::translate`] for each container.
+    pub(in crate::emit) static OCCLUSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Notes whether `container` is a program of the title's shadow rays ([`OCCLUSION`]), before it is
+/// translated.
+pub(in crate::emit) fn note_program(container: &[u8]) {
+    OCCLUSION.set(occlusion_program(container));
+}
+
+/// The start of the shadow-ray programs' name in the title's shader container, as its length and
+/// FNV-1a hash (no names of the title are in this repository); it begins with the compute prefix
+/// `CS_`. The variant `a5a5000000000008` is among them.
+const SHADOW_RAYS: (usize, u64) = (0, 0); // (the programs' name is the title profile's: none in this tree)
+
+/// Whether a program's rays are shadow rays that are to answer as occluded: a program of that
+/// name, while the structure builder is off. Such a program marks a ray occluded only when its
+/// walk ends on a triangle (it writes the ray's entry on a hit and leaves it as it was
+/// otherwise), so without structures every ray it traces counts as unshadowed. It traces one
+/// ray in a block of pixels at a jittered place, and in shade each of them came out lit: after
+/// the title's filter, a stipple of white dots on surfaces in the shade (indoors by a window,
+/// 2026-12-01). `VICTORY_SHADOW_RAYS_LIT=1`: as before, its rays are tested against whatever
+/// the structures' memory holds. After VIctory-NVIDIA 8e53c2c5 (Stas Darevskiy,
+/// GPL-3.0-or-later, as this).
+pub(in crate::emit) fn occlusion_program(container: &[u8]) -> bool {
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    }
+    let (len, hash) = SHADOW_RAYS;
+    !shadow_rays_lit()
+        && !structures_built()
+        && container.windows(3).enumerate().any(|(at, w)| {
+            w == b"CS_" && container.get(at..at + len).is_some_and(|name| fnv1a(name) == hash)
+        })
+}
+
+/// `VICTORY_SHADOW_RAYS_LIT=1`: shadow rays are tested as other rays are while the structures
+/// are not built ([`occlusion_program`]). Part of the translation: the shader cache keys on it.
+fn shadow_rays_lit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SHADOW_RAYS_LIT").is_some_and(|v| v == "1"))
+}
+
+/// Whether the title's ray-tracing structures are built (`VICTORY_BVH_BUILDER=1`): the walk is
+/// the title's then. Part of the translation: the shader cache keys on it.
+fn structures_built() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1"))
+}
+
+/// The pointer a box of a shadow program gives as its one child while the structures are not
+/// built ([`OCCLUSION`]): a triangle (kind 0) one node past the structure's start, and not 0,
+/// which the title's walk takes for "no hit".
+const OCCLUDER: u32 = 8;
+
+/// Where along the ray the stand-in triangle is hit: just short of the ray's end, so past its
+/// start, and never at infinity.
+const OCCLUDER_AT: f32 = 0.996;
+
 /// Where the instruction's node is.
 #[derive(Clone, Copy)]
 enum NodeAt {
@@ -135,6 +196,33 @@ impl<'a> Lower<'a> {
             inverse: [f[7], f[8], f[9]],
         };
         let c = self.cur;
+        if OCCLUSION.get() {
+            // Shadow rays without structures: occluded, as the title's own structures would have
+            // them in shade. A box enters one child, a triangle that every triangle test hits just
+            // short of the ray's end; instances and procedural nodes are missed. Nothing is read.
+            let (k4, k6, k7) = (self.s.m.i32(4), self.s.m.i32(6), self.s.m.i32(7));
+            let kind = self.s.m.bin(c, Bin::And, pointer, k7);
+            let pair = self.s.m.bin(c, Bin::And, pointer, k6);
+            let is_box = self.s.m.cmp(c, pred::EQ, pair, k4);
+            let is_triangle = self.s.m.cmp(c, pred::IULT, kind, k4);
+            let at = self.s.m.f32(OCCLUDER_AT.to_bits());
+            let t = self.s.m.bin(c, Bin::Mul, ray.extent, at);
+            let far = self.s.m.f32(1e38f32.to_bits());
+            let near = self.s.m.cmp(c, pred::OLT, t, far);
+            let t = self.s.m.select(c, near, t, far);
+            let t = self.as_int(t);
+            let hit = [1.0f32, 0.25, 0.25].map(|f| self.s.m.i32(f.to_bits()));
+            let none = self.s.m.i32(bvh::NONE);
+            let boxes = [self.s.m.i32(OCCLUDER), none, none, none];
+            let triangle = [t, hit[0], hit[1], hit[2]];
+            for k in 0..4 {
+                let miss = self.s.m.i32(bvh::MISS[k].to_bits());
+                let leaf = self.s.m.select(c, is_triangle, triangle[k], miss);
+                let r = self.s.m.select(c, is_box, boxes[k], leaf);
+                self.write(inst, Reg::V(dst + k as u8), r, guard);
+            }
+            return Ok(());
+        }
         let at = match nodes {
             BvhNodes::Resource => {
                 let src = self

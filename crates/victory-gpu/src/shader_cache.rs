@@ -78,6 +78,10 @@ fn build() -> [u8; 32] {
             "VICTORY_MESH_OUTPUT_STRICT",
             "VICTORY_BVH_FENCES",
             "VICTORY_BVH_BOUNDS",
+            // Whether shadow rays answer as occluded while no structures are built, and whether
+            // they are built.
+            "VICTORY_SHADOW_RAYS_LIT",
+            "VICTORY_BVH_BUILDER",
             "VICTORY_LDS_LOOP_ATOMICS",
             "VICTORY_LDS_BOUNDS",
             // The water's two switches pick the form too: a cache made with
