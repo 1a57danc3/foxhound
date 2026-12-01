@@ -1887,7 +1887,9 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         Some(tables) => bcpack::decode(bc, &source, out, tables)
             .map(|()| out.len())
             .map_err(|e| fail(INVALID_DATA, &e.to_string())),
-        None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
+        None => inflate(&source, out)
+            .inspect(|&n| short_output(request, n, out.len()))
+            .map_err(|hr| fail(hr, "zlib")),
     })?;
     tracing::trace!(
         options = format_args!("{options:#x}"),
@@ -1896,6 +1898,42 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         "dstorage: request done"
     );
     Ok(())
+}
+
+/// A zlib request whose stream ended short of its destination: the rest of
+/// the destination keeps what it held, and the request reports success. Said
+/// for the first 32 (file, offset, bytes), then counted, a line every 10 s
+/// while any come. (The title reads some pieces again every streaming cycle
+/// though each read succeeds, 2026-12-02: a destination it finds incomplete
+/// would be one reason.)
+fn short_output(request: &Request, written: usize, len: usize) {
+    use std::sync::atomic::AtomicU64;
+    if written >= len {
+        return;
+    }
+    static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let n = SHORT[0].fetch_add(1, Ordering::Relaxed) + 1;
+    SHORT[1].fetch_add((len - written) as u64, Ordering::Relaxed);
+    if n <= 32 {
+        tracing::warn!(
+            file = format_args!("{:x}", request.source as usize),
+            offset = request.offset,
+            source_size = request.source_size,
+            destination_size = len,
+            written,
+            "dstorage: a zlib stream ended short of its destination (the rest keeps what it held)"
+        );
+    }
+    let now = stream_log::now();
+    let said = SAID.load(Ordering::Relaxed);
+    if now >= said + 10_000 && SAID.compare_exchange(said, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        tracing::info!(
+            requests = n,
+            mb_missing = SHORT[1].load(Ordering::Relaxed) >> 20,
+            "dstorage: zlib streams ended short of their destination, since the start"
+        );
+    }
 }
 
 /// Inflates a zlib stream into `out`, returning the bytes written. A stream
