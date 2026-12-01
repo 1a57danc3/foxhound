@@ -600,15 +600,18 @@ fn log_neutral() {
     } else {
         0
     };
+    let refused = crate::resource::refusals();
     tracing::info!(
-        "neutral texture in the place of one not there, in the last second (since the start): {} ({}) as a view was taken back, {} ({}) as the texture had no host object yet, {} ({}) as its upload waited; {held} slots hold it now{}",
+        "neutral texture in the place of one not there, in the last second (since the start): {} ({}) as a view was taken back, {} ({}) as the texture had no host object yet, {} ({}) as its upload waited; {held} slots hold it now{}; host textures that could not be made, since the start: {} for want of memory (tried again), {} for good",
         new[0],
         n[0],
         new[1],
         n[1],
         new[2],
         n[2],
-        if neutral_pending() { "" } else { " (VICTORY_NEUTRAL_PENDING=0: the first two got a null)" }
+        if neutral_pending() { "" } else { " (VICTORY_NEUTRAL_PENDING=0: the first two got a null)" },
+        refused[0],
+        refused[1]
     );
 }
 
