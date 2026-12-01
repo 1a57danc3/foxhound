@@ -44,6 +44,56 @@ namespace Foxhound
     // The launcher reads no keys, changes no other program's window and starts no system tools: the
     // game's own window tells it of F1 and F2 (VICTORY_LAUNCHER_KEYS) and takes its display mode itself
     // (VICTORY_DISPLAY). Those things, done from outside the game, made antivirus programs flag it.
+    // Authenticode, as the layer checks AMD's and NVIDIA's DLLs before loading them: the file's
+    // signature valid (no revocation lookup), and here also its signer named.
+    static class Trust
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct FileInfo { public uint Size; public string Path; public IntPtr Handle; public IntPtr Subject; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct Data
+        {
+            public uint Size; public IntPtr Policy, Sip; public uint Ui, Revocation, Choice; public IntPtr File;
+            public uint StateAction; public IntPtr State, Url; public uint ProvFlags, UiContext; public IntPtr Settings;
+        }
+        [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]
+        static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid action, ref Data data);
+        static readonly Guid GenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+        static readonly Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        // Whether `path` carries a valid signature whose signer's name holds `signer` (kept per file and time).
+        public static bool SignedBy(string path, string signer)
+        {
+            string key;
+            try { key = path + "|" + File.GetLastWriteTimeUtc(path).Ticks; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            bool ok;
+            if (seen.TryGetValue(key, out ok)) return ok;
+            FileInfo file = new FileInfo { Size = (uint)Marshal.SizeOf(typeof(FileInfo)), Path = path };
+            IntPtr filePtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(FileInfo)));
+            try
+            {
+                Marshal.StructureToPtr(file, filePtr, false);
+                // WTD_UI_NONE, WTD_REVOKE_NONE, WTD_CHOICE_FILE, WTD_STATEACTION_VERIFY then CLOSE,
+                // WTD_REVOCATION_CHECK_NONE | WTD_CACHE_ONLY_URL_RETRIEVAL.
+                Data data = new Data { Size = (uint)Marshal.SizeOf(typeof(Data)), Ui = 2, Revocation = 0, Choice = 1, File = filePtr, StateAction = 1, ProvFlags = 0x10 | 0x1000 };
+                ok = WinVerifyTrust(IntPtr.Zero, GenericVerifyV2, ref data) == 0;
+                data.StateAction = 2;
+                WinVerifyTrust(IntPtr.Zero, GenericVerifyV2, ref data);
+                Marshal.DestroyStructure(filePtr, typeof(FileInfo));
+            }
+            finally { Marshal.FreeHGlobal(filePtr); }
+            if (ok)
+            {
+                try { ok = System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(path).Subject.IndexOf(signer, StringComparison.OrdinalIgnoreCase) >= 0; }
+                catch (System.Security.Cryptography.CryptographicException) { ok = false; }
+            }
+            seen[key] = ok;
+            return ok;
+        }
+    }
+
     static class Native
     {
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -584,7 +634,7 @@ namespace Foxhound
         // whether the shaders are gone through again. (VICTORY_BVH_BUILDER is not among them: the
         // shadow rays are translated by it, and the shader cache keys on it.)
         public static readonly string[] NotOfShaders = {
-            "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_DLSS_PRESET", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
+            "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_DLSS_PRESET", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_FIDELITYFX_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
             "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR", "VICTORY_BCPACK_SAMPLES",
@@ -614,6 +664,47 @@ namespace Foxhound
             return dir.Length > 0 && File.Exists(Path.Combine(dir, "sl.interposer.dll")) ? dir : "";
         }
 
+        // AMD's FidelityFX DLLs FSR needs (the player's own copy of the SDK: never shipped here).
+        public static readonly string[] FfxDlls = { "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll" };
+
+        // Why `dir` cannot serve FSR, or null: each DLL there and signed by AMD.
+        public static string FfxProblem(string dir)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return "no FidelityFX folder is set";
+            foreach (string dll in FfxDlls)
+            {
+                string path = Path.Combine(dir, dll);
+                if (!File.Exists(path)) return dll + " is not in that folder";
+                if (!Trust.SignedBy(path, "Advanced Micro Devices")) return dll + " carries no valid AMD signature";
+            }
+            return null;
+        }
+
+        // The folder at or below `folder` (at most `depth` down) holding AMD's upscaler DLL.
+        public static string FfxFolder(string folder, int depth)
+        {
+            try
+            {
+                if (File.Exists(Path.Combine(folder, FfxDlls[0]))) return folder;
+                if (depth == 0) return null;
+                foreach (string sub in Directory.GetDirectories(folder))
+                {
+                    string found = FfxFolder(sub, depth - 1);
+                    if (found != null) return found;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return null;
+        }
+
+        // The FidelityFX folder chosen, if it still serves FSR ("": none).
+        public static string FidelityFxDir(Store s)
+        {
+            string dir = s.Get("fidelityfx_dir", "");
+            return FfxProblem(dir) == null ? dir : "";
+        }
+
         // Where the layer keeps its caches unless told otherwise (victory-core's default).
         public static readonly string DefaultCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "cache");
 
@@ -641,7 +732,9 @@ namespace Foxhound
             if (s.Get("fg_min", "on") == "30") env["VICTORY_FRAMEGEN_MIN_FPS"] = "30";
             // FSR on the PC: the title's upscaling, when DLSS is not on (the layer takes one or the other).
             string fsr = s.Get("fsr", "off");
-            if (fsr != "off" && !(dlss != "off" && DlssUsable(s, card)))
+            string ffx = FidelityFxDir(s);
+            if (ffx.Length > 0) env["VICTORY_FIDELITYFX_DIR"] = ffx;
+            if (fsr != "off" && ffx.Length > 0 && !(dlss != "off" && DlssUsable(s, card)))
             {
                 // AMD's PC upscaler in DLSS's place: the scene at the DLSS mode's scale (Quality unless set).
                 env["VICTORY_FSR_UPSCALE"] = "1";
@@ -682,7 +775,7 @@ namespace Foxhound
             // for 1, 3 and 4), borderless full screen, and frames shown at the next refresh, so its capture of the
             // window gets whole frames.
             // AMD FSR 3 frame generation (the layer checks AMD's signatures; without the files it stays off and says so).
-            if (s.Get("framegen", "0") == "fsr")
+            if (s.Get("framegen", "0") == "fsr" && ffx.Length > 0)
             {
                 env["VICTORY_FSR_FRAMEGEN"] = "1";
                 // Generation kept inside the picture, the letterbox and binocular bars cleared (VIctory-NVIDIA 12e9a1c9).
@@ -1167,6 +1260,8 @@ namespace Foxhound
             // (Lossless Scaling needs no DLSS: the choice stays open on every card.)
             boxes["framegen"].Enabled = true;
             boxes["build"].Enabled = Settings.DiagThere();
+            // FSR needs AMD's DLLs: greyed until a FidelityFX folder serves it (the hint says why).
+            boxes["fsr"].Enabled = Settings.FidelityFxDir(store).Length > 0;
             filling = false;
         }
 
@@ -1185,6 +1280,9 @@ namespace Foxhound
             if (o.Key == "dlss" && !Settings.DlssUsable(store, card) || o.Key == "framegen" && !Settings.DlssUsable(store, card) && store.Get("framegen", "0") != "lossless")
                 more = Settings.SeriesS(store) ? " (Not with the Series S profile.)"
                     : !card.Nvidia && card.Gb > 0 ? " (No NVIDIA card found.)" : " (Set the Streamline folder in the launcher window first.)";
+            string ffxWhy = Settings.FfxProblem(store.Get("fidelityfx_dir", ""));
+            if (ffxWhy != null && (o.Key == "fsr" || o.Key == "framegen" && store.Get("framegen", "0") == "fsr"))
+                more += " (FSR is off: " + ffxWhy + ". Set the FidelityFX folder in the launcher window.)";
             Hint.Text = o.Hint + more;
         }
 
@@ -1632,7 +1730,7 @@ namespace Foxhound
         readonly Store store = Store.Load();
         readonly Card card = Card.Detect();
         readonly string here = Path.GetDirectoryName(Application.ExecutablePath);
-        readonly TextBox gameBox, streamlineBox, cacheBox, extraBox;
+        readonly TextBox gameBox, streamlineBox, fidelityfxBox, cacheBox, extraBox;
         readonly Label status;
         readonly OptionsPanel panel;
         readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
@@ -1698,6 +1796,8 @@ namespace Foxhound
             y += 34;
             streamlineBox = PathRow("Streamline folder", x, y, w, PickStreamline);
             y += 34;
+            fidelityfxBox = PathRow("FidelityFX folder", x, y, w, PickFidelityFx);
+            y += 34;
             cacheBox = PathRow("Cache folder", x, y, w, PickCache);
             // Translated shaders of other builds (each build translates its own once): asked
             // before anything goes, and never this build's, the pipelines or the saves.
@@ -1709,6 +1809,7 @@ namespace Foxhound
             y += 42;
             if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
             if (!store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
+            if (Settings.FidelityFxDir(store).Length == 0) FindFidelityFx();
             panel = new OptionsPanel(store, card, false, w);
             panel.Location = new Point(x, y);
             y += panel.Height + 4;
@@ -1787,6 +1888,8 @@ namespace Foxhound
             gameBox.Text = exe.Length > 0 ? Path.GetDirectoryName(exe) : "(not set)";
             string sl = Settings.StreamlineDir(store);
             streamlineBox.Text = sl.Length > 0 ? sl : "(not set: no DLSS)";
+            string ffx = Settings.FidelityFxDir(store);
+            fidelityfxBox.Text = ffx.Length > 0 ? ffx : "(not set: no FSR)";
             string cache = Settings.CacheDir(store);
             cacheBox.Text = cache.Length > 0 ? cache : "(default: " + Settings.DefaultCacheDir + ")";
         }
@@ -1938,6 +2041,34 @@ namespace Foxhound
                 store.Save();
                 ShowPaths();
             }
+        }
+
+        // A FidelityFX folder found without asking: the one given to the layer, or "fidelityfx" beside Foxhound.
+        void FindFidelityFx()
+        {
+            foreach (string guess in new string[] { Environment.GetEnvironmentVariable("VICTORY_FIDELITYFX_DIR"), Path.Combine(here, "fidelityfx") })
+            {
+                if (string.IsNullOrEmpty(guess) || !Directory.Exists(guess)) continue;
+                string found = Settings.FfxFolder(guess, 4);
+                if (found != null && Settings.FfxProblem(found) == null) { store.Set("fidelityfx_dir", found); store.Save(); return; }
+            }
+        }
+
+        void PickFidelityFx()
+        {
+            string asked = FolderForm.Ask(this, "The folder of AMD's FidelityFX SDK (downloaded from AMD's GPUOpen and unpacked), or the folder holding its amd_fidelityfx_*_dx12.dll files.", store.Get("fidelityfx_dir", ""), false);
+            if (asked == null) return;
+            string found = Directory.Exists(asked) ? Settings.FfxFolder(asked, 4) : null;
+            string why = found == null ? "no " + Settings.FfxDlls[0] + " in that folder or below it" : Settings.FfxProblem(found);
+            if (why != null)
+            {
+                MessageBox.Show(this, "That folder cannot serve FSR: " + why + ".", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            store.Set("fidelityfx_dir", found);
+            store.Save();
+            ShowPaths();
+            panel.Fill();
         }
 
         void PickStreamline()
@@ -2386,9 +2517,7 @@ namespace Foxhound
                 if (File.Exists(fsrNote))
                 {
                     try { File.Delete(fsrNote); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                    MessageBox.Show("FSR could not start on this driver in the last game; the picture stayed at the lower internal size.
-
-Turn FSR off here, or update the graphics driver.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show("FSR could not start on this driver in the last game; the picture stayed at the lower internal size.\n\nTurn FSR off here, or update the graphics driver.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
                 Application.Run(new MainForm(args));
             }
