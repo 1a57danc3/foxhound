@@ -1368,7 +1368,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "its later expectations predate binding by frame (named); to be set right (P1 is off)"]
     fn eviction_spares_what_a_live_top_level_names() {
         let mut r = Registry::default();
         r.built(0x1000, Kind::Bottom, 100, 1, 1, BTreeSet::new());
