@@ -536,8 +536,8 @@ namespace Foxhound
                     new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "3440x1440 ultrawide: Series X profile (one display)", "4K: Series X profile" },
                     "The console profile the program is told it runs on, and its output size. Series S: the program's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 3440x1440 ultrawide is the same Series X profile at a wider output, run on one 3440x1440 display with DLSS on. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
                 new Opt("dlss", "DLSS", false, "balanced",
-                    new string[] { "off", "dlaa", "quality", "balanced", "performance" },
-                    new string[] { "Off (the program's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
+                    new string[] { "off", "dlaa", "quality", "balanced", "performance", "ultraperformance" },
+                    new string[] { "Off (the program's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)", "Ultra Performance (scene at 33%)" },
                     "NVIDIA RTX cards, both profiles (on Series S it takes the place of the program's own upscaling to 1080p). Needs the folder of NVIDIA's Streamline SDK (set above; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
                 new Opt("fsr", "FSR upscaling", false, "off",
                     new string[] { "off", "auto", "3" },
@@ -992,7 +992,12 @@ namespace Foxhound
             if (usable)
             {
                 // Under 10 GB: Performance (memory); 10 to 19 GB: Balanced (4K: Performance); 20 GB and more: Quality (4K: Balanced).
-                string mode = card.Gb > 0 && card.Gb < 10 ? "performance"
+                // (6 GB and under, `small`: Ultra Performance once the small-card profile shows the scene's size is
+                // what limits such cards; until then Performance, as for every card under 10 GB.)
+                const bool smallUltra = false;
+                bool small = card.Gb > 0 && card.Gb < 7;
+                string mode = small && smallUltra ? "ultraperformance"
+                    : card.Gb > 0 && card.Gb < 10 ? "performance"
                     : card.Gb >= 19.5 ? (res == "4k" ? "balanced" : "quality")
                     : res == "4k" ? "performance" : "balanced";
                 picks.Add(new KeyValuePair<string, string>("dlss", mode));
