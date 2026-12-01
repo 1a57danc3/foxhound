@@ -47,7 +47,7 @@
 //! 16,352 of 16,384 pages read zeros with the handle closed, none with it
 //! open (the test below). `VICTORY_LIBRARY_HANDLE=0`: closed, as before.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
@@ -744,7 +744,8 @@ pub(crate) fn save(now: bool) {
     };
     // Through `used`: a process that asked for none yet (`victory shaders`)
     // must not write the earlier runs' list over with nothing.
-    let used: Vec<String> = used().iter().flatten().cloned().collect();
+    // (Of the keys, those asked for lately: `keep_runs`.)
+    let used: Vec<String> = used().as_ref().map(|u| kept_lines(u, keep_runs())).unwrap_or_default();
     let library_written = if bytes > 0 { replace_library(dir, &tmp) } else { Ok(()) };
     if bytes > 0 && library_written.is_ok() {
         // In place unless the system refused and the new one waits beside it.
@@ -867,9 +868,60 @@ pub(crate) fn note_time(key: &str, ms: u64) {
     }
 }
 
-/// Title pipeline keys requested by draws or dispatches (this run and the last).
-static USED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Title pipeline keys requested by draws or dispatches, each with the last
+/// run that asked for it ([`Used`]).
+static USED: Mutex<Option<Used>> = Mutex::new(None);
 static USED_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// The early list as this run keeps it: this run's number (one more than the
+/// highest in the file), and each key with the last run that asked for it.
+struct Used {
+    run: u32,
+    keys: HashMap<String, u32>,
+}
+
+/// Runs a key stays in the early list after the last one that asked for it
+/// (`VICTORY_EARLY_KEEP_RUNS`; 0: for good, as before).
+///
+/// Why: the list only ever grew. Every place ever visited added its
+/// pipelines, and each start makes all of them while the title loads and
+/// keeps them, so every launch started more than the one before; the list,
+/// with what it costs, went back only when the cache was emptied (#164:
+/// "slower with each launch, until the caches are rebuilt").
+fn keep_runs() -> u32 {
+    static RUNS: OnceLock<u32> = OnceLock::new();
+    *RUNS.get_or_init(|| std::env::var("VICTORY_EARLY_KEEP_RUNS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(5))
+}
+
+/// The lines of an early list: `key run`, or `key` alone (a list of an
+/// earlier build: run 0). This run's number is one more than the highest.
+fn parse_used(listed: &str) -> Used {
+    let mut keys = HashMap::new();
+    let mut highest = 0;
+    for line in listed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (key, run) = match line.split_once(' ') {
+            Some((key, run)) => (key, run.trim().parse().unwrap_or(0)),
+            None => (line, 0),
+        };
+        highest = highest.max(run);
+        let at = keys.entry(key.to_owned()).or_insert(run);
+        *at = (*at).max(run);
+    }
+    Used { run: highest.saturating_add(1), keys }
+}
+
+/// The lines to write: the keys asked for within the last [`keep_runs`] runs
+/// (this one counted), each with its run.
+fn kept_lines(used: &Used, keep: u32) -> Vec<String> {
+    let mut lines: Vec<String> = used
+        .keys
+        .iter()
+        .filter(|&(_, &run)| keep == 0 || used.run - run.min(used.run) < keep)
+        .map(|(key, run)| format!("{key} {run}"))
+        .collect();
+    lines.sort_unstable();
+    lines
+}
 
 /// Whether no title pipeline was listed to start early when the list was
 /// first read: a first start, or the first after the cache was emptied.
@@ -881,17 +933,25 @@ pub(crate) fn cold_start() -> bool {
     COLD.get().copied().unwrap_or(false)
 }
 
-fn used() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
+fn used() -> std::sync::MutexGuard<'static, Option<Used>> {
     let mut used = USED.lock().unwrap_or_else(|e| e.into_inner());
     if used.is_none() {
         let listed = DIR
             .get()
             .and_then(|d| std::fs::read_to_string(d.join(EARLY_FILE)).ok())
             .unwrap_or_default();
-        let set: HashSet<String> = listed.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
-        tracing::info!(pipelines = set.len(), "title pipelines to start early");
-        let _ = COLD.set(set.is_empty());
-        *used = Some(set);
+        let list = parse_used(&listed);
+        let keep = keep_runs();
+        let kept = list.keys.values().filter(|&&run| keep == 0 || list.run - run.min(list.run) <= keep).count();
+        tracing::info!(
+            pipelines = list.keys.len(),
+            asked_for_lately = kept,
+            run = list.run,
+            keep_runs = keep,
+            "title pipelines to start early (VICTORY_EARLY_KEEP_RUNS: runs a pipeline no run asks for stays listed)"
+        );
+        let _ = COLD.set(list.keys.is_empty());
+        *used = Some(list);
     }
     used
 }
@@ -906,21 +966,50 @@ pub(crate) fn wanted_early(key: &str) -> bool {
     if *ALL.get_or_init(|| std::env::var_os("VICTORY_EARLY_ALL").is_some_and(|v| v == "1")) {
         return true;
     }
-    used().as_ref().is_some_and(|s| s.contains(key))
+    used().as_ref().is_some_and(|s| s.keys.contains_key(key))
 }
 
-/// A draw or dispatch requested the title pipeline with `key`.
+/// A draw or dispatch requested the title pipeline with `key`: listed, or
+/// marked as asked for by this run.
 pub(crate) fn note_used(key: &str) {
     let mut used = used();
-    let set = used.get_or_insert_with(HashSet::new);
-    if set.len() < EARLY_MAX && set.insert(key.to_owned()) {
-        USED_CHANGED.store(true, Ordering::Relaxed);
+    let list = used.get_or_insert_with(|| Used { run: 1, keys: HashMap::new() });
+    let run = list.run;
+    let full = list.keys.len() >= EARLY_MAX;
+    match list.keys.get_mut(key) {
+        Some(at) if *at < run => {
+            *at = run;
+            USED_CHANGED.store(true, Ordering::Relaxed);
+        }
+        Some(_) => {}
+        None if !full => {
+            list.keys.insert(key.to_owned(), run);
+            USED_CHANGED.store(true, Ordering::Relaxed);
+        }
+        None => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An early list of an earlier build (keys alone) counts as run 0; a key
+    /// no run asked for within the runs kept is left out when written, one
+    /// asked for again is kept with this run's number.
+    #[test]
+    fn the_early_list_forgets_pipelines_no_run_asks_for() {
+        let old = parse_used("a\nb\n\n");
+        assert_eq!(old.run, 1);
+        assert_eq!(old.keys.get("a"), Some(&0));
+        let mut list = parse_used("a 3\nb 9\nc 10\nc 7\n");
+        assert_eq!(list.run, 11);
+        assert_eq!(list.keys.get("c"), Some(&10));
+        list.keys.insert("a".into(), list.run);
+        assert_eq!(kept_lines(&list, 5), ["a 11", "b 9", "c 10"]);
+        assert_eq!(kept_lines(&list, 2), ["a 11", "c 10"]);
+        assert_eq!(kept_lines(&list, 0).len(), 3);
+    }
 
     #[test]
     fn library_names_preserve_the_length_framing_at_the_buffer_limit() {
