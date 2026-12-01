@@ -338,7 +338,6 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
 /// Times, microseconds and the longest of [`mapped`].
 static MAPPED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
-/// New memory (made with [`not_resident`]) is resident when this returns.
 /// Whether memory of ours the card reads or writes every frame (the title's
 /// render targets, depth and unordered access textures; buffers in the card's
 /// memory) is marked high priority for residency
@@ -402,6 +401,7 @@ pub(crate) fn keep_high(device: &ID3D12Device, object: &impl Interface) {
     }
 }
 
+/// New memory (made with [`not_resident`]) is resident when this returns.
 pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> windows::core::Result<()> {
     if !wait_resident() {
         return Ok(());
