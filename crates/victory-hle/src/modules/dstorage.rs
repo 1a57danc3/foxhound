@@ -1467,6 +1467,9 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
     } else {
         source
     };
+    if bc != 0 {
+        sample(bc, size, &source);
+    }
     into_destination(request, size, |out| match tables {
         Some(tables) => bcpack::decode(bc, &source, out, tables)
             .map(|()| out.len())
@@ -1527,6 +1530,40 @@ fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
             }
         }
     })
+}
+
+/// `VICTORY_BCPACK_SAMPLES=<folder>` (off by default): the run's first BCPack
+/// streams as the title packed them, each saved as `bc<N>-<bytes out>-<n>.bin`
+/// in the folder (refused inside a source tree), up to 256 MiB in all. For
+/// studying the format's tables on the user's own copy; nothing leaves the PC.
+fn sample(bc: u8, size: usize, source: &[u8]) {
+    static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    static TAKEN: AtomicU64 = AtomicU64::new(0);
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    const LIMIT: u64 = 256 << 20;
+    let dir = DIR.get_or_init(|| {
+        let dir = std::path::PathBuf::from(std::env::var_os("VICTORY_BCPACK_SAMPLES")?);
+        if let Err(e) = victory_core::ensure_outside_repo(&dir) {
+            tracing::warn!("dstorage: VICTORY_BCPACK_SAMPLES refused: {e}");
+            return None;
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!("dstorage: VICTORY_BCPACK_SAMPLES: {}: {e}", dir.display());
+            return None;
+        }
+        tracing::info!("dstorage: BCPack streams saved to {} (up to 256 MiB)", dir.display());
+        Some(dir)
+    });
+    let Some(dir) = dir else { return };
+    let len = source.len() as u64;
+    if TAKEN.fetch_add(len, Ordering::Relaxed) + len > LIMIT {
+        return;
+    }
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("bc{bc}-{size}-{n:06}.bin"));
+    if let Err(e) = std::fs::write(&path, source) {
+        tracing::debug!("dstorage: {}: {e}", path.display());
+    }
 }
 
 /// The BCPack format's constant tables, parsed once for the process. If
