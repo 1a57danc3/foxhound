@@ -98,6 +98,8 @@ fn build() -> [u8; 32] {
             // the other way.
             "VICTORY_LOOPS_WAVE",
             "VICTORY_LDS_FIRST_INIT",
+            // Whether walker loads take an earlier directory lookup of the same page.
+            "VICTORY_MEMORY_NEAR",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
