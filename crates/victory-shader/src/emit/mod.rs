@@ -275,6 +275,14 @@ fn widened_from_refused() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_REFUSED").is_none_or(|v| v != "0"))
 }
 
+/// Whether a host wave notes each page without a copy once (`VICTORY_FAULT_NOTES_WAVE`, on;
+/// `=0`: each lane its own; `Lower::memory_entry`). Part of the translation: the shader cache
+/// keys on it.
+pub fn fault_notes_wave() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FAULT_NOTES_WAVE").is_none_or(|v| v != "0"))
+}
+
 /// Whether buffer atomics of the ray-tracing structure builder stand between
 /// two fences (`VICTORY_BVH_FENCES=0`: they do not). Part of the
 /// translation: the shader cache keys on it.

@@ -83,6 +83,8 @@ fn build() -> [u8; 32] {
             "VICTORY_SHADOW_RAYS_LIT",
             // What an instance or procedural node test answers.
             "VICTORY_USER_NODE",
+            // Whether a host wave notes a page without a copy once.
+            "VICTORY_FAULT_NOTES_WAVE",
             "VICTORY_WAVE_WIDE_REFUSED",
             "VICTORY_BVH_BUILDER",
             // Whether an image descriptor's synthesized words tell a null view from a bound one.
