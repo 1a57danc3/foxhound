@@ -621,6 +621,7 @@ mod lift;
 #[allow(dead_code)] // (called by nothing yet: the lifting stage of hardware ray tracing)
 mod rayquery;
 mod trace_census;
+mod profile_roles;
 mod water_light_writers;
 mod water_tile_append;
 
@@ -663,6 +664,20 @@ fn prepare(container: &[u8]) -> Result<Prepared<'_>, ShaderError> {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
         })?;
+    // The water's tile lists, a slot per lane on hosts of 32-lane waves ([`water_tile_append`]).
+    // Patches of a program's code the run's title profile gives (`profile_roles`): on hosts of
+    // 32-lane waves, for wave64 compute programs, each role behind its switch.
+    let profile_patched = lower::host_max_wave() == 32 && native.stage == HwStage::Cs && native.wave64 && {
+        let mut any = false;
+        for (role, on) in [
+            (profile_roles::TILE_LIST_APPEND, water_tile_append::on()),
+            (profile_roles::TILE_LIST_LOCAL_PLAIN, water_tile_append::local_plain()),
+            (profile_roles::TILED_LIGHT_WRITERS, water_light_writers::on()),
+        ] {
+            any |= on && profile_roles::patch(&c.digest, role, &mut native.code);
+        }
+        any
+    };
     let p = crate::spill::build(&native)?;
     // Step P0 of hardware ray tracing: what the programs that trace rays hold (logging only).
     trace_census::note(&p, &c.digest);
@@ -938,8 +953,11 @@ pub fn emit(
         // each its own way: their host waves meet per console wave ([`widen`]). (A
         // collection program of groups of 1024 does not fit that way: its own LDS
         // is the host group's whole 32 KiB.)
-        // (Which programs take this form is the title profile's: none in this tree.)
-        let scene_kernel = false;
+        let scene_kernel = matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64)
+            && profile_roles::plays(&c.digest, profile_roles::SCENE_KERNEL_64)
+            || matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 128)
+                && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE)
+            || (widened_from_refused() && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE_REFUSED));
         let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions

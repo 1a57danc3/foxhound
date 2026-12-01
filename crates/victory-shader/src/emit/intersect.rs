@@ -81,9 +81,10 @@ pub(in crate::emit) fn occlusion_program(container: &[u8]) -> bool {
     let (len, hash) = SHADOW_RAYS;
     !shadow_rays_lit()
         && !structures_built()
-        && container.windows(3).enumerate().any(|(at, w)| {
-            w == b"CS_" && container.get(at..at + len).is_some_and(|name| fnv1a(name) == hash)
-        })
+        && (super::profile_roles::named_in(container, super::profile_roles::SHADOW_RAYS)
+            || container.windows(3).enumerate().any(|(at, w)| {
+                w == b"CS_" && container.get(at..at + len).is_some_and(|name| fnv1a(name) == hash)
+            }))
 }
 
 /// `VICTORY_SHADOW_RAYS_LIT=1`: shadow rays are tested as other rays are while the structures
