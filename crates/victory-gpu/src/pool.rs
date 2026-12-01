@@ -360,14 +360,19 @@ impl<B: Clone> Pool<B> {
                 .blocks
                 .iter()
                 .enumerate()
-                .filter_map(|(i, b)| b.as_ref().filter(|b| ripe.is(b) && !b.free.whole(block_size)).map(|b| (b.since, i)))
+                .filter_map(|(i, b)| {
+                    b.as_ref().filter(|b| ripe.is(b) && !b.free.whole(block_size) && b.free.place(len, align).is_some()).map(|b| (b.since, i))
+                })
                 .max();
             found = newest.and_then(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
             if found.is_none() {
-                // An empty block kept, or a new one.
+                // An empty block kept, or a new one: from now on the newest,
+                // so that what comes next goes in beside it.
                 found = self.blocks.iter_mut().enumerate().find_map(|(i, b)| {
                     let b = b.as_mut().filter(|b| ripe.is(b) && b.free.whole(block_size))?;
-                    Some((i, b.free.take(len, align)?))
+                    let start = b.free.take(len, align)?;
+                    b.since = crate::host::now_ms();
+                    Some((i, start))
                 });
                 if found.is_none()
                     && let Some(memory) = self.grow(now, &mut make)
