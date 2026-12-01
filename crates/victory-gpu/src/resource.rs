@@ -2522,7 +2522,16 @@ pub(crate) fn targets_room_kept() -> u64 {
             .map_or(512 << 20, |mb| mb << 20)
     });
     let kept = targets_kept(most, made, targets, now.saturating_sub(since), settle);
-    let settled_at = SETTLED_AT.load(Relaxed);
+    // A menu or a load lets the world's targets go (2.9 GB to 0.3 GB): below
+    // the made level the settled record goes too, so the next world's targets
+    // get the whole reserve again (review F1: the record only grew, and a
+    // world after a menu made 2.3 GB of targets with no room kept).
+    let settled_at = if targets < made.min(most / 2) {
+        SETTLED_AT.store(0, Relaxed);
+        0
+    } else {
+        SETTLED_AT.load(Relaxed)
+    };
     if kept == 0 && targets >= made.min(most / 2) {
         SETTLED_AT.fetch_max(targets, Relaxed);
     }
