@@ -991,6 +991,106 @@ pub(crate) static HEAP_TEXTURES_TABLED: AtomicU64 = AtomicU64::new(0);
 /// uploaded in part, the frames the oldest due one has waited, and those
 /// uploaded whole that wait for a look again.
 pub(crate) static HEAP_TEXTURES_QUEUE: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// How long a texture picked by index stays uploaded in part. A placed
+/// texture the title is still streaming is uploaded with what is mapped of it
+/// (its smaller levels lie first and are mapped first) and uploaded again when
+/// more is: until then the levels its view shows and its memory does not hold
+/// are read from bytes that are not there. A line says how many such uploads
+/// there were, how many frames passed until each was whole, and which stay in
+/// part: whether "black, then loaded a second later" is this.
+pub(crate) mod partly_watch {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// A slot's texture uploaded in part: the frame of its first such upload
+    /// since it was last whole, the frame it was last looked at, and the bytes
+    /// mapped then of those its view reads.
+    struct Entry {
+        first: u64,
+        seen: u64,
+        mapped: u64,
+        len: u64,
+    }
+
+    #[derive(Default)]
+    struct Watch {
+        now: HashMap<u32, Entry>,
+        /// Since the last line: frames from the first upload in part to the
+        /// whole one, and uploads in part.
+        done: Vec<u64>,
+        uploads: u64,
+    }
+
+    static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+
+    fn with<R>(f: impl FnOnce(&mut Watch) -> R) -> R {
+        let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        f(watch.get_or_insert_with(Watch::default))
+    }
+
+    /// Slot `slot`'s texture was uploaded in `frame` with `mapped` of the `len` bytes its view reads.
+    pub(super) fn uploaded(slot: u32, frame: u64, mapped: u64, len: u64) {
+        with(|w| {
+            w.uploads += 1;
+            let e = w.now.entry(slot).or_insert(Entry { first: frame, seen: frame, mapped, len });
+            (e.seen, e.mapped, e.len) = (frame, mapped, len);
+        });
+    }
+
+    /// A look at `slot` found no more of its texture mapped.
+    pub(super) fn seen(slot: u32, frame: u64) {
+        with(|w| {
+            if let Some(e) = w.now.get_mut(&slot) {
+                e.seen = frame;
+            }
+        });
+    }
+
+    /// Slot `slot`'s texture was uploaded whole.
+    pub(super) fn whole(slot: u32, frame: u64) {
+        with(|w| {
+            if let Some(e) = w.now.remove(&slot) {
+                w.done.push(frame.saturating_sub(e.first));
+            }
+        });
+    }
+
+    /// With the queue's line, when there is something to say.
+    pub(crate) fn line() {
+        /// In part for longer than this many frames: counted as staying so.
+        const LONG: u64 = 30;
+        let frame = crate::frame::current();
+        let (uploads, mut done, staying) = with(|w| {
+            // Not looked at for a long while: the slot was written anew, or its texture went.
+            w.now.retain(|_, e| frame.saturating_sub(e.seen) <= 600);
+            let staying: Vec<(u32, u64, u64, u64)> = w
+                .now
+                .iter()
+                .filter(|(_, e)| frame.saturating_sub(e.first) > LONG)
+                .map(|(slot, e)| (*slot, frame.saturating_sub(e.first), e.mapped, e.len))
+                .collect();
+            (std::mem::take(&mut w.uploads), std::mem::take(&mut w.done), staying)
+        });
+        if uploads == 0 && done.is_empty() && staying.is_empty() {
+            return;
+        }
+        done.sort_unstable();
+        let longest = staying.iter().max_by_key(|s| s.1).map_or(String::new(), |&(slot, frames, mapped, len)| {
+            format!(" (the longest: slot {slot} for {frames} frames, {} KB of {} KB mapped)", mapped >> 10, len >> 10)
+        });
+        let least = staying.iter().map(|s| s.2 * 100 / s.3.max(1)).min().unwrap_or(0);
+        tracing::info!(
+            "textures uploaded while only part of their memory was mapped, since the last line: {uploads} such uploads; {} made whole, \
+             {} frames after their first upload in part at the median and {} at the longest; {} are in part for more than {LONG} \
+             frames now{longest}, the least mapped of them {least} %",
+            done.len(),
+            done.get(done.len() / 2).copied().unwrap_or(0),
+            done.last().copied().unwrap_or(0),
+            staying.len(),
+        );
+    }
+}
+
 /// Since the start: looks at a slot uploaded in part that found no more of
 /// its memory mapped; uploads of textures not all mapped; and of those,
 /// the ones whose first page was not there (asked by the first page alone,
@@ -3507,6 +3607,8 @@ impl State {
                 }
             }
             let mut partly = None;
+            // (The bytes its view reads, for `partly_watch`.)
+            let mut partly_of = 0u64;
             let mut there = None;
             // The view the slot holds now, read once for the looks below.
             let held = rest(1, || heap.handle(index).and_then(crate::descriptor::view));
@@ -3528,6 +3630,7 @@ impl State {
                 if mapped < len {
                     if mapped <= rest(0, || host.texture_slot_mapped(index)) {
                         HEAP_TEXTURES_PARTLY[0].fetch_add(1, Ordering::Relaxed);
+                        partly_watch::seen(index, frame);
                         outcome(slot_outcome::NO_MORE);
                         tells.tell(index, write, Told::Later(frame, most));
                         continue;
@@ -3536,6 +3639,7 @@ impl State {
                         HEAP_TEXTURES_PARTLY[2].fetch_add(1, Ordering::Relaxed);
                     }
                     partly = Some(mapped);
+                    partly_of = len;
                 }
             }
             // A texture object the host renders to or writes holds the
@@ -3849,6 +3953,11 @@ impl State {
             };
             if again.is_some() {
                 HEAP_TEXTURES_PARTLY[1].fetch_add(1, Ordering::Relaxed);
+            }
+            match partly {
+                Some(mapped) => partly_watch::uploaded(index, frame, mapped, partly_of),
+                None if whole => partly_watch::whole(index, frame),
+                None => {}
             }
             if tabled {
                 // Nothing was staged here, so nothing is counted or spent,
