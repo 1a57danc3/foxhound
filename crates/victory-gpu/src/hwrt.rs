@@ -517,12 +517,35 @@ mod rec {
     use super::{Geometry, Inputs, Kind, REGISTRY};
 
     /// A host structure: its buffer, that buffer's GPU address and size, and the shape it was
-    /// built with (kind, element count, build flags: a refit needs the same, rule g).
+    /// built with (kind, element count, build flags, and for a bottom level a signature of each
+    /// geometry's form: a refit needs all of it the same, rule g).
     struct HostAs {
         buffer: ID3D12Resource,
         gpu: u64,
         size: u64,
-        shape: (Kind, u32, u32),
+        shape: (Kind, u32, u32, u64),
+    }
+
+    /// What of a bottom level's geometries an update must keep (DXR: all but the vertex positions
+    /// and transform values): per geometry its flags, vertex format and count, whether indexed
+    /// and its whole-triangle index count (32 bits after the index pass, whose output follows
+    /// from the title's indices and the vertex count), whether it has a transform. FNV-1a.
+    fn signature(geometries: &[Geometry]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |v: u64| {
+            for b in v.to_le_bytes() {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for g in geometries {
+            mix(u64::from(g.flags & 0x3));
+            mix(u64::from(g.vertex_format));
+            mix(u64::from(g.vertex_count));
+            mix(u64::from(g.index_count > 0));
+            mix(u64::from(g.index_count / 3 * 3));
+            mix(u64::from(g.transform != 0));
+        }
+        h
     }
     // SAFETY: D3D12 objects are free-threaded.
     unsafe impl Send for HostAs {}
@@ -859,7 +882,11 @@ void clamp(uint3 id : SV_DispatchThreadID) {
                 (Kind::Top, *flags, names, i)
             }
         };
-        let shape = (kind, build_inputs.NumDescs, flags & BUILD_FLAGS);
+        let form = match inputs {
+            Inputs::Bottom { geometries, .. } => signature(geometries),
+            Inputs::Top { .. } => 0,
+        };
+        let shape = (kind, build_inputs.NumDescs, flags & BUILD_FLAGS, form);
         // A refit (rule g): an update of the structure in place, only where it was built with
         // ALLOW_UPDATE and has the same kind, element count and flags; else built whole.
         let update = refit.then(|| HOSTS.lock().unwrap_or_else(|e| e.into_inner()).get(&console).filter(|h| h.shape == shape && shape.2 & super::ALLOW_UPDATE != 0).map(|h| (h.buffer.clone(), h.gpu))).flatten();
@@ -993,6 +1020,26 @@ void clamp(uint3 id : SV_DispatchThreadID) {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_geometrys_form_changes_its_signature_and_its_positions_do_not() {
+            let g = Geometry {
+                flags: 1,
+                transform: 0,
+                index_format: 57,
+                vertex_format: 6,
+                index_count: 36,
+                vertex_count: 8,
+                index_buffer: 0x1000,
+                vertex_buffer: 0x2000,
+                vertex_stride: 12,
+            };
+            let moved = Geometry { vertex_buffer: 0x9000, index_buffer: 0x8000, ..g };
+            assert_eq!(signature(&[g]), signature(&[moved]));
+            assert_ne!(signature(&[g]), signature(&[Geometry { vertex_count: 9, ..g }]));
+            assert_ne!(signature(&[g]), signature(&[Geometry { transform: 0x3000, ..g }]));
+            assert_ne!(signature(&[g]), signature(&[Geometry { index_count: 39, ..g }]));
+        }
 
         #[test]
         fn only_plain_formats_are_taken() {
