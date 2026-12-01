@@ -530,24 +530,24 @@ namespace Foxhound
                 new Opt("resolution", "Resolution", false, "1440",
                     new string[] { "1080", "1440", "3440", "4k" },
                     new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "3440x1440 ultrawide: Series X profile (one display)", "4K: Series X profile" },
-                    "The console profile the title is told it runs on, and its output size. Series S: the title's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 3440x1440 ultrawide is the same Series X profile at a wider output, run on one 3440x1440 display with DLSS on. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
+                    "The console profile the program is told it runs on, and its output size. Series S: the program's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 3440x1440 ultrawide is the same Series X profile at a wider output, run on one 3440x1440 display with DLSS on. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
                 new Opt("dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance" },
-                    new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
-                    "NVIDIA RTX cards, both profiles (on Series S it takes the place of the title's own upscaling to 1080p). Needs the folder of NVIDIA's Streamline SDK (set above; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
+                    new string[] { "Off (the program's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
+                    "NVIDIA RTX cards, both profiles (on Series S it takes the place of the program's own upscaling to 1080p). Needs the folder of NVIDIA's Streamline SDK (set above; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
                 new Opt("fsr", "FSR upscaling", false, "off",
                     new string[] { "off", "auto", "3" },
                     new string[] { "Off", "FSR (FSR 4 where the driver offers it, else FSR 3.1)", "FSR 3.1" },
-                    "AMD FSR upscales the title's scene on the PC, on any card and both profiles, in the place of the title's own (which on the Series X profile upscales nothing). Used only when DLSS is off. FSR 4 runs only where AMD's driver offers it (Radeon RX 9000 with a current driver); elsewhere FSR 3.1 runs and the log says which. Needs AMD's FidelityFX upscaler DLL (amd_fidelityfx_upscaler_dx12.dll from AMD's FidelityFX SDK) in the fidelityfx folder beside victory.exe; it is not shipped here. With it, AMD FSR 3 frame generation also works on the Series X profile."),
+                    "AMD FSR upscales the program's scene on the PC, on any card and both profiles, in the place of the program's own (which on the Series X profile upscales nothing). Used only when DLSS is off. FSR 4 runs only where AMD's driver offers it (Radeon RX 9000 with a current driver); elsewhere FSR 3.1 runs and the log says which. Needs AMD's FidelityFX upscaler DLL (amd_fidelityfx_upscaler_dx12.dll from AMD's FidelityFX SDK) in the fidelityfx folder beside victory.exe; it is not shipped here. With it, AMD FSR 3 frame generation also works on the Series X profile."),
                 new Opt("framegen", "Frame Generation", false, "0",
                     card.Rtx50 ? new string[] { "0", "1", "3", "4", "fsr", "lossless" } : new string[] { "0", "1", "fsr", "lossless" },
                     card.Rtx50
                         ? new string[] { "Off", "2x (needs DLSS)", "3x (Multi Frame Generation, untested)", "4x (Multi Frame Generation, untested)", "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" }
                         : new string[] { "Off", "On (RTX 40 or later, needs DLSS)", "AMD FSR, 2x (needs DLSS or FSR upscaling)", "Lossless Scaling (start it yourself)" },
-                    "DLSS Frame Generation: frames between the title's are made by the card (smoother, not more responsive; best from a steady 30 fps up). Needs DLSS on, hardware-accelerated GPU scheduling in Windows, and full screen (in a window it shows no extra frames). 3x and 4x (RTX 50 only) are DLSS Multi Frame Generation, not tested here. " +
-                    "AMD FSR frame generation (FSR 4 where AMD's driver offers it, on Radeon RX 9000; FSR 3 elsewhere, and the log says which): frames between the title's made in the game from its depth and motion vectors, with the picture without the interface (any card; it needs DLSS or FSR upscaling on either profile, which feeds it: without one the game can stop on its own check, so it stays off and the log says why. AMD and Intel cards have no DLSS: choose FSR upscaling). Needs AMD's FidelityFX files (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_framegeneration_dx12.dll from AMD's FidelityFX SDK, MIT licence) in a fidelityfx folder beside victory.exe. On the development PC: about 27 rendered and 54 shown a second, smoother, but with artefacts where frames differ most at this base rate (rain, hard edges such as letterbox borders, thin details); with DLSS Quality the whole PC froze after a few minutes of busy play, with Balanced not in 14 minutes. " +
+                    "DLSS Frame Generation: frames between the program's are made by the card (smoother, not more responsive; best from a steady 30 fps up). Needs DLSS on, hardware-accelerated GPU scheduling in Windows, and full screen (in a window it shows no extra frames). 3x and 4x (RTX 50 only) are DLSS Multi Frame Generation, not tested here. " +
+                    "AMD FSR frame generation (FSR 4 where AMD's driver offers it, on Radeon RX 9000; FSR 3 elsewhere, and the log says which): frames between the program's made in the game from its depth and motion vectors, with the picture without the interface (any card; it needs DLSS or FSR upscaling on either profile, which feeds it: without one the game can stop on its own check, so it stays off and the log says why. AMD and Intel cards have no DLSS: choose FSR upscaling). Needs AMD's FidelityFX files (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_framegeneration_dx12.dll from AMD's FidelityFX SDK, MIT licence) in a fidelityfx folder beside victory.exe. On the development PC: about 27 rendered and 54 shown a second, smoother, but with artefacts where frames differ most at this base rate (rain, hard edges, thin details); with DLSS Quality the whole PC froze after a few minutes of busy play, with Balanced not in 14 minutes. " +
                     "Lossless Scaling: the game is set up for the Lossless Scaling app's frame generation, which you start yourself (LSFG, X2 or Adaptive, then Scale and click the game): borderless full screen, DLSS Frame Generation off, frames shown at the next refresh. It sees the finished picture, so the interface and small bright details can smear, and it shares the card with the game: on the development PC busy scenes fell to 15 rendered and 30 shown a second. This choice sets the game up as in the one session that did not freeze there (a window, DLSS Balanced, 2.5 GB of the card left to the app, our helper threads at normal priority); with DLSS Quality and full screen two sessions froze the whole PC. " +
-                    "Experimental: reports of the title stopping at its first loading with DLSS on: with the 60 fps frame rate (RTX 4090, RTX 5070 Ti), and with 30 fps on a PC whose memory for programs (RAM and page file) was nearly used up (RTX 5070, issue #9)."),
+                    "Experimental: reports of the program stopping at its first loading with DLSS on: with the 60 fps frame rate (RTX 4090, RTX 5070 Ti), and with 30 fps on a PC whose memory for programs (RAM and page file) was nearly used up (RTX 5070, issue #9)."),
                 new Opt("fg_min", "Frame generation under 30 fps", false, "on",
                     new string[] { "on", "30" },
                     new string[] { "Keep it on", "Turn frame generation off while the game runs under 30 fps" },
@@ -574,8 +574,8 @@ namespace Foxhound
                     "Ray tracing is off: an estimate stands in for the light that reaches rooms and shadows indirectly. This is the share of that estimate that is used; a higher value lifts dark rooms and shadows."),
                 new Opt("fps", "Frame rate", false, "title",
                     new string[] { "title", "40", "60" },
-                    new string[] { "30 fps (the title's own)", "40 fps (experimental)", "60 fps (up to 60; uneven in busy scenes)" },
-                    "The rate the title is told to run at (its own setting is 30; its frame time, its limiter and its simulation step follow, so the game is not faster, only smoother). The layer needs about 26 ms a frame in gameplay on the tested PC, so 40 is near what it reaches and 60 is not reached yet; frames then come as fast as they are made. Frame Generation doubles what is shown. Experimental: with 60 fps and DLSS two runs stopped where the world first loads (\"Failed to allocate upload buffer\", issue #9); at 30 fps one PC did too, with its memory for programs (RAM and page file) nearly used up."),
+                    new string[] { "30 fps (the program's own)", "40 fps (experimental)", "60 fps (up to 60; uneven in busy scenes)" },
+                    "The rate the program is told to run at (its own setting is 30; its frame time, its limiter and its simulation step follow, so the game is not faster, only smoother). The layer needs about 26 ms a frame in gameplay on the tested PC, so 40 is near what it reaches and 60 is not reached yet; frames then come as fast as they are made. Frame Generation doubles what is shown. Experimental: with 60 fps and DLSS two runs stopped where the world first loads (\"Failed to allocate upload buffer\", issue #9); at 30 fps one PC did too, with its memory for programs (RAM and page file) nearly used up."),
                 new Opt("profile", "Profile", false, "1",
                     new string[] { "1", "2", "3", "4" },
                     new string[] { "Profile 1 (the saves so far)", "Profile 2", "Profile 3", "Profile 4" },
@@ -1693,13 +1693,13 @@ namespace Foxhound
             restart.Location = new Point(338, by); restart.Width = 150;
             restart.Click += delegate
             {
-                if (Ask("Restart the game now?\n\nSettings marked \"after restart\" take effect. Progress since the title's last save is lost.") && Restart != null) Restart();
+                if (Ask("Restart the game now?\n\nSettings marked \"after restart\" take effect. Progress since the last save is lost.") && Restart != null) Restart();
             };
             Button quit = Theme.Button("Quit the game", false);
             quit.Location = new Point(498, by); quit.Width = 154;
             quit.Click += delegate
             {
-                if (Ask("Quit the game?\n\nProgress since the title's last save is lost.") && Quit != null) Quit();
+                if (Ask("Quit the game?\n\nProgress since the last save is lost.") && Quit != null) Quit();
             };
             Controls.AddRange(new Control[] { head, note, panel, waiting, other, back, keys, restart, quit });
             ClientSize = new Size(680, by + 34 + 26);
@@ -1789,7 +1789,7 @@ namespace Foxhound
             const int w = 600, x = 28;
             Label head = Theme.Label("Foxhound", Theme.Head, Theme.Text);
             head.Location = new Point(x, 18);
-            Label sub = Theme.Label("Runs the installed copy of the title. No game files are included.", Theme.Small, Theme.Dim);
+            Label sub = Theme.Label("Runs Xbox Series executables you supply. No game files are included.", Theme.Small, Theme.Dim);
             sub.Location = new Point(x + 2, 56);
             int y = 88;
             gameBox = PathRow("Game folder", x, y, w, PickGame);
@@ -1904,7 +1904,7 @@ namespace Foxhound
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe))
             {
-                MessageBox.Show(this, "Welcome.\n\nChoose the folder that holds the installed copy of the title (the folder with its .exe). It is asked once.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Welcome.\n\nChoose the folder of the program to run (the folder with its .exe). It is asked once.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 PickGame();
             }
             if (store.Get("shortcut_made", "0") != "1" && File.Exists(store.Get("game_exe", "")))
@@ -1929,7 +1929,7 @@ namespace Foxhound
             while (true)
             {
                 string now = store.Get("game_exe", "");
-                string chosen = FolderForm.Ask(this, "The folder that holds the installed copy of the title (the folder with its .exe).", now.Length > 0 ? Path.GetDirectoryName(now) : "", false);
+                string chosen = FolderForm.Ask(this, "The folder of the program to run (the folder with its .exe).", now.Length > 0 ? Path.GetDirectoryName(now) : "", false);
                 if (chosen == null) return;
                 // (The path of the .exe itself is taken too.)
                 string exe = File.Exists(chosen) ? Path.GetFullPath(chosen) : Directory.Exists(chosen) ? Settings.FindExecutable(chosen) : null;
@@ -1941,7 +1941,7 @@ namespace Foxhound
                     status.Text = "";
                     return;
                 }
-                if (MessageBox.Show(this, "The title's executable was not found in\n" + chosen + "\n(nor one folder below). Choose another folder?", "Foxhound", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
+                if (MessageBox.Show(this, "No executable was found in\n" + chosen + "\n(nor one folder below). Choose another folder?", "Foxhound", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
             }
         }
 
@@ -2196,13 +2196,13 @@ namespace Foxhound
                     // The supported build has 25,758 (before a first pass has counted them here).
                     if (total == 0) total = 25758;
                     int last = 0;
-                    Stage("Translating the title's shaders", "Once per version of Foxhound and set of switches: a few minutes.", -1, 0);
+                    Stage("Translating the program's shaders", "Once per version of Foxhound and set of switches: a few minutes.", -1, 0);
                     int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\"", toolEnv, prepLog, delegate(string line)
                     {
                         Match m = Regex.Match(line, @"^(\d+) shaders in the cache");
                         if (!m.Success) return;
                         last = int.Parse(m.Groups[1].Value);
-                        Stage("Translating the title's shaders", string.Format("{0:N0} shaders done, {1:0} s. Once per version of Foxhound and set of switches.", last, (DateTime.Now - began).TotalSeconds), last, total);
+                        Stage("Translating the program's shaders", string.Format("{0:N0} shaders done, {1:0} s. Once per version of Foxhound and set of switches.", last, (DateTime.Now - began).TotalSeconds), last, total);
                     });
                     if (cancelled) { PrepareFailed("Cancelled.", 1); return; }
                     if (code != 0) { PrepareFailed("The shaders could not be translated (see prepare.log under Logs). Is the game folder right?", code); return; }
@@ -2234,7 +2234,7 @@ namespace Foxhound
                     Ui(delegate { if (loading != null) { loading.Close(); loading = null; } Application.Exit(); });
                     return;
                 }
-                Stage("Starting the title", known == 0
+                Stage("Starting the program", known == 0
                     ? "First run on this PC: every scene compiles its pipelines the first time it is shown. The first scene keeps the loading picture while they are made (up to two minutes); later ones can be slow and miss objects for about a minute. This is remembered; the next start compiles them here, ahead. F1 while playing: settings."
                     : "The window appears in about half a minute. F1 while playing: settings, restart, quit.", -1, 0);
                 Ui(delegate { Start(exe, console, env); });
@@ -2347,7 +2347,7 @@ namespace Foxhound
             }
             catch (Exception e)
             {
-                BackToLauncher("The title could not be started: " + e.Message);
+                BackToLauncher("The program could not be started: " + e.Message);
             }
         }
 
@@ -2396,8 +2396,8 @@ namespace Foxhound
                 try { code = game.ExitCode; } catch (InvalidOperationException) { }
                 if (quitting) { Application.Exit(); return; }
                 BackToLauncher(window == IntPtr.Zero
-                    ? "The title ended before its window appeared (code " + code + ")." + LastError() + " The rest is at the end of the newest log (Logs)."
-                    : "The title ended (code " + code + "). Log: " + Path.GetFileName(logPath));
+                    ? "The program ended before its window appeared (code " + code + ")." + LastError() + " The rest is at the end of the newest log (Logs)."
+                    : "The program ended (code " + code + "). Log: " + Path.GetFileName(logPath));
                 return;
             }
             if (window == IntPtr.Zero)
