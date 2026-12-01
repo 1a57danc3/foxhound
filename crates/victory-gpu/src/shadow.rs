@@ -930,7 +930,7 @@ pub(crate) fn tiled_line() -> Option<String> {
     Some(format!(
         "{}; tiled windows: plain {}, mapped {}; room for mapped windows: {} MB of tiles held, {} MB kept for windows younger \
          than {} s, of {} MB (VICTORY_WINDOWS_BAR_MB); kept room given back: {} ({} MB); mapped windows refused: {}; pages whose \
-         tile could not be had: {}; pages given tiles for shader writes: {}; shader-written pages without a tile (writes          dropped): {}",
+         tile could not be had: {}; pages given tiles for shader writes: {}; shader-written pages without a tile (writes dropped): {}",
         crate::tilepool::line(),
         kind(0),
         kind(1),
