@@ -191,14 +191,18 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     // (Hashed only when the profile names any such program.)
     static ANY: OnceLock<bool> = OnceLock::new();
     let any = *ANY.get_or_init(|| !crate::title::hashes("lds_unbounded").is_empty());
-    let unbounded = lds_unbounded() && any && {
-        let hash = blake3::hash(container);
-        let id = u64::from_be_bytes(hash.as_bytes()[..8].try_into().expect("eight bytes"));
-        crate::title::plays(&format!("{id:016x}"), "lds_unbounded")
+    // (Asked only when a translation runs: a cache hit hashes nothing. After pull request 378's
+    // ff80867a.)
+    let unbounded = |c: &[u8]| {
+        lds_unbounded() && any && {
+            let hash = blake3::hash(c);
+            let id = u64::from_be_bytes(hash.as_bytes()[..8].try_into().expect("eight bytes"));
+            crate::title::plays(&format!("{id:016x}"), "lds_unbounded")
+        }
     };
     let translate = |c: &[u8]| {
         let emit = || victory_shader::emit::translate(c).map_err(|e| e.to_string());
-        if unbounded { victory_shader::emit::with_lds_unbounded(emit) } else { emit() }
+        if unbounded(c) { victory_shader::emit::with_lds_unbounded(emit) } else { emit() }
     };
     let shader = match CACHE.get() {
         Some(cache) => cached(cache, &build(), container, translate),
