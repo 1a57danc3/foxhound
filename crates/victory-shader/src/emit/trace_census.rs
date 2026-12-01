@@ -95,11 +95,25 @@ pub(super) fn trace_loops(p: &Program) -> Vec<TraceLoop> {
             let insts = || body.iter().flat_map(|&b| p.blocks[b].insts.iter());
             let count = |f: &dyn Fn(&str) -> bool| insts().filter(|i| f(i.name())).count();
             // Values the loop defines: its instructions' writes and its blocks' phis.
-            let written: std::collections::HashSet<_> = insts()
+            let mut written: std::collections::HashSet<_> = insts()
                 .flat_map(|i| i.writes.iter().map(|w| w.1))
                 .chain(body.iter().flat_map(|&b| p.blocks[b].phis.iter().map(|ph| ph.value)))
                 .collect();
             let last = *body.last().expect("a loop has its header");
+            // And what leaves it through phis after it (exits that join), followed until nothing
+            // more joins.
+            loop {
+                let grown: Vec<_> = p.blocks[last + 1..]
+                    .iter()
+                    .flat_map(|b| b.phis.iter())
+                    .filter(|ph| !written.contains(&ph.value) && ph.args.iter().any(|a| written.contains(a)))
+                    .map(|ph| ph.value)
+                    .collect();
+                if grown.is_empty() {
+                    break;
+                }
+                written.extend(grown);
+            }
             let after: Vec<_> = p.blocks[last + 1..].iter().flat_map(|b| b.insts.iter()).filter(|i| is_load(i.name())).collect();
             TraceLoop {
                 header: *header,
