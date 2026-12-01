@@ -6593,14 +6593,6 @@ pub(crate) fn small_buffer_in(address: u64, len: u64, most: u64) -> bool {
         .any(|(key, entry)| entry.end > address && entry.end - key.0 <= most)
 }
 
-/// A copy of the memory `[start, start + len)` (an arena of
-/// [`crate::memory`]'s, its directory, title memory around a small buffer)
-/// for the programs that find memory by address, on the card: the structures
-/// rays are traced through, read with every step of every ray.
-///
-/// What shaders write there by address is not brought back, so the copy is
-/// the only place that has it. The CPU's side holds the bytes as they were
-/// last taken, and only dwords that changed since go up.
 /// Bytes alive of [`by_address`] copies whose shader side is in the card's own
 /// memory. It was a running total that only grew: copies that went were never
 /// taken off, and a copy refused (over the limit) or not made (no memory) was
@@ -6616,7 +6608,7 @@ fn by_address_card<T>(len: u64, most: u64, make: impl FnOnce() -> Option<T>) -> 
     reserve_card(&BY_ADDRESS_CARD, len, most, make)
 }
 
-/// [y_address_card] against the count `used`.
+/// [`by_address_card`] against the count `used`.
 fn reserve_card<T>(used: &AtomicU64, len: u64, most: u64, make: impl FnOnce() -> Option<T>) -> Option<T> {
     if used.fetch_add(len, Ordering::Relaxed) + len > most {
         used.fetch_sub(len, Ordering::Relaxed);
@@ -6629,6 +6621,42 @@ fn reserve_card<T>(used: &AtomicU64, len: u64, most: u64, make: impl FnOnce() ->
     made
 }
 
+/// Since the start, [`by_address`] copies whose shader side went to the PC's memory, and their
+/// bytes: as the limit on the card's was reached or the card gave no buffer, and as the card
+/// had no room by its own budget.
+static BY_ADDRESS_PC: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Counts a [`by_address`] copy of `len` bytes that went to the PC's memory (`room`: whether the
+/// card's budget had room, so the limit or the card refused it) and says the counts: at the
+/// first, then at every fiftieth.
+fn by_address_in_pc(len: u64, room: bool, most: u64) {
+    let at = if room { 0 } else { 2 };
+    BY_ADDRESS_PC[at].fetch_add(1, Ordering::Relaxed);
+    BY_ADDRESS_PC[at + 1].fetch_add(len, Ordering::Relaxed);
+    let n = BY_ADDRESS_PC.each_ref().map(|n| n.load(Ordering::Relaxed));
+    if (n[0] + n[2]) % 50 == 1 {
+        tracing::info!(
+            "copies by address whose shader side went to the PC's memory, since the start: {} ({} MB) at the limit of {} MB \
+             on the card's (VICTORY_MEMORY_CARD_MB; {} MB of it alive now) or refused by the card, {} ({} MB) as the card's \
+             budget had no room",
+            n[0],
+            n[1] >> 20,
+            most >> 20,
+            BY_ADDRESS_CARD.load(Ordering::Relaxed) >> 20,
+            n[2],
+            n[3] >> 20
+        );
+    }
+}
+
+/// A copy of the memory `[start, start + len)` (an arena of
+/// [`crate::memory`]'s, its directory, title memory around a small buffer)
+/// for the programs that find memory by address, on the card: the structures
+/// rays are traced through, read with every step of every ray.
+///
+/// What shaders write there by address is not brought back, so the copy is
+/// the only place that has it. The CPU's side holds the bytes as they were
+/// last taken, and only dwords that changed since go up.
 pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let host = host()?;
     if !cards() || !host.card_ready() {
@@ -6646,6 +6674,9 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let (staging, data) = host.shared_buffer(len)?;
     let on_card = if room { by_address_card(len, most, || host.uav_buffer(len)) } else { None };
     let counted = if on_card.is_some() { len } else { 0 };
+    if on_card.is_none() {
+        by_address_in_pc(len, room, most);
+    }
     let buffer = match on_card {
         Some(buffer) => buffer,
         None => host.shared_buffer(len)?.0,
