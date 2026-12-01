@@ -897,7 +897,7 @@ fn keep_runs() -> u32 {
 /// earlier build: run 0). This run's number is one more than the highest.
 fn parse_used(listed: &str) -> Used {
     let mut keys = HashMap::new();
-    let mut highest = 0;
+    let mut highest: u32 = 0;
     for line in listed.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let (key, run) = match line.split_once(' ') {
             Some((key, run)) => (key, run.trim().parse().unwrap_or(0)),
