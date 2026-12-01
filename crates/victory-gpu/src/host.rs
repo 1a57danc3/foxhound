@@ -339,6 +339,69 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
 static MAPPED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// New memory (made with [`not_resident`]) is resident when this returns.
+/// Whether memory of ours the card reads or writes every frame (the title's
+/// render targets, depth and unordered access textures; buffers in the card's
+/// memory) is marked high priority for residency
+/// (`VICTORY_RESIDENCY_PRIORITY=1`; off unless set, and only on a PC with at
+/// least `VICTORY_RESIDENCY_PRIORITY_MIN_GB` of memory, 24 unless set): when the
+/// process goes over its video memory budget the system then moves textures
+/// the title fills (normal priority) to the PC's memory before them. Nothing
+/// is made or kept that would not be. After victory-tapin `keep_high` and
+/// another port of this layer, where an 8 GB card went from 3.4 to 14.9 fps
+/// and a 16 GB laptop lost the device with it on: hence the gate.
+pub(crate) fn residency_priority() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        if !std::env::var_os("VICTORY_RESIDENCY_PRIORITY").is_some_and(|v| v == "1") {
+            return false;
+        }
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: plain data the call fills in.
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: a sized structure.
+        let total = if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 { m.ullTotalPhys } else { 0 };
+        let min_gb = std::env::var("VICTORY_RESIDENCY_PRIORITY_MIN_GB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(24);
+        let on = total >= min_gb << 30;
+        tracing::info!(
+            on,
+            pc_memory_mb = total >> 20,
+            min_gb,
+            "memory the card uses every frame marked high priority for residency (VICTORY_RESIDENCY_PRIORITY=1)"
+        );
+        on
+    })
+}
+
+/// Objects marked by [`keep_high`], and the marks the system refused.
+pub(crate) static PRIORITY_HIGH: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Marks `object` (a heap or committed resource) high priority for
+/// residency, with [`residency_priority`]. A placed resource cannot be
+/// marked (its heap is): the system refuses it, counted.
+pub(crate) fn keep_high(device: &ID3D12Device, object: &impl Interface) {
+    if !residency_priority() {
+        return;
+    }
+    let (Ok(device), Ok(object)) = (device.cast::<ID3D12Device1>(), object.cast::<ID3D12Pageable>()) else {
+        PRIORITY_HIGH[1].fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    let objects = [Some(object)];
+    let priorities = [D3D12_RESIDENCY_PRIORITY_HIGH];
+    // SAFETY: one live object of the device's and its priority.
+    let done = unsafe { device.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) };
+    PRIORITY_HIGH[usize::from(done.is_err())].fetch_add(1, Ordering::Relaxed);
+    let n = PRIORITY_HIGH[0].load(Ordering::Relaxed) + PRIORITY_HIGH[1].load(Ordering::Relaxed);
+    if n == 1 || n.is_power_of_two() && n >= 1024 {
+        tracing::info!(
+            marked = PRIORITY_HIGH[0].load(Ordering::Relaxed),
+            refused = PRIORITY_HIGH[1].load(Ordering::Relaxed),
+            "memory of ours marked high priority for residency (VICTORY_RESIDENCY_PRIORITY=1)"
+        );
+    }
+}
+
 pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> windows::core::Result<()> {
     if !wait_resident() {
         return Ok(());
@@ -13275,6 +13338,11 @@ impl Host {
             crate::book::made(b, || "an unordered access buffer".into());
         }
         let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| resident(&self.device, b))).and_then(|()| mapped(&self.device));
+        if made.is_ok()
+            && let Some(b) = &buffer
+        {
+            keep_high(&self.device, b);
+        }
         match made {
             Ok(()) => buffer,
             Err(e) => {
