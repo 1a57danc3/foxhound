@@ -1488,7 +1488,10 @@ pub(crate) fn want_level(this: This, first: u32) {
 
 /// Whether a new texture the title fills is made from its small levels when
 /// there is no room for it ([`make_small`]) instead of waiting for room
-/// (`VICTORY_SMALL_WHEN_FULL=0`: it waits, as before). Here that is a texture
+/// (`VICTORY_SMALL_WHEN_FULL=1`; off unless set, and then it waits, as
+/// before: not run in the title here yet, it acts only on a card past its
+/// line with the PC's share full, and takes the card to 97 % of its budget
+/// by design, so it stays off until a small card has shown it). Here that is a texture
 /// with room neither on the card nor in the PC's memory ([`pc_room`]): one
 /// with room in the PC's memory is still made whole there. Port of
 /// VIctory-NVIDIA 38b983ea (cxchhh, GPL-3.0); the runs named `lc` and `lt`
@@ -1502,7 +1505,8 @@ pub(crate) fn want_level(this: This, first: u32) {
 /// does this.
 #[cfg(windows)]
 pub(crate) fn small_when_full() -> bool {
-    crate::toggled!("VICTORY_SMALL_WHEN_FULL") && held_only()
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SMALL_WHEN_FULL").is_some_and(|v| v == "1")) && held_only()
 }
 
 /// The most bytes of the console layout a host copy made for want of room
