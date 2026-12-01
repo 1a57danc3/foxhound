@@ -7798,7 +7798,18 @@ impl<'a> Lower<'a> {
             // from the host, the other dwords have no value.
             if let Some((lo, hi)) = match count {
                 1 | 2 => self.view_address(site),
-                4 => self.view_address(site).or_else(|| self.heap_view_address(inst, site)),
+                4 => self.view_address(site).or_else(|| {
+                    // A program that traces rays takes it only while the structure builder is on:
+                    // the ones that pick a buffer this way (shadow-mask trace programs) would
+                    // otherwise walk structures nothing built, at the card's cost; refused then,
+                    // as before.
+                    let traces = || self.x.p.blocks.iter().flat_map(|b| &b.insts).any(|i| i.name().starts_with("image_bvh"));
+                    if super::shader::heap_view_addresses() && (super::intersect::structures_built() || !traces()) {
+                        self.heap_view_address(inst, site)
+                    } else {
+                        None
+                    }
+                }),
                 _ => None,
             } {
                 for k in 0..count {

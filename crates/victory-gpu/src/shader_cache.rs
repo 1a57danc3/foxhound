@@ -103,6 +103,7 @@ fn build() -> [u8; 32] {
             "VICTORY_FAULT_NOTES_WAVE",
             "VICTORY_WAVE_WIDE_REFUSED",
             "VICTORY_INT_NATIVE",
+            "VICTORY_HEAP_VIEW_ADDRESSES",
             "VICTORY_BVH_BUILDER",
             // Whether an image descriptor's synthesized words tell a null view from a bound one.
             "VICTORY_NULL_VIEW",

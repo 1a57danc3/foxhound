@@ -95,7 +95,7 @@ fn shadow_rays_lit() -> bool {
 
 /// Whether the title's ray-tracing structures are built (`VICTORY_BVH_BUILDER=1`): the walk is
 /// the title's then. Part of the translation: the shader cache keys on it.
-fn structures_built() -> bool {
+pub(in crate::emit) fn structures_built() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1"))
 }

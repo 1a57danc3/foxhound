@@ -43,6 +43,15 @@ pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 /// Byte offset of the 64-bit title address for slot zero in [`SLOT_STRIDES`].
 pub const SLOT_VIEW_ADDRESSES_OFFSET: u32 = SLOT_STRIDES_COUNT * 4;
 
+/// Whether shaders that pick a buffer from the view heap by a computed index and decode its
+/// address are given the heap's view addresses (on by default; `VICTORY_HEAP_VIEW_ADDRESSES=0`:
+/// those programs refused, as before, and no address table beside each view heap, 16 MiB of
+/// upload memory a heap). Part of the translation: the shader cache keys on it.
+pub fn heap_view_addresses() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_VIEW_ADDRESSES").is_none_or(|v| v != "0"))
+}
+
 /// Title memory by address (`resource::MEMORY`): console code reads and
 /// writes through raw 40-bit addresses it takes from root constants,
 /// descriptors and other memory (the ray-tracing structure builder and the

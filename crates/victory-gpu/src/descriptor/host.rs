@@ -2798,10 +2798,16 @@ impl HostHeap {
         let strides = (!sampler)
             .then(|| {
                 use victory_shader::emit::{SLOT_STRIDES_COUNT, SLOT_VIEW_ADDRESSES_OFFSET};
-                let bytes =
-                    u64::from(SLOT_VIEW_ADDRESSES_OFFSET) + u64::from(SLOT_STRIDES_COUNT) * 8;
+                // The strides, and the views' title addresses after them unless
+                // `VICTORY_HEAP_VIEW_ADDRESSES=0` (the strides alone, as before).
+                let addresses = victory_shader::emit::heap_view_addresses();
+                let bytes = if addresses {
+                    u64::from(SLOT_VIEW_ADDRESSES_OFFSET) + u64::from(SLOT_STRIDES_COUNT) * 8
+                } else {
+                    u64::from(SLOT_STRIDES_COUNT) * 4
+                };
                 let (buffer, data) = host.upload_buffer(bytes)?;
-                if !data.cast::<AtomicU64>().is_aligned() {
+                if addresses && !data.cast::<AtomicU64>().is_aligned() {
                     return None;
                 }
                 // SAFETY: the buffer's whole mapping; a live buffer.
@@ -4346,8 +4352,11 @@ impl HostHeap {
             // Dynamic slots are exclusively owned until submission finishes.
             unsafe {
                 (*data as *mut u32).add(index).write_volatile(word);
-                let at = (*data as *mut u8).add(offset).cast::<u64>();
-                AtomicU64::from_ptr(at).store(address, Ordering::Relaxed);
+                // (No address table with `VICTORY_HEAP_VIEW_ADDRESSES=0`.)
+                if victory_shader::emit::heap_view_addresses() {
+                    let at = (*data as *mut u8).add(offset).cast::<u64>();
+                    AtomicU64::from_ptr(at).store(address, Ordering::Relaxed);
+                }
             }
         }
     }

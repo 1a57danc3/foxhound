@@ -128,16 +128,12 @@ dispatches, faults and what came.
 - Captures made on 2026-11-25 (builder on or off) hang the card in a replay
   (cause unknown; do not try).
 - Five shadow-mask trace programs take a structure's address out of a
-  descriptor picked from the heap by a computed index (`a5a5000000000000`,
-  `a5a500000000000b`, `a5a5000000000033`, `a5a5000000000006`,
-  `a5a5000000000042`). They translate: the host gives a table of view addresses
-  by slot, 16 MiB more of the PC's memory shared with the card per view heap.
-  Their pipelines are made; **none has run in the title**, with the builder or
-  without it.
-  - Nothing holds them back while the builder is off. Dispatched then, they
-    walk structures nothing built or unpacked, as a sixth trace program that
-    already translated (`a5a5000000000022`) does. A gate on their dispatch is
-    left to a change of its own.
+  descriptor picked from the heap by a computed index. They translate while the
+  structure builder is on: the host gives a table of view addresses by slot,
+  16 MiB more of the PC's memory shared with the card per view heap
+  (`VICTORY_HEAP_VIEW_ADDRESSES=0`: no table, those programs refused).
+  - While the builder is off they are refused, as before: dispatched, they would
+    walk structures nothing built or unpacked.
   - The table is written when the host sees a slot written. A view the title
     copies into its heap as bytes reaches it up to 4 frames later, as it
     reaches the stride table and the host's descriptor.
