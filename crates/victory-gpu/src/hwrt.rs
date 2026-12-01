@@ -618,25 +618,31 @@ mod rec {
         made
     }
 
-    /// Scratch for builds: one buffer per frame slot (frames in flight plus one), grown as needed
-    /// and used by every build of its frame one after another (each build has UAV barriers
-    /// before and after it, which order their scratch use). A slot is used again only frames
-    /// later, after its lists ran; a buffer replaced by a larger one lives on in the lists that
-    /// kept it.
-    static SCRATCH: std::sync::Mutex<[Option<(ID3D12Resource, u64)>; 4]> = std::sync::Mutex::new([None, None, None, None]);
+    /// Scratch for builds: one buffer per host list, grown as needed and used by that list's builds
+    /// one after another (each build has UAV barriers before and after it, which order their
+    /// scratch use inside the list). A host list is recorded again only after its submission ran
+    /// (it is reset after its fence), so its scratch is free then: no sharing across lists, and no
+    /// assumption on frames in flight. A buffer replaced by a larger one lives on in the lists
+    /// that kept it.
+    static SCRATCH: std::sync::Mutex<BTreeMap<usize, (ID3D12Resource, u64)>> = std::sync::Mutex::new(BTreeMap::new());
 
-    /// A scratch buffer of at least `size` bytes for this frame, kept by `list`: its GPU address.
-    fn scratch(list: &crate::host::HostList, device: &ID3D12Device, size: u64, frame: u64) -> Option<u64> {
-        let mut slots = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = &mut slots[(frame % 4) as usize];
-        if slot.as_ref().is_none_or(|(_, have)| *have < size) {
+    /// A scratch buffer of at least `size` bytes for `list`, kept by it: its GPU address.
+    fn scratch(list: &crate::host::HostList, device: &ID3D12Device, size: u64, _frame: u64) -> Option<u64> {
+        let mut lists = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let key = std::ptr::from_ref(list) as usize;
+        if lists.get(&key).is_none_or(|(_, have)| *have < size) {
             let size = size.max(1 << 20).next_power_of_two();
-            *slot = Some((buffer(device, size, false)?, size));
+            lists.insert(key, (buffer(device, size, false)?, size));
         }
-        let (buffer, _) = slot.as_ref()?;
+        let (buffer, _) = lists.get(&key)?;
         list.keep(buffer);
         // SAFETY: a live buffer.
         Some(unsafe { buffer.GetGPUVirtualAddress() })
+    }
+
+    /// The bytes of build scratch held (outside the structures' budget), for the five-second line.
+    pub(super) fn scratch_bytes() -> u64 {
+        SCRATCH.lock().unwrap_or_else(|e| e.into_inner()).values().map(|(_, size)| size).sum()
     }
 
     /// The host address of `len` bytes of title memory at `address`, brought up to date when the
@@ -1079,6 +1085,14 @@ void clamp(uint3 id : SV_DispatchThreadID) {
 /// The host structures' registry (bytes against the budget, what may be evicted).
 static REGISTRY: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry { entries: BTreeMap::new(), bytes: 0 });
 
+/// Build scratch held, in MiB (outside the structures' budget).
+fn scratch_mb() -> u64 {
+    #[cfg(windows)]
+    return rec::scratch_bytes() >> 20;
+    #[cfg(not(windows))]
+    0
+}
+
 /// The counts at the last line, to say what came since.
 static LAST_SEEN: std::sync::Mutex<[u64; 5]> = std::sync::Mutex::new([0; 5]);
 
@@ -1104,6 +1118,7 @@ pub(crate) fn line() {
         waiting,
         evicted_since_start = EVICTED.load(std::sync::atomic::Ordering::Relaxed),
         held_mb = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() >> 20,
+        scratch_mb = scratch_mb(),
         budget_mb = budget_bytes() >> 20,
         "hardware ray tracing: the builder library's calls since the last line"
     );
