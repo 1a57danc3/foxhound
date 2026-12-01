@@ -459,11 +459,33 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
     })
 }
 
-/// Ranges of one submission closer than this are asked about together:
-/// walking the pages between them costs less than another kernel call (a
-/// call that resets written pages costs 30-70 microseconds whatever the
-/// range).
-const AHEAD_GAP: usize = (8 << 20) / PAGE;
+/// Ranges of one submission closer than this are asked about together
+/// (`VICTORY_ASK_NEAR`, on: 512 KiB; `0`: 8 MiB, as before).
+///
+/// 8 MiB rested on a call that resets written pages costing 30 to 70
+/// microseconds whatever its range. Measured upstream, apart from the title:
+/// a call costs 0.3 us and every MiB it walks 0.5 to 1.1 us, so walking
+/// 8 MiB that nobody refreshes costs 4 to 9 us to save a call of 0.3.
+/// Believed worth 0.1 to 0.4 ms a frame there; not measured here yet. What
+/// is asked is every range a submission refreshes, either way; what lies
+/// between is asked by whoever refreshes it.
+///
+/// Port of upstream 9548f07e (zeex64), GPL-3.0: the bound alone, without
+/// its diagnostics line.
+fn ahead_gap() -> usize {
+    const NEAR_GAP: usize = (512 << 10) / PAGE;
+    const WIDE_GAP: usize = (8 << 20) / PAGE;
+    // (The tests' ranges were laid out for the wide bound.)
+    if cfg!(test) {
+        return WIDE_GAP;
+    }
+    static NEAR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *NEAR.get_or_init(|| std::env::var_os("VICTORY_ASK_NEAR").is_none_or(|v| v != "0")) {
+        NEAR_GAP
+    } else {
+        WIDE_GAP
+    }
+}
 /// The most one asking covers (its answer needs 8 bytes per 4 KiB page).
 const AHEAD_MAX: usize = (1 << 30) / PAGE;
 
@@ -496,13 +518,14 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
     // The runs asked about: pieces close together, with the pages between
     // them, which the kernel's asking walks and resets too.
     let mut runs = Vec::new();
+    let gap = ahead_gap();
     let mut i = 0;
     while i < pieces.len() {
         let first = pieces[i].0;
         let mut last = pieces[i].1;
         let mut k = i + 1;
         while k < pieces.len()
-            && pieces[k].0 <= last + AHEAD_GAP
+            && pieces[k].0 <= last + gap
             && last.max(pieces[k].1) - first <= AHEAD_MAX
         {
             last = last.max(pieces[k].1);
