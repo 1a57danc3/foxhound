@@ -17,7 +17,7 @@ processor, and the layer stands in for the console platform around it:
 Status: the layer has been developed and tested against one title so far, on NVIDIA RTX cards first. Much of the
 platform is implemented only as far as that title uses it, and many defaults and workarounds were tuned for it.
 Other executables are not expected to run without further work, and parts of the code still describe or patch
-that title's behaviour (see *Where it stands*).
+that title's behaviour. Measurements and known faults: [docs/status.md](docs/status.md).
 
 > **This repository contains no game files, code or assets**, and none are distributed with its releases. The layer
 > runs only files you already have the right to use. foxhound is not affiliated with or endorsed by Microsoft/Xbox,
@@ -25,358 +25,155 @@ that title's behaviour (see *Where it stands*).
 > [Releases](https://github.com/readmet3xt-lab/foxhound/releases); bundles elsewhere that include game files are
 > not ours. See [What is and is not here](#what-is-and-is-not-here) and [docs/asset-policy.md](docs/asset-policy.md).
 
-## Quick start: the ready-made program
+## What you need
+
+| | |
+|---|---|
+| Windows | **Windows 11**, or **Windows 10** 22H2 with Microsoft's newer Direct3D 12 runtime (the launcher offers to fetch it: see *Troubleshooting*). Linux with Proton or Wine: see *Troubleshooting*; not tested by us |
+| Graphics card | Direct3D 12 with Shader Model 6.6 and mesh shaders. **NVIDIA GeForce RTX**: what it is developed and tested on (RTX 4070 SUPER 12 GB); DLSS needs an RTX card, DLSS frame generation RTX 40 or later. **AMD Radeon**: runs; the defaults are chosen for NVIDIA, so expect more faults; FSR takes DLSS's place. **Intel Arc**: not tested by us |
+| Driver | a current one. The layer asks for no particular version; for DLSS, Streamline checks the driver and the log says what it needs (with hardware-accelerated GPU scheduling on for frame generation) |
+| RAM | **32 GB recommended, 16 GB minimum** (the launcher then picks the lighter Series S profile). RAM and page file together at least **52 GB**, or a page file that Windows manages (the default): the test PC commits about 48 GB |
+| CPU | x64 with AVX2. One thread of the layer limits the frame rate most of the time: fast cores and a large cache matter more than the card |
+| Disk | an SSD, and about **10 GB free** for the caches (translated shaders and compiled pipelines; the launcher's "Cache folder" row moves them) |
+
+## Quick start
 
 No tools and no build: about 10 minutes.
 
-1. Download `foxhound-windows-x64.zip` from the [latest release](https://github.com/readmet3xt-lab/foxhound/releases)
-   and unpack it anywhere. It holds `Foxhound.exe` (the launcher), `victory.exe` (the layer), a README and the
-   licence. No game files and nothing of NVIDIA's are in it.
-2. Start `Foxhound.exe`. Windows may warn about an unknown publisher (the programs are not signed): "More info",
-   then "Run anyway". The release notes give each file's SHA-256, and you can build both programs yourself
-   (below).
-3. The first start asks once for **the folder of the program to run** (the folder with its `.exe`; the folder
-   above it is found too) and puts a shortcut "Foxhound" on the desktop.
-4. Choose your settings and press **Play**:
+1. **Download** `foxhound-windows-x64.zip` from the [latest release](https://github.com/readmet3xt-lab/foxhound/releases)
+   and unpack the **whole** zip into one folder. It holds `Foxhound.exe` (the launcher), `victory.exe` (the layer), a
+   README and the licence. No game files and nothing of NVIDIA's or AMD's are in it.
+2. **Start `Foxhound.exe`.** Windows may warn about an unknown publisher (the programs are not signed): "More info",
+   then "Run anyway". The release notes give each file's SHA-256 (see *Troubleshooting* for antivirus warnings).
+3. **Choose the program's folder.** The first start asks once for the folder that holds the program's `.exe` (a
+   folder above it is found too), puts a "Foxhound" shortcut on the desktop and offers **Recommended settings**: it
+   looks at your card, monitor, RAM and processor, shows what it would set, and sets it after a yes.
+4. **For DLSS (NVIDIA RTX):** NVIDIA's licence does not let us ship Streamline, so download
+   `streamline-sdk-v2.14.16.zip` from <https://github.com/NVIDIA-RTX/Streamline/releases>, unpack it anywhere, and in
+   the launcher press the button in the **Streamline folder** row and choose the unpacked folder (or its `bin\x64`).
+   A folder named `streamline` beside `Foxhound.exe` is found without asking. Until then DLSS is greyed out.
+5. **For FSR (any card):** download AMD's [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases)
+   (2.x) and copy its signed DLLs into a folder named `fidelityfx` beside `victory.exe` (or set
+   `VICTORY_FIDELITYFX_DIR`): `amd_fidelityfx_upscaler_dx12.dll` for FSR upscaling, `amd_fidelityfx_loader_dx12.dll`
+   and `amd_fidelityfx_framegeneration_dx12.dll` for FSR frame generation. There is no launcher row for it yet.
+6. **Choose your settings** (see *Recommended settings* and *Upscaling and frame generation*) and press **Play**.
+7. **The "Getting ready" window** comes up before the first start and after updates: it translates the program's
+   shaders (a few minutes, once per version of foxhound and set of switches) and compiles the pipelines earlier runs
+   used (seconds; minutes after an update of foxhound or of the graphics driver). **Let it finish.** It has no close
+   box; "Cancel" asks first and keeps what is done. During pipeline compiling, **"Skip: compile while playing"**
+   starts at once, with a slow picture in new scenes at first.
+8. **While playing, F1** opens the settings. Each one says whether it takes effect "at once" or "after restart";
+   "Restart the game" and "Quit the game" are in the same menu. With "Statistics on screen" (off by default) the
+   upper left corner shows the frame rate; F3 hides and shows it.
 
-   | Setting | Choices |
-   |---|---|
-   | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 3440x1440 ultrawide (Series X profile, one display), 4K (Series X profile) |
-   | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
-   | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
-   | Display | Fullscreen (borderless; fits the picture with black bars when needed), borderless window, window with a title bar |
-   | VRAM limit | Auto (what Windows reports for your card), 6 to 24 GB |
-   | Texture loading | Auto, all detail loaded (12 GB or more), detail on demand (less VRAM, can blur) |
-   | Dark areas | how much of the indirect-light estimate is used (ray tracing is off) |
-   | Frame rate | 30 fps (the program's own), 40, 60 (see *What frame rate will I get?*) |
-   | Process priority, Log, further switches | as named |
-   | Layer build | Release, or Diagnostics if you built `victory-diag.exe` and put it beside the launcher: F2 then saves the frame being drawn for a bug hunt |
+**The very first run is slow, once.** A scene shown for the first time on your PC compiles its pipelines while you
+play: for about a minute the picture runs at a few frames a second and objects are missing. Every pipeline is
+written down; from the next start on, the "Getting ready" window compiles them ahead.
 
-   The explicit **3440x1440 ultrawide** resolution keeps its wide output; other fullscreen resolutions keep their aspect ratio with black bars when the monitor differs.
+## Recommended settings
 
-   **DLSS and Frame Generation are greyed out** until the launcher knows where NVIDIA's Streamline SDK is.
-   NVIDIA's licence does not let us ship it, so you download it once: `streamline-sdk-v2.14.16.zip` from
-   <https://github.com/NVIDIA-RTX/Streamline/releases>, unpack it anywhere, then in the launcher window press the
-   button in the **Streamline folder** row and choose the unpacked folder (or its `bin\x64`, which holds
-   `sl.interposer.dll`). A folder named `streamline` beside `Foxhound.exe` is found without asking. No other
-   DLL is needed.
+What the launcher's **Recommended settings** button picks. Only the 12 GB / 32 GB row was measured here; the
+others follow the button's rules and testers' reports (see [docs/status.md](docs/status.md)).
 
-5. Behind a loading screen the launcher translates the program's shaders (2 to 5 minutes, once per version of
-   foxhound) and compiles the pipelines earlier runs asked for (seconds; minutes after an update of foxhound or
-   of the graphics driver). Then the game starts.
-6. While playing, **F1** opens the settings. Each one says whether it takes effect "at once" or "after restart";
-   "Restart the game" and "Quit the game" are in the same menu.
-   With "Statistics on screen" in the launcher (off by default), the top-left overlay shows native FPS and, when frame generation is running, output FPS with generated frames included.
-
-**The very first run is slow, once.** A scene shown for the first time on your PC compiles its pipelines while
-you play: for about a minute each the picture runs at a few frames a second and objects (faces too) are missing.
-Every pipeline is written down; from the second start on the launcher compiles them all on the loading screen.
-The list cannot be shipped: it is made from your own files.
-
-### Build it yourself instead
-
-You need about 30 minutes and 10 GB of free disk space.
-
-1. **Install the tools** (once). In a PowerShell window:
-
-   ```powershell
-   winget install Git.Git
-   winget install Rustlang.Rustup
-   winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
-   ```
-
-   Close the window and open a new one, so that `git` and `cargo` are found.
-
-2. **Get foxhound and build the release folder** (10-15 minutes the first time):
-
-   ```powershell
-   git clone https://github.com/readmet3xt-lab/foxhound
-   cd foxhound
-   .\scripts\build-launcher.ps1 -Package
-   ```
-
-   If PowerShell answers that running scripts is disabled, allow your own scripts once with
-   `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` and start again. The folder
-   `target\foxhound-windows-x64` is what the release's .zip holds: start `Foxhound.exe` in it.
-
-Without the launcher: `cargo build --release --locked -p victory`, then `scripts\play-foxhound.ps1 -Exe <the
-program's folder or .exe>` (see *Run*).
-
-## Where it stands
-
-Tested on one PC: Windows 11, Ryzen 7 7800X3D, 32 GB RAM, **RTX 4070 SUPER 12 GB**, NVMe SSD; Series X profile,
-2560x1440 output, DLSS Quality, no Frame Generation, every pipeline compiled before the run (a second start, not
-a first). The program tested runs at a fixed 30 fps (33.3 ms a frame).
-
-| | Measured (2026-11-28, one 26-minute run through the launcher) |
-|---|---|
-| Gameplay, 20 minutes | median 33.3 ms, mean 34.4 ms; 97 of 1,175 seconds at 40 ms or more, the worst 50 ms |
-| Heavy scenes | median 33.4 ms, mean 36.4 ms; 47 of 256 seconds at 40 ms or more |
-| First 40 s after the start | mean 36.8 ms |
-| Memory | flat for 25 minutes: 27 GB committed (keep the page file on), 14 to 21 GB of RAM in use, 11.7 GB of VRAM on the 12 GB card |
-
-Later releases were measured in shorter runs (6 to 10 minutes, and 80-second runs that log every frame's time);
-their frame times matched these within the runs' scatter. A scene cut still costs single long frames (in one
-80-second run, 150 of 2,487 frames over 50 ms after the first cut, the cut itself one frame of 3.3 s).
-
-**It is not a stable 30 fps yet.** Where the frame rate falls, the card is idle a third of the time: one thread
-of the layer (it prepares and submits every frame's work) is the limit, and in heavy frames most of its time
-goes to copying the program's changed buffers (17 to 25 ms a frame at 8,000 draws). That is the work ahead; 60 fps
-needs the same thread at half of what it costs in the lightest frames today (26 ms).
-
-What is known to be wrong:
-
-- **No ray tracing.** Ray tracing done in a program's own compute shaders is off by default (`VICTORY_BVH_BUILDER=1`
-  turns it on: about 3 fps and a broken picture today). An estimate stands in for indirect light and for
-  reflections on opaque surfaces and glass: interiors are lit, reflections are blurry, dark areas can be too dark
-  (launcher: "Dark areas"). Reflections on water show the sky only.
-- **First run:** each pipeline is compiled by the driver the first time it is drawn: for about a minute per new
-  scene the picture runs at a few frames a second and objects are missing. Once per scene. After an update of
-  foxhound or of the graphics driver, or from a new folder, the driver compiles them all again on the loading
-  screen (16 minutes for 88,604 pipelines here; "Skip" starts without waiting).
-- **Start:** the picture stands still for 1 to 2 s at the first 3D frame, and the first frames can be too dark.
-- **Reported, not reproduced here:** all-white frames with only the HUD, objects that show or vanish for an
-  instant, blocky faces, dark patches on water.
-- **Video textures** shown in bright surroundings are far too dark; which input differs from the console is not
-  found yet.
-- **Left out:** two of the tested program's passes, by shader identifier (`VICTORY_LEAVE_OUT`): one smeared blocks
-  of pixels, the other cost 5.6 ms of GPU a frame.
-- **Frame rate:** see above. The launcher's 40 and 60 fps settings tell the program to run faster; the layer does
-  not reach them. DLSS Frame Generation shows twice the frames the program renders.
-- **Also reported:** soft surface textures, flicker at the draw distance, objects that load only when near (with
-  under 3 GB of RAM free the layer throttles its texture prefetch: close other programs).
-- Long play is tested less than the first hour. Frame-generation tools that work on the window from outside
-  (Lossless Scaling) see uneven frame times.
-
-Still open: dark patches on some surfaces; 8 GB cards run short of memory (issue #68); in dense frames the frame
-rate drops into the mid 20s on the test PC.
-
-### Recent changes
-
-Each release's notes ([Releases](https://github.com/readmet3xt-lab/foxhound/releases)) give the details and
-measurements. In short, since the first public build:
-
-- **Shader translation:** four kinds of the console's float instructions (max, min, median of three and the
-  "0 times anything is 0" multiply) are written as the card's own instructions where they give the console's
-  results to the bit: 8 to 10 ms less GPU time in heavy lighting near the card's memory limit
-  (`VICTORY_HOST_FLOAT=0` turns it off). 64-lane compute programs on 32-lane NVIDIA waves keep each wave together
-  through loops, set up and bound their shared memory and keep shared-memory atomics in loops right
-  (`VICTORY_LOOPS_WAVE`, `VICTORY_LDS_FIRST_INIT`, `VICTORY_LDS_BOUNDS`, `VICTORY_LDS_LOOP_ATOMICS`); transmission on
-  wave32 cards (PR #16, by JokerAttack); bake draws translated at the program's call (`VICTORY_THIN_BAKE`, issue #17,
-  edsuuu and MrEjecutor); a probe pass the light estimate needs runs (`VICTORY_ACTIVATE_RAYS`, issue #2), and its
-  leftovers no longer tint the estimate (Ahyildiz, after Belobug).
-- **Submission thread:** the next submission is prepared while one is sent (PR #80, by Grein); released objects go
-  to a thread of their own (`VICTORY_BURY_ASIDE`); single-channel textures are uploaded again only when their bytes
-  changed (`VICTORY_PLANE_SAME`); write faults and plane uploads no longer wait on Windows or the mapping lock
-  (`VICTORY_FAULT_ASK`, `VICTORY_PLANE_PIN`); single stores into guarded memory are done beside the guard
-  (`VICTORY_STORE_BESIDE`, `VICTORY_GUARD_HOT`); change checks run in one pass per resource (VIctory-NVIDIA 330d1c27);
-  fewer locks and allocations, a 16 MiB block pool for textures in PC memory and AVX2 streaming copies (PR #36, by
-  Dilim0n); speed work from [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) and its
-  contributors (AVX2 compares, a lock-free check for pending card writes, narrower write-watch holds, fewer
-  allocations per draw, pooled compare buffers, no pipeline-library save in a burst of new pipelines).
-- **Video memory:** no new textures while the card is within 256 MB of its budget (`VICTORY_ROOM_REAL`, issues #27,
-  #29); a texture the card has no room for is made in PC memory (`VICTORY_TEXTURES_IN_PC`, issues #5, #15, #19) and
-  moved back once there is room (`VICTORY_TEXTURES_BACK`); the launcher's "Auto" loads every detail level; looks for
-  textures to let go no longer slow down over a long session (issue #12).
-- **Memory:** leftover bytes in unused fields of the views a program places in memory are cleared, which ended a
-  leak of about 3 GB every 20 minutes; the driver's helper lists are pooled (about 190 alive instead of 1,100); the
-  log names every resource or heap a program could not get (issue #9).
-- **Pipelines:** static samplers are given to the driver in one fixed order in every process, so its shader cache
-  finds the pipelines again on the next start (`VICTORY_SAMPLER_ORDER`); the launcher compiles every pipeline earlier
-  runs used, with the run's own switches; the last whole picture stays while a new scene's pipelines compile
-  (`VICTORY_FIRST_HOLD`); pipeline names hashed with fewer copies (PR #22, by Jineggegg); the shader cache's key
-  includes the switches that change a translation (PR #25, by tv7).
-- **DLSS:** DLSS and Frame Generation on the Series S profile, Multi Frame Generation 3x / 4x on RTX 50 cards
-  (untested here), latency markers at the program's frame start and end; DLSS works when the NVIDIA app overrides its
-  mode (issue #10); the card with the most memory of its own is used everywhere (`VICTORY_ADAPTER`, issue #14).
-- **Audio:** the console audio DSP's mono 1024-frame convolutions are computed (port of Yve's work in
-  VIctory-NVIDIA `eca45ac`; `VICTORY_DSP_CONVOLVE=0` turns it off, `VICTORY_DSP_GAIN` sets the level). Stereo and
-  512-frame streams still give zeros.
-- **System:** an async call's status is published before a waiter can miss it (PR #23, by Jineggegg); write faults
-  no longer take the guards lock (`VICTORY_FAULT_UNLOCKED`, issue #8); a frame recorder capture is given up after
-  `VICTORY_RECORD_LIMIT_S` (issue #18); a frame-time line in the log (median, p95, p99, longest, frames over 50 and
-  100 ms each second; port of shawn's change).
-- **Launcher:** scales with the display above 100 % (issue #38); DLSS Balanced and 30 fps by default; FSR 3 frame
-  generation with FidelityFX SDK 2.3.0's DLLs (PR #77, by kc01-8); Sony pads over raw HID and Windows kept awake
-  (PR #59); Windows 10 through a D3D12 runtime folder (PR #26), and a plain message where it is missing; Wine/Proton
-  keeps pipelines between starts (PR #66); warnings for a page file too small or unable to grow (issue #9) and for
-  RAM and page file under 52 GB; "Cache folder", "Recommended settings" and "Profile" (issue #11); a changed
-  executable that ends early is named, with the unchanged copy beside it (issue #6); a folder is accepted where an
-  `.exe` was expected.
-- Ported from other forks (see *Credits*): BC7 textures with rotation bits decoded right, raw buffer views kept
-  inside their buffers, descriptor slots given back to the right heap.
-
-## Questions people asked
-
-**Is ray tracing on or off?** Off. Ray tracing done in a program's own compute shaders cannot run fast enough in
-this layer yet. An estimate stands in for indirect light and for reflections on opaque surfaces and glass;
-reflections on water show the sky only.
-
-**Is DLSS on?** With Streamline set up, DLSS Super Resolution (Balanced by default) takes the place of the
-program's own FidelityFX upscaler: the layer answers that upscaler's call with DLSS, from the program's own motion
-vectors and depth. The launcher has the other modes (Balanced and Performance take load off the card). Frame
-Generation is off unless you turn it on.
-
-**I built the shaders and it still stutters at every new scene.** Two causes, both handled by the launcher now.
-(1) A translation is only found again by a run with the same switches; older instructions translated with other
-switches than the launcher sets, so the run translated everything again while playing. (2) The GPU driver
-compiles a pipeline the first time it is drawn; the launcher now compiles every pipeline earlier sessions used
-before the start. A scene shown for the first time ever can still stutter once.
-
-**It gets smoother after a few launches. Why?** That is (2) above: each session writes down the pipelines it
-needed, and the next start compiles them ahead.
-
-**Can it do 60 fps?** Not yet as rendered frames: the layer needs 26 ms a frame in the lightest frames. What
-works today is DLSS Frame Generation (launcher: on), which shows 60 from 30 rendered, with NVIDIA Reflex on. The
-launcher's 40 and 60 fps settings change what the program asks for; they help only where the layer is faster than
-33 ms.
-
-**Everything looks like slow motion.** A program that advances its world by a fixed step per frame and expects 30
-frames a second runs slower than real time below 30 fps, sound aside.
-
-**What frame rate will I get?** One CPU thread of the layer limits the frame rate most of the time, so a CPU with
-fast cores and a large cache matters more than the GPU. Reports from the first public build (not measured by us):
-
-| GPU | CPU | RAM | Reported |
+| Card memory | 16 GB RAM | 32 GB RAM or more | Basis |
 |---|---|---|---|
-| RTX 4070 Ti | Ryzen 7 9800X3D | 48 GB | "nice frames", playable |
-| RTX 4070 SUPER | Ryzen 7 7800X3D | 32 GB | 30 fps (this is the PC it is tuned on) |
-| RTX 4070 SUPER | Ryzen 7 5800X3D | 32 GB DDR4 | about 30 fps, frequent stutter |
-| RTX 4070 SUPER | Core i5-12600KF | 32 GB DDR4 | 10-15 fps at first, 30 later |
-| RTX 4090 | not given | 64 GB | below 30 half of the time, some stutter |
-| RTX 3080 12 GB | Ryzen 7 5700X | 32 GB DDR4 | about 15 fps |
-| RTX 2080 SUPER | Ryzen 5 2600 | not given | about 12 fps |
-| RX 9060 XT 16 GB | Ryzen 5 7500F | 32 GB DDR5 | 10-25 fps |
+| 6 GB | Series S profile, DLSS Performance (or FSR) | Series S profile, DLSS Performance (or FSR) | rules; a 6 GB limit on the test card ran Series S, DLSS Quality and frame generation at a median 27.9 fps |
+| 8 GB | Series S profile, DLSS Performance (or FSR) | Series S profile, DLSS Performance (or FSR) | rules; testers report memory running short (issue #68) |
+| 12 GB | Series S profile (too little RAM for Series X) | **Series X profile at 1440p, DLSS Balanced** | **measured here** (RTX 4070 SUPER 12 GB, 32 GB RAM) |
+| 16 GB and more | Series S profile | Series X profile at 1440p, DLSS Balanced; 4K on a 4K monitor (16 GB: Performance); 20 GB and more: DLSS Quality | rules |
 
-**I have an AMD card.** It runs, but this fork's choices are made for NVIDIA cards. Try
-[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD), which is tuned on AMD cards.
+- **Frame rate:** 30 fps, the program's own. The 40 and 60 fps settings are experimental: they ask the program to
+  run faster, which the layer reaches only in light scenes.
+- **Frame generation** is left off by the button. Frame generation is best from a steady 30 fps; the choice is yours.
+- **VRAM limit:** "Auto" uses what Windows reports for your card. Lower it if you see "out of memory" (see
+  *Troubleshooting*).
 
-**Are saves kept?** Yes. Saves are in `%LOCALAPPDATA%\victory\data` and are kept between builds.
+## Upscaling and frame generation
 
-**Is this safe to run?** The release's two programs are built from this source by `scripts\build-launcher.ps1
--Package`; the release notes give their SHA-256, and you can build them yourself and compare what they do. They
-are not signed, so Windows SmartScreen warns once. Neither goes online. They read the program's files you point
-them at and write caches, logs and saves under `%LOCALAPPDATA%\victory` and settings and logs under
-`%LOCALAPPDATA%\foxhound`; the launcher also makes one desktop shortcut. Nothing else.
+- **Series X and Series S profiles.** The layer can present the program as either console. **Series X** renders
+  more (tested at 2560x1440 output, about 11.6 GB of video memory): for 12 GB cards and up with 32 GB of RAM.
+  **Series S** renders less (1080p-class output) and needs less video memory; it still holds 22 to 25 GB of RAM.
+- **DLSS Super Resolution** (NVIDIA RTX, Streamline folder set): takes the place of the program's own FidelityFX
+  upscaler, from the program's own motion vectors and depth. Quality (67 %), Balanced (58 %, the default) and
+  Performance (50 %) render fewer pixels and upscale; **DLAA** renders at full size and upscales nothing.
+- **FSR upscaling** (any card, `fidelityfx` folder set): AMD's PC upscaler in the same place, **used only when DLSS
+  is off**. "FSR" takes FSR 4 where the driver offers it (Radeon RX 9000 with a current driver), else FSR 3.1;
+  "FSR 3.1" always takes 3.1.
+- **DLSS frame generation:** RTX 40 or later, with DLSS on. 3x and 4x on RTX 50 cards (untested here). About 0.5 to
+  1.4 GB more video memory.
+- **FSR frame generation (2x):** any card, but it **needs an upscaler of ours: DLSS (not DLAA) or FSR upscaling.**
+  Without one the program runs its own upscaler beside frame generation, which stopped on its own check in tests, so
+  the layer keeps FSR frame generation off and the launcher asks to turn FSR upscaling on.
+- With FSR or Lossless Scaling frame generation, DLSS Quality and DLAA froze the development PC and Balanced did not;
+  the launcher offers Balanced.
+- Frame generation shows more frames than the program renders; it does not make the program itself faster. More in
+  [docs/dlss.md](docs/dlss.md) and [docs/multi-frame-generation.md](docs/multi-frame-generation.md).
 
-**"My antivirus flags Foxhound.exe."** The launcher of 0.2.0-pre.2 was flagged by 3 of 68 engines on
-VirusTotal (Symantec ML.Attribute.HighConfidence, Bkav and SecureAge: machine-learning and generic verdicts). It
-did things malware also does: it read F1 and F2 while another program was in front, forced its menu to the front,
-changed another program's window, made the desktop shortcut through the Windows Script Host and ended processes
-with `taskkill`. Since 0.2.0-pre.3 the layer's own window handles F1, F2 and its display mode, and the launcher does
-none of those things. Neither program is signed (a code-signing certificate costs money every year). The release
-lists the SHA-256 of every file, and the source builds both programs with one script, so you can compare.
+## Troubleshooting
 
-**"Error: reading ...: Access is denied. (os error 5)".** `victory run` was given a folder where it wanted an
-`.exe` (Windows answers a read of a folder that way). Since 2026-11-27 a folder is accepted and the executable in
-it is used; the launcher asks for the folder only.
+- **My antivirus flags `Foxhound.exe` or `victory.exe`.** Both are unsigned (a code-signing certificate costs money
+  every year), and machine-learning engines flag such programs. Compare the files' SHA-256 with the release notes, or
+  build them yourself from this source (see *Building from source*). Neither program goes online; they write only
+  under `%LOCALAPPDATA%\victory` and `%LOCALAPPDATA%\foxhound`, plus one desktop shortcut.
+- **Windows 10 asks to download Direct3D 12.** Windows 10's own Direct3D 12 lacks what every translated shader uses.
+  The launcher fetches Microsoft's newer runtime (the D3D12 Agility SDK, about 20 MB, from nuget.org, kept only when
+  Microsoft signed it) into a `D3D12` folder beside `victory.exe`. `scripts\get-d3d12.ps1 -Dir <folder of victory.exe>`
+  does the same by hand.
+- **Linux with Proton or Wine.** Not tested by us; testers run it through vkd3d-proton. The launcher recognises Wine
+  and skips the Windows 10 question; if it still asks, set `VICTORY_D3D12_CHECK=0`. Compiled pipelines are kept
+  between starts.
+- **I closed the "Getting ready" window (or pressed Cancel).** Nothing is lost: what was done is kept and the rest is
+  done at the next start. "Skip" starts at once and compiles pipelines while you play (slow at first in new scenes).
+- **Slow first start, stutter in every new scene.** That is shader translation and pipeline compiling, once per
+  version of foxhound, graphics driver and folder (the NVIDIA driver keeps its pipelines per program path). The second
+  start is the one to judge. Start through the launcher: other scripts set other switches and translate again.
+- **Out of video memory, or DLSS stops with "out of VRAM".** The layer lowers its budget by itself when DLSS
+  reports it (`VICTORY_DLSS_SHED`) and keeps room for frame generation (`VICTORY_FRAMEGEN_RESERVE_MB`). If it goes on:
+  a lower "VRAM limit", DLSS Performance, frame generation off, or the Series S profile.
+- **Crashes after a long session.** Look in the newest log (see *Reporting a problem*) for `host GPU device removed`,
+  `a present failed hresult=0x887a0005` (device removed; `0x887a0006` hung, `0x887a0007` reset), `Failed to allocate
+  upload buffer` (Windows ran out of commit: let Windows manage the page file, or make it larger) or `DLSS is out of
+  the card's memory`. Close other programs; with under 3 GB of RAM free the layer slows its texture loading.
+- **Frame-generation unlockers and other mods.** Proxy DLLs placed beside the program's `.exe` (`winmm.dll`,
+  `version.dll`, `dxgi.dll`, `d3d12.dll`) load before the layer and can break it ("Failed to allocate upload
+  buffer"). Put mods in `%LOCALAPPDATA%\victory\mods` instead: every `.dll` there is loaded in name order just
+  before the program starts, and named in the log. A mod runs with full access: only use ones you trust, and remove
+  them before reporting a problem. See [docs/multi-frame-generation.md](docs/multi-frame-generation.md).
+- **Very wide monitors.** In fullscreen the picture keeps its shape with black bars when the monitor's shape differs.
+  3440x1440 has its own setting that fills the screen. If the picture stays black at a very wide resolution, try
+  "borderless window", or `VICTORY_FIT_BARS=0` (no bars), and report it with the log.
+- **10 to 15 fps on a card like the test PC's.** Judge the second start; start through the launcher (it sets the
+  switches that make this fork fast); under 32 GB of RAM or 12 GB of video memory choose the Series S profile.
+- **Everything runs in slow motion.** A program that advances its world by a fixed step per frame runs slower than
+  real time below its frame rate.
+- **"Access is denied (os error 5)".** An older build was given a folder where it wanted an `.exe`; current builds
+  accept the folder.
 
-**I get 10 to 15 fps on a card like yours.** Three things to check. (1) The first run compiles pipelines while
-you play (see *Quick start*): judge the second run. (2) The switch set matters: started with plain `victory run`
-or another fork's script, most of what makes this fork fast is off. The launcher sets all of it. (3) Under 32 GB
-of RAM or under 12 GB of VRAM the Series X profile swaps: choose "1080p class". If it is still slow, open an
-issue with the newest file of `%LOCALAPPDATA%\foxhound\logs` (launcher: "Logs").
+## Reporting a problem
 
-**Where do I get games for it?** Not here. No game files are in this repository, none are linked, and requests for
-them are closed without an answer.
+1. Press **Logs** in the launcher. It opens `%LOCALAPPDATA%\foxhound\logs`; attach the **newest
+   `foxhound-<date>-<time>.log`** (the last 8 runs are kept). For a crash, also attach `crashes.log` from
+   `%LOCALAPPDATA%\victory\data\<id>\` if there is one.
+2. Say what you have: graphics card and its memory, driver version, CPU, RAM and page file, Windows version (or
+   Proton/Wine version), and the launcher's settings (profile, upscaler, frame generation, VRAM limit, further
+   switches).
+3. Say what happened, after how long, and whether it happens again on the next start. Remove mods and unlockers
+   first, and say whether it also happens without them.
+4. Open an [issue](https://github.com/readmet3xt-lab/foxhound/issues). Never attach game files, shader dumps or data
+   extracted from a game.
 
-## What you need
+## Reference
 
-- **Windows 11 or Windows 10** (x64), a CPU with AVX2, 32 GB of RAM or more, an SSD. Windows 10's own Direct3D 12
-  lacks the Shader Model 6.6 descriptor heaps that every translated shader uses. There `victory.exe` loads
-  Microsoft's newer runtime (the D3D12 Agility SDK) from a `D3D12` folder beside it: `scripts\get-d3d12.ps1 -Dir
-  <the folder of victory.exe>` fetches it from nuget.org and keeps it only when Microsoft signed it
-  (`build-launcher.ps1 -Package` puts `agility\D3D12` into the release folder). On Windows 10 without it the
-  launcher offers to fetch it before the first start; without the folder the program says so and stops. Tested on
-  Windows 10 22H2.
-- **RAM and page file together at least 52 GB**, or a page file whose size Windows manages (the default). While
-  the game runs the test PC commits about 48 GB in all; past Windows' limit the program stops ("Failed to
-  allocate ..."). The launcher warns before Play when the page file is off or too small, and says how to fix it.
-- An NVIDIA GeForce RTX GPU with a recent driver for DLSS (RTX 40 or later for Frame Generation, with
-  hardware-accelerated GPU scheduling on). Any Direct3D 12 GPU with shader model 6.6 and mesh shaders runs the
-  layer without DLSS.
-- **The program's files** (its folder), from a copy you may run. The layer's image patches (1440p output,
-  FidelityFX path, frame rate) were written for the one build it was tested with: they check every byte they
-  change against a hash and leave any other executable alone.
-- [Rust](https://rustup.rs) (the toolchain is pinned in `rust-toolchain.toml`; rustup fetches it), and the
-  **Visual Studio Build Tools** with "Desktop development with C++" (MSVC and a Windows SDK).
-- For DLSS: NVIDIA's **Streamline SDK** (below). You download it yourself; nothing of NVIDIA's is in this
-  repository.
+- [docs/status.md](docs/status.md): measurements, known faults, recent changes.
+- [docs/architecture.md](docs/architecture.md): the layer's parts.
+- [docs/findings.md](docs/findings.md): measurements behind the choices.
+- [docs/dlss.md](docs/dlss.md): DLSS and frame generation.
+- [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md): ray tracing in compute shaders, and the light estimate.
+- [docs/replay.md](docs/replay.md): recording a frame and replaying it.
+- [docs/saves.md](docs/saves.md): where saves are (`%LOCALAPPDATA%\victory\data`) and how to back them up.
+- [docs/asset-policy.md](docs/asset-policy.md): what may and may not be in this repository.
 
-## Build
-
-```powershell
-git clone https://github.com/readmet3xt-lab/foxhound
-cd foxhound
-cargo build --release --locked -p victory
-```
-
-The diagnostics build (frame timelines, captures, GPU timing) is optional:
-`cargo build --locked --profile diag -p victory --features diagnostics`.
-
-## Set up
-
-1. **Point it at the program.** Copy `victory.example.toml` to `victory.toml` (git-ignored) and set `game_dir`
-   to the program's folder. Keep your files **outside** this repository; the tools refuse otherwise.
-
-   ```toml
-   [paths]
-   game_dir = 'D:\Games\MyCopy'
-   ```
-
-2. **DLSS (optional, recommended on RTX).** Download the Streamline SDK release from
-   <https://github.com/NVIDIA-RTX/Streamline/releases> (tested: `streamline-sdk-v2.14.16.zip`; it comes under
-   NVIDIA's RTX SDK license, which you accept yourself), unpack it **outside** the repository, and point foxhound
-   at its `bin\x64` folder:
-
-   ```powershell
-   [Environment]::SetEnvironmentVariable('VICTORY_STREAMLINE_DIR', 'D:\sdk\streamline-sdk-v2.14.16\bin\x64', 'User')
-   ```
-
-   Check it without a program: `target\release\victory.exe upscaler-check --device` (and `--present` for Frame
-   Generation). Details: [docs/dlss.md](docs/dlss.md). Without Streamline the launcher runs without DLSS.
-
-3. **Nothing else.** The launcher translates the shaders and compiles the pipelines before each start
-   (`-PrepareOnly` does only that; `-NoPrepare` skips it).
-
-## Run
-
-`Foxhound.exe` (see *Quick start*) is the way meant for playing. `Foxhound.exe --play` starts at once with the
-saved settings; `--game <folder>` sets the game folder and `--streamline <folder>` the Streamline SDK's folder
-(both can also be typed or pasted in the launcher's folder dialogs). The script below does the same from PowerShell, for
-development:
-
-```powershell
-.\scripts\play-foxhound.ps1 -Exe 'D:\Games\MyCopy'
-```
-
-| Option | What |
-|---|---|
-| *(none)* | Series X profile, 2560x1440, DLSS Balanced (if Streamline is set up), all fixes on |
-| `-Dlss off` / `dlaa` / `balanced` / `performance` | the program's own upscaling, or another DLSS mode |
-| `-FrameGen` | DLSS Frame Generation (about +1.4 GB of VRAM) |
-| `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
-| `-Res 1080to1440` / `4k` | scene at 1080p upscaled by the program / the stock 3840x2160 output |
-| `-Build diag` | the diagnostics build |
-| `-More @{VICTORY_X='1'}` | add or override any switch |
-| `-PrepareOnly` / `-NoPrepare` | only translate shaders and compile pipelines / start without doing so |
-
-Full screen: start the game, then run `.\scripts\fullscreen.ps1` in another window (borderless, the size of the
-monitor the game is on).
-
-Logs go to `%LOCALAPPDATA%\victory\logs`, saves to `%LOCALAPPDATA%\victory\data`. Close the game window to quit.
-
-### Shaders and pipelines
-
-Before the game window opens the launcher runs `victory.exe shaders` (the program's shaders translated, once per
-build of foxhound and per set of switches: 2-4 minutes) and `victory.exe warm` (every pipeline that earlier sessions
-asked for, compiled by the GPU driver: seconds, or minutes after a new build or driver). It runs both with the
-switches of the run itself; translations made with other switches are not found by the run. Runs write down every
-pipeline the program makes (`VICTORY_PIPELINE_BOOK=1`), so a scene stutters at most the first time it is ever seen.
-
-The NVIDIA driver keeps its compiled pipelines **per program path**: a build run from another folder starts cold.
-
-## Switches worth knowing
+### Switches
 
 Every `VICTORY_...` switch is described in a comment where the code reads it. The launcher's full set is in
 `scripts/play-foxhound.ps1`; these are the ones foxhound added or changed:
@@ -450,18 +247,42 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the program's own 30 fps setting patched to a higher rate |
 | `VICTORY_BVH_BUILDER` | off | the program's ray tracing (slow, broken) |
 
-## How it works, and the findings
+## Building from source
 
-- [docs/architecture.md](docs/architecture.md): the layer's parts.
-- [docs/findings.md](docs/findings.md): measurements behind the choices.
-- [docs/dlss.md](docs/dlss.md): DLSS and Frame Generation.
-- [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md): ray tracing in compute shaders, and the light estimate.
-- [docs/replay.md](docs/replay.md): recording a frame and replaying it.
-- [docs/asset-policy.md](docs/asset-policy.md): what may and may not be in this repository.
+You need about 30 minutes and 10 GB of free disk space.
+
+1. **Install the tools** (once), in PowerShell:
+
+   ```powershell
+   winget install Git.Git
+   winget install Rustlang.Rustup
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
+   ```
+
+   Close the window and open a new one, so that `git` and `cargo` are found. The Rust toolchain is pinned in
+   `rust-toolchain.toml`; rustup fetches it.
+
+2. **Build the release folder** (10 to 15 minutes the first time):
+
+   ```powershell
+   git clone https://github.com/readmet3xt-lab/foxhound
+   cd foxhound
+   .\scripts\build-launcher.ps1 -Package
+   ```
+
+   If PowerShell says running scripts is disabled, allow your own scripts once with
+   `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. `target\foxhound-windows-x64` is what the release's zip
+   holds: start `Foxhound.exe` in it.
+
+Without the launcher: `cargo build --release --locked -p victory`, then
+`.\scripts\play-foxhound.ps1 -Exe <the program's folder or .exe>` (`-Dlss off|dlaa|balanced|performance`,
+`-FrameGen`, `-SeriesS`, `-Build diag`, `-More @{VICTORY_X='1'}`, `-PrepareOnly`, `-NoPrepare`). The diagnostics
+build (frame timelines, captures, GPU timing): `cargo build --locked --profile diag -p victory --features diagnostics`.
+Check DLSS without a program: `target\release\victory.exe upscaler-check --device` (`--present` for frame generation).
 
 ## Contributing
 
-Issues and pull requests are welcome. Never attach or commit anything from the game: files, shader dumps or
+Issues and pull requests are welcome. Never attach or commit anything from a game: files, shader dumps or
 extracted data. Describe faults technically. `cargo xtask policy` (also the pre-commit hook in `.githooks/`)
 checks the asset policy.
 
@@ -497,12 +318,6 @@ before it is in the projects named here, whose authors wrote most of this code.
   BCPack decoder (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 - NVIDIA Streamline, DLSS and Reflex are NVIDIA's; they are loaded at run time from a folder you supply.
 - Much of this fork's code was written with [Claude Code](https://claude.com/claude-code).
-
-## Mods
-
-Every `.dll` in `%LOCALAPPDATA%\victory\mods` is loaded, in name order, just before the program starts (PR #37, by
-openragee). Each is named in the log, loaded or not. A mod runs inside the game's process with full access: only
-put DLLs there that you trust, and say so when you report a crash.
 
 ## What is and is not here
 
