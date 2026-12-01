@@ -2269,6 +2269,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             }
             return None;
         };
+        crate::descriptor::host::texture_made(this as usize, r.data() as u64);
         let twin = twin_texture(&r.desc, &texture);
         // One line per depth texture with unordered access: its address is
         // the one target dumps and the captured frame's list of commands

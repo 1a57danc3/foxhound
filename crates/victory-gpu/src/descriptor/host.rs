@@ -6351,6 +6351,37 @@ mod ages {
     /// dimension, another dimension.
     const BEFORE: [&str; 5] = ["nothing", "same or moved", "another size", "another texture", "another dimension"];
     static NEUTRAL_BY: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    /// Host copies made: of a title texture for the first time, of one that
+    /// had a copy before (ours let go or replaced by one with more levels),
+    /// and of a new title texture at memory another had (the title made it
+    /// again).
+    const MADE: [&str; 3] = ["first", "again (ours)", "new object, same memory (the title's)"];
+    static MADE_BY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    /// The title textures seen made, and the last one made at each address.
+    type Seen = (std::collections::HashSet<usize>, std::collections::HashMap<u64, usize>);
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+
+    pub(super) fn made(this: usize, address: u64) {
+        if !on() {
+            return;
+        }
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let (objects, at) = seen.get_or_insert_with(Default::default);
+        if objects.len() > 1 << 20 {
+            objects.clear();
+            at.clear();
+        }
+        let class = if !objects.insert(this) {
+            1
+        } else if at.get(&address).is_some_and(|&other| other != this) {
+            2
+        } else {
+            0
+        };
+        at.insert(address, this);
+        MADE_BY[class].fetch_add(1, Relaxed);
+    }
+
     /// Of "another dimension": (old, new) dimension pairs.
     static PAIRS: std::sync::Mutex<Vec<((u32, u32), u64)>> = std::sync::Mutex::new(Vec::new());
 
@@ -6426,14 +6457,16 @@ mod ages {
             WAITED.iter().zip(BUCKETS).map(|(n, b)| format!("{b}: {}", n.swap(0, Relaxed))).collect();
         let before: Vec<String> =
             NEUTRAL_BY.iter().zip(BEFORE).map(|(n, b)| format!("{b} {}", n.swap(0, Relaxed))).collect();
+        let made: Vec<String> = MADE_BY.iter().zip(MADE).map(|(n, b)| format!("{b} {}", n.swap(0, Relaxed))).collect();
         let mut pairs = std::mem::take(&mut *PAIRS.lock().unwrap_or_else(|e| e.into_inner()));
         pairs.sort_unstable_by_key(|&(_, n)| std::cmp::Reverse(n));
         let pairs: Vec<String> = pairs.iter().take(8).map(|((a, b), n)| format!("{a}->{b} x{n}")).collect();
         tracing::info!(
-            "texture ages (VICTORY_TEXTURE_AGES), the last 5 s: slots shown after the neutral texture, by frames from their write: {}; neutral texture given, by what the slot showed before: {}; of another dimension, old->new dimension: {}",
+            "texture ages (VICTORY_TEXTURE_AGES), the last 5 s: slots shown after the neutral texture, by frames from their write: {}; neutral texture given, by what the slot showed before: {}; of another dimension, old->new dimension: {}; host copies made: {}",
             waited.join(", "),
             before.join(", "),
-            if pairs.is_empty() { "none".to_string() } else { pairs.join(", ") }
+            if pairs.is_empty() { "none".to_string() } else { pairs.join(", ") },
+            made.join(", ")
         );
     }
 
@@ -6447,6 +6480,12 @@ mod ages {
             ]);
         }
     }
+}
+
+/// A host copy of title texture `this` (at title memory `address`) was
+/// made ([`ages`]).
+pub(crate) fn texture_made(this: usize, address: u64) {
+    ages::made(this, address);
 }
 
 /// What the texture view a slot is written with has to do with the one it
