@@ -20,8 +20,9 @@ use std::sync::{Mutex, OnceLock};
 
 use victory_gpu::object::Object;
 
-/// The PC build's upscaler, which has the five functions itself.
-const DLL: &str = "amd_fidelityfx_upscaler_dx12.dll";
+/// The PC builds that have the five functions: the upscaler itself, else the SDK's loader, which
+/// finds the upscalers itself (FSR 3.1 in the upscaler DLL beside it, FSR 4 from AMD's driver).
+const DLLS: [&str; 2] = ["amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_loader_dx12.dll"];
 
 const OK: u32 = 0;
 
@@ -183,10 +184,11 @@ fn load(dir: &Path) -> Result<Host, String> {
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
-    let path = std::path::absolute(dir.join(DLL)).map_err(|e| e.to_string())?;
-    if !path.is_file() {
-        return Err(format!("no {DLL} there"));
-    }
+    let Some(path) = DLLS.iter().map(|dll| dir.join(dll)).find(|p| p.is_file()) else {
+        return Err(format!("neither {} nor {} there", DLLS[0], DLLS[1]));
+    };
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let dll = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     victory_gpu::streamline::signed(&path)?;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // Its own folder and System32 only, never the current folder.
@@ -194,13 +196,13 @@ fn load(dir: &Path) -> Result<Host, String> {
     // SAFETY: a NUL-terminated path to the player's FidelityFX build.
     let module = unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), search) };
     if module.is_null() {
-        return Err(format!("{DLL} did not load ({})", std::io::Error::last_os_error()));
+        return Err(format!("{dll} did not load ({})", std::io::Error::last_os_error()));
     }
     let find = |name: &CStr| {
         // SAFETY: a loaded module and a NUL-terminated name.
         unsafe { GetProcAddress(module, name.as_ptr().cast()) }
             .map(|f| f as *const c_void)
-            .ok_or_else(|| format!("{DLL} has no {}", name.to_string_lossy()))
+            .ok_or_else(|| format!("{dll} has no {}", name.to_string_lossy()))
     };
     let device = victory_gpu::external::host_device_raw().ok_or("there is no host GPU")? as usize;
     // SAFETY: the SDK's exports, with their declared signatures; the module stays loaded.
