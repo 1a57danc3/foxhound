@@ -189,7 +189,9 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     // without the bound. (After pull request 378, Excaliburcccc; the finding of
     // Victorywillbeours222 in VIctory-Neo 9eb44fa6.)
     // (Hashed only when the profile names any such program.)
-    let unbounded = lds_unbounded() && !crate::title::hashes("lds_unbounded").is_empty() && {
+    static ANY: OnceLock<bool> = OnceLock::new();
+    let any = *ANY.get_or_init(|| !crate::title::hashes("lds_unbounded").is_empty());
+    let unbounded = lds_unbounded() && any && {
         let hash = blake3::hash(container);
         let id = u64::from_be_bytes(hash.as_bytes()[..8].try_into().expect("eight bytes"));
         crate::title::plays(&format!("{id:016x}"), "lds_unbounded")
