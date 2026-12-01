@@ -3,7 +3,8 @@
 //! references come from the recent blocks and how many from the format's
 //! dictionary, and how many streams use the dictionary at all.
 //!
-//! `cargo run --release -p victory-formats --example bcpack_study -- <folder>`
+//! `cargo run --release -p victory-formats --example bcpack_study -- <folder> <table file>`
+//! (the format's table file is not part of the repository).
 
 use std::collections::BTreeMap;
 
@@ -26,10 +27,11 @@ struct Sum {
 const DICTIONARIES_AT: usize = 128 * 9 * 2 + 256 + 64 + 256 + 64 + 64 + 512 * 2;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = std::env::args().nth(1).ok_or("usage: bcpack_study <folder>")?;
-    let tables = Tables::builtin()?;
-    let blob = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bcpack-tables.bin"))?;
+    let usage = "usage: bcpack_study <folder> <table file>";
+    let dir = std::env::args().nth(1).ok_or(usage)?;
+    let blob = std::fs::read(std::env::args().nth(2).ok_or(usage)?)?;
     assert_eq!(blob.len(), TABLES_SIZE);
+    let tables = Tables::parse(&blob)?;
     let mut zeroed = blob.clone();
     zeroed[DICTIONARIES_AT..].fill(0);
     let without = Tables::parse(&zeroed)?;

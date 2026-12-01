@@ -123,6 +123,9 @@ pub fn run(
     // if one is there (docs/title-profile-format.md): read before anything
     // asks it.
     crate::title_profile::load(exe);
+    // The BCPack format's tables, from the profile or the player's file
+    // (none: said at the first packed texture, which then fails).
+    victory_hle::modules::dstorage::give_bcpack_tables(crate::title_profile::bcpack_tables());
     // `VICTORY_DPI_AWARE=1`: before any window or monitor is asked about.
     victory_hle::modules::lifecycle::dpi_aware();
     let cfg = victory_core::Config::load()?;

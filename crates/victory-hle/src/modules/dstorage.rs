@@ -2349,10 +2349,30 @@ fn bcpack_tables() -> Result<&'static Tables, HRESULT> {
     }
 }
 
-/// The tables VIctory ships with.
+/// The BCPack table file's bytes for the run, or why there are none: given
+/// once at start ([`give_bcpack_tables`]), before the title runs.
+static GIVEN_TABLES: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+
+/// Gives the run its BCPack table file (the format's constants, not part of
+/// this repository): the title profile's `bcpack` table or the file
+/// `VICTORY_BCPACK_TABLES` names, as the caller found it; or why there is
+/// none, said at the first BCPack request. Once, at start.
+pub fn give_bcpack_tables(tables: Result<Vec<u8>, String>) {
+    match &tables {
+        Ok(bytes) => tracing::info!("dstorage: a BCPack table file was given ({} bytes)", bytes.len()),
+        Err(why) => tracing::info!("dstorage: {why}"),
+    }
+    let _ = GIVEN_TABLES.set(tables);
+}
+
+/// The tables given at start ([`give_bcpack_tables`]).
 #[cfg(not(test))]
 fn load_bcpack_tables() -> Result<Tables, String> {
-    Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
+    match GIVEN_TABLES.get() {
+        Some(Ok(bytes)) => Tables::parse(bytes).map_err(|e| format!("the BCPack table file does not parse: {e}")),
+        Some(Err(why)) => Err(why.clone()),
+        None => Err("no BCPack table file was given".into()),
+    }
 }
 
 /// Tests decode streams made against tables of their own, from this folder.

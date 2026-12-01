@@ -33,21 +33,29 @@ profile, a file read at run time from outside this repository
 this repository and are never committed to it**, and none is distributed with its releases. Without one, the
 engine runs with the features that need it off.
 
-## The one exception
+## No exceptions
 
-`crates/victory-formats/src/bcpack-tables.bin` (about 78 KB): the constant tables of the BCPack texture format, a
-format of the platform. A BCPack stream cannot be decoded without exactly these tables, so they ship with the layer
-by the project owner's decision (2026-11-23), entered as an exception in `xtask/src/policy.rs`.
+The policy has no exception. The BCPack format's constant tables (a file of
+about 78 KB) shipped here from 2026-11-23 as the one exception; they no
+longer do. The decoder reads them at run time (`Tables::parse`):
+
+* from the title profile's `bcpack` table, a file beside `profile.toml`
+  checked against the BLAKE3 hash the profile gives
+  ([title-profile-format.md](title-profile-format.md)); or
+* from the file `VICTORY_BCPACK_TABLES` names, which wins over the profile.
+
+Without either, textures packed with BCPack are not decoded (said once in
+the log). `.gitignore` ignores the file, and `xtask/src/policy.rs` refuses
+any file named `bcpack-tables*`, whatever its extension.
+
+Of that file:
 
 * The first 2,304 bytes, the 128 rANS probability models, are Microsoft's, published under the MIT licence in
   <https://github.com/microsoft/silicon-rans> (`mdu_minirans.v`, `freq_table`; checked value for value). See
   [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
-* The rest (index rank tables, BC7 control codes, per-format dictionaries, about 75.7 KB) has no public source we
-  know of. It is part of the format, not our work, and the repository's licence does not cover it. Whether it can
-  be learned at run time from the files being run is being looked into; the decoder logs how often textures use the
-  dictionaries.
-
-Nothing else of this kind is accepted.
+* The rest (index rank tables, BC7 control codes, per-format dictionaries,
+  about 75.7 KB) has no public source we know of. It is part of the format,
+  not our work, and the repository's licence does not cover it.
 
 ## Where data lives
 

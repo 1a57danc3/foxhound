@@ -44,6 +44,23 @@ pub(crate) fn load(given: &Path) {
     victory_profile::install(profile_for(given));
 }
 
+/// The BCPack format's table file for the run (it is not part of this
+/// repository, `docs/asset-policy.md`): the file `VICTORY_BCPACK_TABLES`
+/// names, else the title profile's `bcpack` table (checked against the hash
+/// the profile gives); else why there is none. After [`load`].
+pub(crate) fn bcpack_tables() -> Result<Vec<u8>, String> {
+    if let Some(path) = std::env::var_os("VICTORY_BCPACK_TABLES") {
+        let path = PathBuf::from(path);
+        return std::fs::read(&path).map_err(|e| format!("the BCPack table file {} (VICTORY_BCPACK_TABLES): {e}", path.display()));
+    }
+    match victory_profile::get() {
+        Some(profile) => profile.table("bcpack").map_err(|e| format!("{e}")),
+        None => Err("no BCPack table file: none in a title profile (table \"bcpack\") and VICTORY_BCPACK_TABLES not set; \
+                     textures packed with BCPack are not decoded"
+            .into()),
+    }
+}
+
 /// [`load`] for the shader commands: `VICTORY_TITLE_EXE`, else the first
 /// folder they are given to search, else the configured title folder.
 /// Without any, none.

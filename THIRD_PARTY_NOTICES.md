@@ -2,9 +2,9 @@
 
 ## Microsoft silicon-rans
 
-The 128 rANS probability models at the start of
-`crates/victory-formats/src/bcpack-tables.bin` (the first 2,304 bytes:
-128 models x 9 u16 frequencies) are the `freq_table` of `mdu_minirans.v` in
+The 128 rANS probability models at the start of the BCPack table file the
+decoder reads (the first 2,304 bytes: 128 models x 9 u16 frequencies; the
+file is not part of this repository, see `docs/asset-policy.md`) are the `freq_table` of `mdu_minirans.v` in
 Microsoft's public rANS reference decoder,
 <https://github.com/microsoft/silicon-rans>, used under its licence:
 
