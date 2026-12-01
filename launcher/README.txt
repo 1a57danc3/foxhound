@@ -48,7 +48,7 @@ Start
 5. While playing, F1 opens the settings. Each one says whether it takes
    effect "at once" or "after restart". "Controls", "Restart the game" and
    "Quit the game" are there too.
-   The top-left overlay shows native FPS alone when frame generation is off.
+   With "Statistics on screen" on (off by default), the top-left overlay shows native FPS alone when frame generation is off.
    When it is on, a second figure shows total output FPS (native plus generated).
 
 Controls

@@ -163,6 +163,14 @@ pub(super) struct Overlay {
     failed: bool,
 }
 
+/// The counter is shown with the launcher's "Statistics on screen" row only
+/// (`VICTORY_FPS_OVERLAY=1`, or `VICTORY_PANEL=1`, which that row sets); off
+/// by default, so nothing is drawn over the picture unasked.
+fn on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_FPS_OVERLAY") || crate::switch::on("VICTORY_PANEL"))
+}
+
 impl Overlay {
     pub(super) fn new() -> Self {
         Self {
@@ -177,6 +185,9 @@ impl Overlay {
     }
 
     pub(super) fn frame(&mut self, generated_total: Option<u64>) {
+        if !on() {
+            return;
+        }
         self.frames += 1;
         let now = Instant::now();
         if let Some(total) = generated_total {
@@ -219,7 +230,7 @@ impl Overlay {
         (width, height): (u32, u32),
         format: DXGI_FORMAT,
     ) {
-        if self.failed {
+        if self.failed || !on() {
             return;
         }
         let scale = scale(height);
