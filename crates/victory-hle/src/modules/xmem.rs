@@ -3044,7 +3044,9 @@ fn status_told(limit: u64, available: u64) -> (u64, u64, u32) {
 /// `VICTORY_TITLE_AVAIL_MB=<MiB>`, a test's figure: that much is told as
 /// free, of the profile's title memory as the total. A constant, so for a
 /// test only: to see in one start whether what the title reads again and
-/// again follows the figure.
+/// again follows the figure. The commit figures go the same way (free commit
+/// as the figure, all commit as the profile's total), so that a title that
+/// sizes by commit sees the test too; the address space stays as it is.
 extern "system" fn title_memory_status(out: *mut MEMORYSTATUSEX) -> BOOL {
     // SAFETY: the title's own argument.
     let ok = unsafe { GlobalMemoryStatusEx(out) };
@@ -3053,7 +3055,7 @@ extern "system" fn title_memory_status(out: *mut MEMORYSTATUSEX) -> BOOL {
     }
     // SAFETY: checked non-null, and Windows filled it.
     let status = unsafe { &mut *out };
-    let pc = (status.ullTotalPhys, status.ullAvailPhys, status.dwMemoryLoad);
+    let pc = (status.ullTotalPhys, status.ullAvailPhys, status.dwMemoryLoad, status.ullTotalPageFile, status.ullAvailPageFile);
     static TOLD: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     let told = *TOLD.get_or_init(|| {
         std::env::var("VICTORY_TITLE_AVAIL_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).map(|mb| mb << 20)
@@ -3064,6 +3066,8 @@ extern "system" fn title_memory_status(out: *mut MEMORYSTATUSEX) -> BOOL {
         status.ullTotalPhys = total;
         status.ullAvailPhys = available;
         status.dwMemoryLoad = load;
+        status.ullTotalPageFile = total;
+        status.ullAvailPageFile = available;
     }
     static ASKED: AtomicU64 = AtomicU64::new(0);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
@@ -3076,7 +3080,11 @@ extern "system" fn title_memory_status(out: *mut MEMORYSTATUSEX) -> BOOL {
             pc_total_mb = pc.0 >> 20,
             pc_available_mb = pc.1 >> 20,
             pc_load_percent = pc.2,
-            pagefile_available_mb = status.ullAvailPageFile >> 20,
+            commit_total_mb = status.ullTotalPageFile >> 20,
+            commit_available_mb = status.ullAvailPageFile >> 20,
+            pc_commit_total_mb = pc.3 >> 20,
+            pc_commit_available_mb = pc.4 >> 20,
+            virtual_available_mb = status.ullAvailVirtual >> 20,
             test_figure = told.is_some(),
             "the title asks the memory status (VICTORY_TITLE_AVAIL_MB: a test's figure for what is free)"
         );
