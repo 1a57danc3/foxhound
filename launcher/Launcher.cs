@@ -1286,7 +1286,7 @@ namespace Foxhound
     // The keyboard and mouse controls: %LOCALAPPDATA%\foxhound\controls.txt. The game reads it
     // (VICTORY_CONTROLS_FILE) when it starts and again within half a second of every change.
     // Lines "<function> <key> <key>" (virtual keys in hex, 0 for none), "mouse 0|1",
-    // "sensitivity <x>", "invert_y 0|1", "deadzone <x>". A gamepad works beside them.
+    // "sensitivity <x>", "invert_y 0|1", "deadzone <x>", "curve <x>", "full_at <n>". A gamepad works beside them.
     class ControlSet
     {
         public static readonly string FilePath = Path.Combine(Store.Dir, "controls.txt");
@@ -1312,13 +1312,17 @@ namespace Foxhound
         public double Sensitivity = 1.0;
         public bool InvertY;
         public double Deadzone = 0.2;
+        // The mouse's response: the curve's power (1: a straight line, as before) and the counts a
+        // second that turn the camera at full speed (1200, as before) (gameinput.rs, mouse_stick).
+        public double Curve = 1.0;
+        public double FullAt = 1200;
 
         public ControlSet() { Reset(); }
 
         public void Reset()
         {
             Array.Copy(Defaults, Keys, Keys.Length);
-            Mouse = true; Sensitivity = 1.0; InvertY = false; Deadzone = 0.2;
+            Mouse = true; Sensitivity = 1.0; InvertY = false; Deadzone = 0.2; Curve = 1.0; FullAt = 1200;
         }
 
         public static ControlSet Load()
@@ -1336,6 +1340,8 @@ namespace Foxhound
                     else if (w[0] == "invert_y") c.InvertY = w[1] == "1";
                     else if (w[0] == "sensitivity" && double.TryParse(w[1], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) c.Sensitivity = v;
                     else if (w[0] == "deadzone" && double.TryParse(w[1], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) c.Deadzone = v;
+                    else if (w[0] == "curve" && double.TryParse(w[1], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) c.Curve = v;
+                    else if (w[0] == "full_at" && double.TryParse(w[1], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) c.FullAt = v;
                     else
                     {
                         int i = Array.IndexOf(Names, w[0]);
@@ -1358,8 +1364,8 @@ namespace Foxhound
             StringBuilder b = new StringBuilder();
             for (int i = 0; i < Names.Length; i++)
                 b.AppendFormat(CultureInfo.InvariantCulture, "{0} {1:X2} {2:X2}\n", Names[i], Keys[2 * i], Keys[2 * i + 1]);
-            b.AppendFormat(CultureInfo.InvariantCulture, "mouse {0}\nsensitivity {1:0.##}\ninvert_y {2}\ndeadzone {3:0.##}\n",
-                Mouse ? 1 : 0, Sensitivity, InvertY ? 1 : 0, Deadzone);
+            b.AppendFormat(CultureInfo.InvariantCulture, "mouse {0}\nsensitivity {1:0.##}\ninvert_y {2}\ndeadzone {3:0.##}\ncurve {4:0.##}\nfull_at {5:0}\n",
+                Mouse ? 1 : 0, Sensitivity, InvertY ? 1 : 0, Deadzone, Curve, FullAt);
             try { Directory.CreateDirectory(Store.Dir); File.WriteAllText(FilePath, b.ToString()); }
             catch (IOException) { }
         }
@@ -1409,7 +1415,7 @@ namespace Foxhound
         readonly Button[] cells = new Button[48];
         readonly Label hint;
         readonly CheckBox mouse, invert;
-        readonly NumericUpDown sensitivity;
+        readonly NumericUpDown sensitivity, curve, fullAt;
         Button listening;
         bool justBound;
         bool filling;   // (setting the boxes saves nothing)
@@ -1459,6 +1465,21 @@ namespace Foxhound
             invert = new CheckBox(); invert.Text = "Invert vertical"; invert.AutoSize = true; invert.ForeColor = Theme.Text;
             invert.Location = new Point(210, my + 33);
             invert.CheckedChanged += delegate { if (filling) return; set.InvertY = invert.Checked; set.Save(); };
+            // The response: 1 and 1200 are the straight line as before; a curve above 1 aims finer when
+            // the mouse moves slowly, a higher full-speed point spreads the curve over faster movement.
+            Label cl = Theme.Label("Response curve", Theme.Body, Theme.Text);
+            cl.Location = new Point(26, my + 70);
+            curve = new NumericUpDown();
+            curve.DecimalPlaces = 1; curve.Increment = 0.1m; curve.Minimum = 0.3m; curve.Maximum = 3m;
+            curve.Width = 70; curve.Location = new Point(150, my + 67);
+            curve.ValueChanged += delegate { if (filling) return; set.Curve = (double)curve.Value; set.Save(); };
+            Label fl = Theme.Label("Full speed at (counts/s)", Theme.Body, Theme.Text);
+            fl.Location = new Point(250, my + 70);
+            fullAt = new NumericUpDown();
+            fullAt.DecimalPlaces = 0; fullAt.Increment = 100m; fullAt.Minimum = 200m; fullAt.Maximum = 20000m;
+            fullAt.Width = 80; fullAt.Location = new Point(430, my + 67);
+            fullAt.ValueChanged += delegate { if (filling) return; set.FullAt = (double)fullAt.Value; set.Save(); };
+            Controls.AddRange(new Control[] { cl, curve, fl, fullAt });
             Button defaults = Theme.Button("Defaults", false);
             defaults.Width = 120; defaults.Location = new Point(24 + 880 - 254, my + 26);
             defaults.Click += delegate { set.Reset(); set.Save(); Fill(); };
@@ -1466,7 +1487,7 @@ namespace Foxhound
             done.Width = 120; done.Location = new Point(24 + 880 - 120, my + 26);
             done.Click += delegate { Close(); };
             Controls.AddRange(new Control[] { mouse, sl, sensitivity, invert, defaults, done });
-            ClientSize = new Size(24 + 880 + 24, my + 26 + 34 + 20);
+            ClientSize = new Size(24 + 880 + 24, my + 26 + 34 + 20 + 36);
             Fill();
         }
 
@@ -1477,6 +1498,8 @@ namespace Foxhound
             mouse.Checked = set.Mouse;
             sensitivity.Value = Math.Max(sensitivity.Minimum, Math.Min(sensitivity.Maximum, (decimal)set.Sensitivity));
             invert.Checked = set.InvertY;
+            curve.Value = Math.Max(curve.Minimum, Math.Min(curve.Maximum, (decimal)set.Curve));
+            fullAt.Value = Math.Max(fullAt.Minimum, Math.Min(fullAt.Maximum, (decimal)set.FullAt));
             filling = false;
         }
 
