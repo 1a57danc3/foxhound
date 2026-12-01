@@ -36,7 +36,6 @@ mod stacks;
 mod threads;
 #[cfg(windows)]
 mod thunks;
-pub mod title_asserts;
 #[cfg(windows)]
 mod tls;
 #[cfg(windows)]
