@@ -592,6 +592,7 @@ pub fn mesh_output_bytes(dxil: &[u8]) -> Option<u32> {
     ))
 }
 
+mod trace_census;
 mod water_light_writers;
 mod water_tile_append;
 
@@ -635,6 +636,8 @@ fn prepare(container: &[u8]) -> Result<Prepared<'_>, ShaderError> {
             what: "a container without a vertex, pixel, compute or mesh program",
         })?;
     let p = crate::spill::build(&native)?;
+    // Step P0 of hardware ray tracing: what the programs that trace rays hold (logging only).
+    trace_census::note(&p, &c.digest);
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
     let st = structure::structure(&p);
