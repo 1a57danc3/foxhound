@@ -235,7 +235,7 @@ impl Registry {
         Some(names)
     }
 
-    /// The top levels built at or after `frame`.
+    /// The top levels built or bound at or after `frame` (what eviction counts as live).
     pub fn tops_built_since(&self, frame: u64) -> Vec<u64> {
         self.entries.iter().filter(|(_, e)| e.kind == Kind::Top && e.named >= frame).map(|(&a, _)| a).collect()
     }
@@ -1394,8 +1394,11 @@ mod tests {
         assert_eq!(r.tops_built_since(9), [0x9000]);
         assert_eq!(r.get(0x1000).map(|e| e.named), Some(9));
         assert_eq!(r.bind(0x2000, 9), None);
+        // Live from its building (frame 4) or its last binding (frame 9), whichever is later: a top
+        // level traced for many frames stays live without being built again.
         assert_eq!(r.tops_built_since(4), [0x9000]);
-        assert!(r.tops_built_since(5).is_empty());
+        assert_eq!(r.tops_built_since(5), [0x9000]);
+        assert!(r.tops_built_since(10).is_empty());
         // A top level naming a bottom level gone is stale.
         assert!(!r.stale(0x9000));
         // ... or names one rebuilt since it was built, in the same frame too (build order, not
