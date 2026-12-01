@@ -13124,7 +13124,7 @@ impl Host {
 
     /// Optionally logs the full DXGI sample alongside its budget and usage.
     pub(crate) fn sample_video_memory(&self, log_when: Option<&str>) -> Option<[u64; 4]> {
-        let [own, shared] = self.video_memory_groups()?;
+        let [own, shared] = self.video_memory_info()?;
         // The card's budget moved by 256 MB or more since the last look:
         // said at once, with what was in use at the last look, so the log
         // has the moment. (It fell from 11,242 MB to some 10,300 MB with
@@ -13185,7 +13185,14 @@ impl Host {
     /// the card's own memory and then for the PC's memory shared with the
     /// card, the budget, the use, what could still be reserved and what
     /// is reserved (the layer reserves none).
-    fn video_memory_groups(&self) -> Option<[DXGI_QUERY_VIDEO_MEMORY_INFO; 2]> {
+    /// The card's own memory and the shared, as budget, usage, available for reservation and
+    /// reserved, in bytes (the profile's line reads them in this shape).
+    pub(crate) fn video_memory_groups(&self) -> Option<[[u64; 4]; 2]> {
+        let all = |m: &DXGI_QUERY_VIDEO_MEMORY_INFO| [m.Budget, m.CurrentUsage, m.AvailableForReservation, m.CurrentReservation];
+        self.video_memory_info().map(|[own, shared]| [all(&own), all(&shared)])
+    }
+
+    fn video_memory_info(&self) -> Option<[DXGI_QUERY_VIDEO_MEMORY_INFO; 2]> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -13201,9 +13208,9 @@ impl Host {
         Some([own, shared])
     }
 
-    /// Logs [`Self::video_memory_groups`], with `when` it is said.
+    /// Logs [`Self::video_memory_info`], with `when` it is said.
     pub(crate) fn log_video_memory(&self, when: &str) {
-        if let Some([own, shared]) = self.video_memory_groups() {
+        if let Some([own, shared]) = self.video_memory_info() {
             Self::log_video_memory_groups(when, &own, &shared);
         }
     }
