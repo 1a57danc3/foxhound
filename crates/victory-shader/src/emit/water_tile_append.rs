@@ -5,7 +5,7 @@
 //! the wave's count to the list's counter and every lane takes its slot from that base and
 //! its place among the running lanes. On a host of 32-lane waves the console wave is two
 //! host waves, and that hand-over across them went wrong for some waves: two tiles in one
-//! slot, a tile in none (28 of 3,334 entries repeated in one capture), and the tiles left
+//! slot, a tile in none (entries repeated in a replay), and the tiles left
 //! out kept no light.
 //!
 //! Here each lane reserves its own slot with an atomic add of one: right at any wave
@@ -28,10 +28,9 @@ pub(super) fn on() -> bool {
 ///
 /// The program with local lights, which lights those tiles, does not end on a host of
 /// 32-lane waves: its lanes loop until the translation's round limit stops the program, so
-/// the tiles keep no light at all (35 of 49 in one capture) and the one dispatch costs 8.5 ms
-/// of the card. In the plain list the other program lights them as any other tile, without
-/// the local lights' share. Replayed: the dark block gone, the frame 55.6 -> 45.9 ms on the
-/// card.
+/// the tiles keep no light at all and the one dispatch costs the card several milliseconds.
+/// In the plain list the other program lights them as any other tile, without the local
+/// lights' share.
 pub(super) fn local_plain() -> bool {
     std::env::var("VICTORY_WATER_LOCAL_PLAIN").map_or(true, |v| v.trim() != "0")
 }

@@ -5,8 +5,7 @@
 //! the same in every lane. On a host of 32-lane waves that lane's mask selected none of the
 //! lanes in many tiles (cause in the translation not found), and those tiles kept no light.
 //! Here the instruction that narrows EXEC to that lane becomes a move of EXEC, so the lanes
-//! all store the same values, each at its own column. Replayed: tiles left without light
-//! from 384 of 3,334 to 10.
+//! all store the same values, each at its own column.
 
 // The two programs and the instruction at each site (`s_and_saveexec_b64 sD, sM` -> `s_mov_b64 sD,
 // exec`) are the title profile's (role `tiled_light_writers`, its code patches): none in this tree.
