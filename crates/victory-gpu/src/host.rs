@@ -4150,6 +4150,8 @@ static EVER_PUBLISHED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 /// Waits until [`sender`] has sent every submission published so far.
 fn wait_sent() {
+    // A present out on its own thread goes first (`VICTORY_PRESENT_ASIDE`).
+    present_aside::wait();
     // (Set by the thread that publishes, under the submission lock, which
     // every caller of this holds: never missed by one that must wait.)
     if !EVER_PUBLISHED.load(Ordering::Relaxed) {
@@ -4189,6 +4191,8 @@ fn sender() {
                     sends = SENDS_MOVED.wait(sends).unwrap_or_else(|e| e.into_inner());
                 }
             };
+            // Behind a present out on its own thread (`VICTORY_PRESENT_ASIDE`).
+            present_aside::wait();
             host.send_published(*handoff);
             SENDS.lock().unwrap_or_else(|e| e.into_inner()).2 += 1;
             SENDS_MOVED.notify_all();
@@ -5329,6 +5333,7 @@ impl Drop for ProfClose<'_> {
 mod fps;
 mod panel;
 mod place;
+pub(crate) mod present_aside;
 mod send;
 pub(crate) use send::{goes_as_words, words_under};
 #[cfg(feature = "diagnostics")]
@@ -12313,6 +12318,9 @@ impl Host {
         overlay: Option<(&ID3D12Resource, u32)>,
         frame: u64,
     ) -> Option<bool> {
+        // The one before, if out on its own thread, has returned: the swap
+        // chain's back buffer index is the one after it.
+        present_aside::wait();
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
         let planes = overlay.and_then(|(over, over_state)| {
@@ -12692,28 +12700,21 @@ impl Host {
                         picture: letterbox.then(|| crate::compose::fit_rect(fit, (width, height))),
                     },
                 );
-                let called = crate::streamline::present_called(&presenting);
-                let shown = p.swap_chain.Present(0, if p.presents_tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) });
-                if shown.is_err() && p.presents_tearing {
-                    // Refused (full screen, say): at the next refresh from here on.
-                    tracing::warn!(error = ?shown, "a present shown at once was refused: frames wait for the refresh from here on");
+                if present_aside::refused_tearing() {
                     p.presents_tearing = false;
-                    let _ = p.swap_chain.Present(0, DXGI_PRESENT(0));
-                } else if shown.is_err() {
-                    // What Present answered was thrown away: a removal it is the
-                    // first to report then looked as if the next call found it.
-                    // Said once. (After fxceless a59a95c57.)
-                    static ONCE: std::sync::Once = std::sync::Once::new();
-                    ONCE.call_once(|| {
-                        tracing::error!(
-                            "Present answered {:#010x} (said once): the first call to report it, frame {}",
-                            shown.0 as u32,
-                            crate::frame::current()
-                        );
-                    });
                 }
-                crate::streamline::present_returned(called);
-                crate::streamline::present_ends(presenting);
+                if present_aside::on() {
+                    // The copy is on the queue; the call that waits (frame
+                    // generation's pacing) goes to a thread of its own.
+                    present_aside::hand(present_aside::Job {
+                        swap_chain: p.swap_chain.clone(),
+                        tearing: p.presents_tearing,
+                        presenting,
+                        keep: (texture.clone(), overlay.map(|(o, _)| o.clone())),
+                    });
+                } else {
+                    present_aside::present(&p.swap_chain, &mut p.presents_tearing, presenting);
+                }
             }
             showing.next("the frame meter");
             p.panel.frame(p.meter.line_due());
@@ -12730,6 +12731,7 @@ impl Host {
     /// sent has run (`victory upscaler-check`: before Streamline is shut
     /// down; nothing presents afterwards).
     pub(crate) fn drop_presenter(&self) {
+        present_aside::wait();
         settle_now(WHY_SYNC);
         *self.presenter.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
