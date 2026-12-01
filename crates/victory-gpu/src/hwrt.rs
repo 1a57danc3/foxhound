@@ -136,9 +136,20 @@ pub struct Entry {
     pub named: u64,
     /// Of a top level: the bottom levels (console addresses) its instances name.
     pub names: BTreeSet<u64>,
-    /// Of a bottom level: the frame it last moved to another buffer (0: never). A top level built
-    /// before that names its old address.
+    /// The build's place in the order of all builds recorded ([`next_build`]).
+    pub seq: u64,
+    /// Of a bottom level: the build that last rebuilt it (in place or in another buffer; 0:
+    /// never since it came). A top level built before that is stale: it bakes its instances'
+    /// bounds and may name the old address.
     pub moved: u64,
+}
+
+/// The order of the builds recorded: same-frame builds are told apart.
+static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The next build's place in that order.
+pub fn next_build() -> u64 {
+    BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 /// The host structures by console address, with the bytes they hold.
@@ -158,7 +169,7 @@ impl Registry {
     }
 
     /// A structure built (again) at `console`: it takes the place of what was there.
-    pub fn built(&mut self, console: u64, kind: Kind, bytes: u64, frame: u64, names: BTreeSet<u64>) {
+    pub fn built(&mut self, console: u64, kind: Kind, bytes: u64, frame: u64, seq: u64, names: BTreeSet<u64>) {
         let moved = match self.entries.remove(&console) {
             Some(old) => {
                 self.bytes -= old.bytes;
@@ -174,14 +185,14 @@ impl Registry {
             }
         }
         self.bytes += bytes;
-        self.entries.insert(console, Entry { kind, bytes, named: frame, names, moved });
+        self.entries.insert(console, Entry { kind, bytes, named: frame, seq, names, moved });
     }
 
-    /// The bottom level at `console` was rebuilt into another buffer in `frame`: the top levels
-    /// built before then name its old address and are stale.
-    pub fn moved(&mut self, console: u64, frame: u64) {
+    /// The bottom level at `console` was rebuilt by build `seq` (in place or not): the top levels
+    /// built before it are stale.
+    pub fn moved(&mut self, console: u64, seq: u64) {
         if let Some(e) = self.entries.get_mut(&console) {
-            e.moved = frame;
+            e.moved = seq;
         }
     }
 
@@ -198,7 +209,7 @@ impl Registry {
     pub fn stale(&self, console: u64) -> bool {
         self.entries.get(&console).is_some_and(|top| {
             top.kind == Kind::Top
-                && top.names.iter().any(|b| self.entries.get(b).is_none_or(|bottom| bottom.moved > top.named))
+                && top.names.iter().any(|b| self.entries.get(b).is_none_or(|bottom| bottom.moved > top.seq))
         })
     }
 
@@ -730,7 +741,16 @@ mod rec {
         };
         let (result, size, moved) = match reused {
             Some((buffer, _, size)) => (Some(buffer), size, false),
-            None => (buffer(&host.device, info.ResultDataMaxSizeInBytes, true), info.ResultDataMaxSizeInBytes, true),
+            None => {
+                // A new buffer is more of the budget: refused when it is full (a refit that grew
+                // too, rare).
+                let full = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() > super::budget_bytes();
+                if full {
+                    super::dropped();
+                    return false;
+                }
+                (buffer(&host.device, info.ResultDataMaxSizeInBytes, true), info.ResultDataMaxSizeInBytes, true)
+            }
         };
         let (Some(result), Some(scratch)) = (result, buffer(&host.device, info.ScratchDataSizeInBytes, false)) else {
             super::dropped();
@@ -763,11 +783,15 @@ mod rec {
         {
             RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((frame, old));
         }
+        let seq = super::next_build();
         let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
         let had = registry.get(console).is_some();
-        registry.built(console, kind, size + info.ScratchDataSizeInBytes, frame, names);
-        if moved && had && kind == Kind::Bottom {
-            registry.moved(console, frame);
+        registry.built(console, kind, size + info.ScratchDataSizeInBytes, frame, seq, names);
+        // Any rebuild of a bottom level (in place too: a top level bakes its instances' bounds)
+        // makes the top levels built before it stale. (In-place reuse holds while host builds and
+        // traces share one queue.)
+        if had && kind == Kind::Bottom {
+            registry.moved(console, seq);
         }
         true
     }
@@ -954,10 +978,10 @@ mod tests {
     #[test]
     fn eviction_spares_what_a_live_top_level_names() {
         let mut r = Registry::default();
-        r.built(0x1000, Kind::Bottom, 100, 1, BTreeSet::new());
-        r.built(0x2000, Kind::Bottom, 100, 2, BTreeSet::new());
-        r.built(0x3000, Kind::Bottom, 100, 3, BTreeSet::new());
-        r.built(0x9000, Kind::Top, 10, 4, BTreeSet::from([0x1000]));
+        r.built(0x1000, Kind::Bottom, 100, 1, 1, BTreeSet::new());
+        r.built(0x2000, Kind::Bottom, 100, 2, 2, BTreeSet::new());
+        r.built(0x3000, Kind::Bottom, 100, 3, 3, BTreeSet::new());
+        r.built(0x9000, Kind::Top, 10, 4, 4, BTreeSet::from([0x1000]));
         assert_eq!(r.bytes(), 310);
         // Over 250, down to 225: one goes. 0x1000 is named by the live top level (and was named
         // at frame 4), so the least recently named free one goes.
@@ -975,10 +999,11 @@ mod tests {
         assert!(r.tops_built_since(5).is_empty());
         // A top level naming a bottom level gone is stale.
         assert!(!r.stale(0x9000));
-        // ... or names one that moved since it was built.
+        // ... or names one rebuilt since it was built, in the same frame too (build order, not
+        // frames).
         r.moved(0x1000, 5);
         assert!(r.stale(0x9000));
-        r.built(0x9000, Kind::Top, 10, 6, BTreeSet::from([0x1000]));
+        r.built(0x9000, Kind::Top, 10, 4, 6, BTreeSet::from([0x1000]));
         assert!(!r.stale(0x9000));
         r.gone(0x1000);
         assert!(r.stale(0x9000));
