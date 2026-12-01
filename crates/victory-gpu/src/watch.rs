@@ -3588,8 +3588,9 @@ pub fn title_memory_decommitted(at: usize, end: usize) {
         return;
     }
     let (first, last) = (at / PAGE, end.div_ceil(PAGE));
-    // A release of a big reservation: only the pages host copies cover.
-    const MOST: usize = 1 << 18;
+    // Past a few thousand pages (a release of a big reservation): only the
+    // pages host copies cover, so the journal's lock is held for little.
+    const MOST: usize = 1 << 12;
     let ranges: Vec<(usize, usize)> = if last - first <= MOST {
         vec![(first, last)]
     } else {
