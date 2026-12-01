@@ -126,6 +126,11 @@ pub(crate) struct Shadow {
     /// Marked by [`Shadow::keep_card_words`]: shaders' writes in it are left
     /// on the card, and it goes up by changed dwords on their account.
     words_kept: std::sync::atomic::AtomicBool,
+    /// The asking that is a marked copy's first after it was marked ([`Shadow::words_kept`]):
+    /// `u64::MAX` while none has come yet, 0 for a copy never marked. That asking's answer may
+    /// name every page written (the guard's first answer after the kernel's watch), so its pages
+    /// go up by the dwords that changed, with no reset sent whole ([`Taken::Compared`]).
+    kept_first: AtomicU64,
     /// Whether its title memory is write-combined ([`Shadow::write_combined`]):
     /// 0 not known yet, 1 no, 2 yes.
     wc: AtomicU8,
@@ -2936,6 +2941,10 @@ enum Taken {
     Never,
     Pages,
     Parts,
+    /// Held before, but this asking's answer of what was written is not to be trusted for
+    /// resets (a marked copy's first asking, [`Shadow::kept_first`]): compared by dwords, no
+    /// part sent whole for being written with what it held.
+    Compared,
 }
 
 impl Taken {
@@ -3825,6 +3834,39 @@ mod stale_tests {
         }
     }
 
+    /// A marked copy's first asking after it was marked may name every page written (the
+    /// guard's first answer after the kernel's watch): its pages go up by the dwords that
+    /// changed, not whole for being "written" with what they held, which put the title's bytes
+    /// over what shaders wrote on the card (fix/kept-first-answer). The next asking's resets go
+    /// up whole again.
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_copys_first_asking_sends_no_page_whole() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        // SAFETY: plain allocations.
+        let (region, data) = unsafe {
+            (
+                VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) as usize,
+                VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).cast::<u8>(),
+            )
+        };
+        let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
+        copy.update(region, 4 * PAGE);
+        copy.take_dirty();
+        copy.mark_card_words_kept();
+        // SAFETY: the test's own memory.
+        unsafe { ((region + 2 * PAGE + 136) as *mut u32).write_volatile(9) };
+        copy.update(region, 4 * PAGE);
+        let sent = copy.take_dirty();
+        let covers = |a: usize, b: usize| sent.iter().any(|&(x, y)| x <= a && b <= y);
+        assert!(covers(2 * PAGE + 136, 2 * PAGE + 140), "the changed dword ({sent:?})");
+        for page in [0, 1, 3] {
+            assert!(!covers(page * PAGE, page * PAGE + 4), "page {page} unchanged: nothing of it ({sent:?})");
+        }
+        assert!(!covers(2 * PAGE, 2 * PAGE + KERNEL_PAGE), "not the changed page's part whole ({sent:?})");
+    }
+
     #[test]
     fn pages_never_taken_are_stale_written_or_not() {
         let base = 0x100;
@@ -4134,6 +4176,7 @@ impl Shadow {
             by_address_card: 0,
             changes_only: Default::default(),
             words_kept: Default::default(),
+            kept_first: AtomicU64::new(0),
             wc: AtomicU8::new(0),
             mapped: false,
             place: None,
@@ -5062,9 +5105,20 @@ impl Shadow {
             let planned = WRITTEN.with_borrow_mut(|written| {
                 let now = crate::watch::writes_into(from, to, true, written)?;
                 // (A range whose blocks rest after a write has no guard now.)
-                let guarded = self.watched.load(Ordering::Relaxed) == GUARDED || crate::watch::guarded(from, to);
+                let was = self.watched.load(Ordering::Relaxed);
+                let guarded = was == GUARDED || crate::watch::guarded(from, to);
                 self.watched.store(if guarded { GUARDED } else { 1 }, Ordering::Relaxed);
-                Some(self.plan_stale(from, to, now, written))
+                let mut runs = self.plan_stale(from, to, now, written);
+                // A marked copy's first asking: what it calls written is compared by dwords,
+                // no reset goes up whole (it may name every page; fix/kept-first-answer).
+                if self.kept_first_asking(now, was, guarded) {
+                    for run in &mut runs {
+                        if run.2.known() {
+                            run.2 = Taken::Compared;
+                        }
+                    }
+                }
+                Some(runs)
             });
             if let Some(runs) = planned {
                 let copied = self.take_all(runs);
@@ -5384,7 +5438,7 @@ impl Shadow {
                         // written (the run is cut to them), else page by page
                         // ([`Taken::reset_unit`]): one written with no dword
                         // changed goes up whole.
-                        if words_kept && known {
+                        if words_kept && known && taken != Taken::Compared {
                             let unit = taken.reset_unit();
                             let mut whole_parts: Vec<(usize, usize)> = Vec::new();
                             let mut p = at;
@@ -5481,6 +5535,7 @@ impl Shadow {
     /// on, as with [`Shadow::keep_stores`]; counted once.
     pub(crate) fn keep_card_words(&self) {
         if self.card.is_some() && card_words_kept(self.len) && !self.words_kept.swap(true, Ordering::Relaxed) {
+            self.kept_first.store(u64::MAX, Ordering::Relaxed);
             self.changes_only.store(true, Ordering::Relaxed);
             WORDS_KEPT[0].fetch_add(1, Ordering::Relaxed);
         }
@@ -5863,8 +5918,26 @@ impl Shadow {
     /// Marked as [`Shadow::keep_card_words`] marks it, whatever the switch
     /// says.
     pub(crate) fn mark_card_words_kept(&self) {
-        self.words_kept.store(true, Ordering::Relaxed);
+        if !self.words_kept.swap(true, Ordering::Relaxed) {
+            self.kept_first.store(u64::MAX, Ordering::Relaxed);
+        }
         self.changes_only.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether asking `now` is this copy's first since it was marked, or the first guarded one
+    /// after the kernel's watch (`was` the watch's kind before it, `guarded` after); the first
+    /// asking found after marking is kept, so every range of it is told alike.
+    fn kept_first_asking(&self, now: u64, was: u8, guarded: bool) -> bool {
+        if !self.words_kept.load(Ordering::Relaxed) {
+            return false;
+        }
+        if guarded && was != GUARDED {
+            return true;
+        }
+        let first = self.kept_first.load(Ordering::Relaxed);
+        first == now
+            || first == u64::MAX
+                && self.kept_first.compare_exchange(u64::MAX, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     }
 
     /// What is to go up to the card, taken.
