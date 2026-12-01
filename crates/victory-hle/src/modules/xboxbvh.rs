@@ -162,6 +162,27 @@ fn read<T: Copy>(at: u64) -> Option<T> {
     (ok != 0).then(|| unsafe { value.assume_init() })
 }
 
+/// `n` `T`s from `at`, read through the kernel in one call; `None` if they cannot be read.
+fn read_array<T: Copy>(at: u64, n: usize) -> Option<Vec<T>> {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if at == 0 || n == 0 {
+        return (n == 0).then(Vec::new);
+    }
+    let mut out: Vec<T> = Vec::with_capacity(n);
+    // SAFETY: the kernel copies at most `n * size_of::<T>()` bytes into room for `n` `T`s and
+    // fails where nothing can be read; `T` is plain data.
+    let ok = unsafe {
+        ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), n * std::mem::size_of::<T>(), std::ptr::null_mut())
+    };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: filled whole by the read that succeeded.
+    unsafe { out.set_len(n) };
+    Some(out)
+}
+
 /// What `inputs` describe, for the log: kind (0 top level, 1 bottom level), flags, count and,
 /// for a bottom level given as an array, its first geometry.
 fn describe(inputs: &Inputs) -> String {
@@ -237,12 +258,16 @@ const MOST_GEOMETRIES: u32 = 4096;
 /// read or are not of a kind taken (procedural boxes, more than [`MOST_GEOMETRIES`]).
 fn host_inputs(inputs: &Inputs) -> Option<victory_gpu::hwrt::Inputs> {
     match inputs.kind {
-        0 => Some(victory_gpu::hwrt::Inputs::Top { instances: inputs.descs, count: inputs.count, flags: inputs.flags }),
+        0 => Some(victory_gpu::hwrt::Inputs::Top { instances: inputs.descs, count: inputs.count, flags: inputs.flags, layout: inputs.layout }),
         1 if inputs.count <= MOST_GEOMETRIES => {
+            // An array is read in one call; an array of pointers one description at a time.
+            let array = if inputs.layout == 0 { Some(read_array::<GeometryDesc>(inputs.descs, inputs.count as usize)?) } else { None };
             let geometries = (0..u64::from(inputs.count))
                 .map(|i| {
-                    let at = if inputs.layout == 0 { Some(inputs.descs + i * 56) } else { read::<u64>(inputs.descs + i * 8) };
-                    let g = at.and_then(read::<GeometryDesc>)?;
+                    let g = match &array {
+                        Some(all) => all[i as usize],
+                        None => read::<u64>(inputs.descs + i * 8).and_then(read::<GeometryDesc>)?,
+                    };
                     // Triangles only (kind 0); procedural boxes are a later stage.
                     (g.kind == 0).then_some(victory_gpu::hwrt::Geometry {
                         flags: g.flags,
@@ -332,7 +357,9 @@ extern "system" fn rehydrate(this: *mut c_void, device: *mut c_void, desc: *cons
     }
     type F = extern "system" fn(*mut c_void, *mut c_void, *const BuildDesc) -> i32;
     let r = original::<F>(6).map_or_else(unbound, |f| f(this, device, desc));
-    if let Some(d) = read::<BuildDesc>(desc as u64) {
+    if victory_gpu::hwrt::enabled()
+        && let Some(d) = read::<BuildDesc>(desc as u64)
+    {
         victory_gpu::hwrt::asked_rehydrate(d.dest);
     }
     r

@@ -231,7 +231,8 @@ pub struct Geometry {
 /// or a bottom level's geometries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Inputs {
-    Top { instances: u64, count: u32, flags: u32 },
+    /// `layout` 0: `instances` is the array of descriptions; 1: an array of pointers to them.
+    Top { instances: u64, count: u32, flags: u32, layout: u32 },
     Bottom { geometries: Vec<Geometry>, flags: u32 },
 }
 
@@ -256,6 +257,9 @@ fn asked_state<T>(f: impl FnOnce(&mut Asked) -> T) -> T {
     f(a.get_or_insert_with(Asked::default))
 }
 
+/// The most builds that wait at once (past it the oldest go, counted as dropped).
+const MOST_WAITING: usize = 16_384;
+
 /// The title's library was asked to build `dest` from `inputs` (`postbuild`: it asked for
 /// postbuild information too): kept for its frame. Only while the route runs.
 pub fn asked_build(dest: u64, inputs: Inputs, postbuild: bool) {
@@ -267,7 +271,10 @@ pub fn asked_build(dest: u64, inputs: Inputs, postbuild: bool) {
         Inputs::Bottom { geometries, flags } => (
             Kind::Bottom,
             *flags,
-            geometries.iter().map(|g| u64::from(g.vertex_count) * g.vertex_stride + u64::from(g.index_count) * 4).sum(),
+            geometries
+                .iter()
+                .map(|g| u64::from(g.vertex_count) * g.vertex_stride + u64::from(g.index_count) * if g.index_format == 57 { 2 } else { 4 })
+                .sum(),
         ),
     };
     let refit = flags & PERFORM_UPDATE != 0;
@@ -275,6 +282,14 @@ pub fn asked_build(dest: u64, inputs: Inputs, postbuild: bool) {
         a.seen[usize::from(refit)] += 1;
         a.backlog.ask(Request { console: dest, kind, input_bytes, refit, postbuild });
         a.inputs.insert((dest, refit), inputs);
+        // Bounded: a title building into recycled scratch addresses must not grow this for the
+        // run; past the cap the oldest waiting requests go, with their inputs.
+        while a.backlog.len() > MOST_WAITING {
+            if let Some(old) = a.backlog.pop_oldest() {
+                a.inputs.remove(&(old.console, old.refit));
+                a.seen[4] += 1;
+            }
+        }
     });
 }
 
@@ -479,17 +494,32 @@ mod rec {
     /// bottom level remapped to the host structure (an instance whose bottom level is not built
     /// gets mask 0: rays pass it), put in an upload buffer kept by the list; its GPU address and
     /// the bottom levels named.
-    fn instances(list: &crate::host::HostList, at: u64, count: u32) -> Option<(u64, BTreeSet<u64>)> {
+    fn instances(list: &crate::host::HostList, at: u64, count: u32, layout: u32) -> Option<(u64, BTreeSet<u64>)> {
         use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // `len` bytes at `from`, read through the kernel (which fails where nothing can be read).
+        let read = |from: u64, out: &mut [u8]| -> bool {
+            // SAFETY: the kernel copies at most `out.len()` bytes into `out`.
+            unsafe { ReadProcessMemory(GetCurrentProcess(), from as *const _, out.as_mut_ptr().cast(), out.len(), std::ptr::null_mut()) != 0 }
+        };
         let host = crate::host::host()?;
         let len = u64::from(count) * 64;
         let mut bytes = vec![0u8; len as usize];
-        // SAFETY: the kernel copies at most `len` bytes into `bytes` and fails where nothing can
-        // be read.
-        let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, bytes.as_mut_ptr().cast(), bytes.len(), std::ptr::null_mut()) };
-        if ok == 0 {
-            return None;
+        if layout == 0 {
+            if !read(at, &mut bytes) {
+                return None;
+            }
+        } else {
+            // An array of pointers to the descriptions: each read in turn.
+            let mut pointers = vec![0u8; count as usize * 8];
+            if !read(at, &mut pointers) {
+                return None;
+            }
+            for (p, d) in pointers.chunks_exact(8).zip(bytes.chunks_exact_mut(64)) {
+                if !read(u64::from_le_bytes(p.try_into().expect("8 bytes")), d) {
+                    return None;
+                }
+            }
         }
         let mut names = BTreeSet::new();
         for d in bytes.chunks_exact_mut(64) {
@@ -537,8 +567,8 @@ mod rec {
                 };
                 (Kind::Bottom, *flags, BTreeSet::new(), i)
             }
-            Inputs::Top { instances: at, count, flags } => {
-                let Some((gpu, names)) = instances(list, *at, *count) else {
+            Inputs::Top { instances: at, count, flags, layout } => {
+                let Some((gpu, names)) = instances(list, *at, *count, *layout) else {
                     super::dropped();
                     return false;
                 };
@@ -678,6 +708,11 @@ impl Backlog {
 
     pub fn len(&self) -> usize {
         self.waiting.len()
+    }
+
+    /// The oldest waiting request, taken out.
+    pub fn pop_oldest(&mut self) -> Option<Request> {
+        self.waiting.pop_front()
     }
 
     pub fn is_empty(&self) -> bool {
