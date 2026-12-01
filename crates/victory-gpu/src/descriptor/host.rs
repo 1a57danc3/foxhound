@@ -6329,7 +6329,8 @@ fn keep_views() -> bool {
 }
 
 /// Diagnostics, `VICTORY_TEXTURE_AGES=1` (off; a flag read per event
-/// otherwise): every 5 s, how long slots that showed the neutral texture
+/// otherwise; counted per thread and added up once a second, so that it
+/// costs the list translators little): every 5 s, how long slots that showed the neutral texture
 /// waited for their new one (frames from the slot's write to the texture
 /// shown, a histogram), the neutral events by what the slot showed before,
 /// and of those whose old and new views are of other dimensions, which
@@ -6358,29 +6359,78 @@ mod ages {
     /// again).
     const MADE: [&str; 3] = ["first", "again (ours)", "new object, same memory (the title's)"];
     static MADE_BY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-    /// The title textures seen made, and the last one made at each address.
+
+    /// The counts a thread keeps (waited, before, made) until it adds them to
+    /// the shared ones, at most once a second: the list translators would
+    /// otherwise all write the same counters at every event.
+    #[derive(Default)]
+    struct Local {
+        waited: [u64; 10],
+        before: [u64; 5],
+        made: [u64; 3],
+        flushed: u64,
+    }
+
+    thread_local! {
+        static LOCAL: std::cell::RefCell<Local> = std::cell::RefCell::new(Local::default());
+    }
+
+    /// Counts into the thread's own, added to the shared ones once a second.
+    fn count(add: impl FnOnce(&mut Local)) {
+        LOCAL.with_borrow_mut(|l| {
+            add(l);
+            let now = crate::host::now_ms();
+            if now >= l.flushed + 1000 {
+                l.flushed = now;
+                for (n, a) in WAITED.iter().zip(&mut l.waited) {
+                    if *a != 0 {
+                        n.fetch_add(std::mem::take(a), Relaxed);
+                    }
+                }
+                for (n, a) in NEUTRAL_BY.iter().zip(&mut l.before) {
+                    if *a != 0 {
+                        n.fetch_add(std::mem::take(a), Relaxed);
+                    }
+                }
+                for (n, a) in MADE_BY.iter().zip(&mut l.made) {
+                    if *a != 0 {
+                        n.fetch_add(std::mem::take(a), Relaxed);
+                    }
+                }
+            }
+        });
+    }
+
+    /// The title textures seen made, and the last one made at each address,
+    /// in 64 parts by address (a lock each, not one for all).
     type Seen = (std::collections::HashSet<usize>, std::collections::HashMap<u64, usize>);
-    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    static SEEN: [std::sync::Mutex<Option<Seen>>; 64] = [const { std::sync::Mutex::new(None) }; 64];
 
     pub(super) fn made(this: usize, address: u64) {
         if !on() {
             return;
         }
-        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-        let (objects, at) = seen.get_or_insert_with(Default::default);
-        if objects.len() > 1 << 20 {
-            objects.clear();
-            at.clear();
-        }
-        let class = if !objects.insert(this) {
-            1
-        } else if at.get(&address).is_some_and(|&other| other != this) {
-            2
-        } else {
-            0
+        // (By address: a texture made again is made at its own address, and
+        // a new object at an old address lands in the part that knew it.)
+        let part = ((address >> 16) as usize).wrapping_mul(0x9e37_79b9) >> 26 & 63;
+        let class = {
+            let mut seen = SEEN[part].lock().unwrap_or_else(|e| e.into_inner());
+            let (objects, at) = seen.get_or_insert_with(Default::default);
+            if objects.len() > 1 << 16 {
+                objects.clear();
+                at.clear();
+            }
+            let class = if !objects.insert(this) {
+                1
+            } else if at.get(&address).is_some_and(|&other| other != this) {
+                2
+            } else {
+                0
+            };
+            at.insert(address, this);
+            class
         };
-        at.insert(address, this);
-        MADE_BY[class].fetch_add(1, Relaxed);
+        count(|l| l.made[class] += 1);
     }
 
     /// The highest title view slot written or read through a table since the
@@ -6440,7 +6490,7 @@ mod ages {
             Some(Kin::Other) => 3,
             Some(Kin::None) => 4,
         };
-        NEUTRAL_BY[class].fetch_add(1, Relaxed);
+        count(|l| l.before[class] += 1);
         if class == 4
             && let Some(old) = old
         {
@@ -6458,7 +6508,7 @@ mod ages {
     /// after its write.
     pub(super) fn shown(frames: u64) {
         if on() {
-            WAITED[bucket(frames)].fetch_add(1, Relaxed);
+            count(|l| l.waited[bucket(frames)] += 1);
         }
     }
 
