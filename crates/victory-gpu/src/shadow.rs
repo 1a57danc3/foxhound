@@ -3923,10 +3923,10 @@ mod stale_tests {
         };
         // SAFETY (both): the test's own memory.
         unsafe { ((region + 136) as *mut u32).write_volatile(9) };
-        copy.update(region, region + 2 * PAGE);
+        copy.update(region, 2 * PAGE);
         check(&copy.take_dirty(), 136, PAGE, "the first range");
         unsafe { ((region + 3 * PAGE + 64) as *mut u32).write_volatile(7) };
-        copy.update(region + 2 * PAGE, region + 4 * PAGE);
+        copy.update(region + 2 * PAGE, 2 * PAGE);
         check(&copy.take_dirty(), 3 * PAGE + 64, 2 * PAGE, "the second range, a later asking");
     }
 
