@@ -14531,6 +14531,11 @@ mod refresh_tests {
         copy.update(region, 4 * PAGE);
         copy.take_dirty();
         copy.mark_card_words_kept();
+        // The first asking after the copy is marked goes by changed dwords
+        // alone (no page whole: the guard's first answer names every page
+        // written); the reset rule is for the askings after it.
+        copy.update(region, 4 * PAGE);
+        assert!(copy.take_dirty().is_empty(), "nothing changed, nothing sent on the first asking");
         // SAFETY (all): the test's own memory.
         unsafe {
             ((region + 2 * PAGE + 136) as *mut u32).write_volatile(9);
