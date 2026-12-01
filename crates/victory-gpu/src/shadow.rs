@@ -4809,9 +4809,7 @@ impl Shadow {
                 if let Some(was) = was {
                     // What goes up is the runs alone: the words between them
                     // are not sent, and are not looked at.
-                    for &(r, m) in &runs {
-                        crate::host::upcheck::note(self.id, at + r, &was[r..r + m], &held[r..r + m], "dwords under shader writes");
-                    }
+                    crate::host::upcheck::note_runs(self.id, at, &was, held, &runs, "dwords under shader writes");
                 }
                 return Ok(Some((runs, bytes)));
             }
@@ -5288,9 +5286,7 @@ impl Shadow {
                         // What goes up: the runs alone (a page taken whole is
                         // one run).
                         let path = if whole { "a page never taken, whole" } else { "dwords the title changed" };
-                        for &(a, len) in runs.iter() {
-                            crate::host::upcheck::note(self.id, at - start + a, &was[a..a + len], &held[a..a + len], path);
-                        }
+                        crate::host::upcheck::note_runs(self.id, at - start, &was, held, runs, path);
                     }
                     stat_checked += n as u64;
                     if runs.is_empty() {

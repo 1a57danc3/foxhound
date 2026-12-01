@@ -163,10 +163,41 @@ static NOTED: Mutex<BTreeMap<u64, Vec<Taken>>> = Mutex::new(BTreeMap::new());
 /// At most this much is looked at per submission.
 const MOST: usize = 128 << 20;
 
+/// At most this many pieces are looked at per submission (a dispatch each).
+const MOST_PIECES: usize = 4096;
+
+/// Of a piece `[at, at + was.len())` of `copy`'s CPU side, which held `was`
+/// and holds `new` from here on, only the `runs` (offset, bytes, within the
+/// piece) go up to the card: one look for the whole piece, in which every
+/// word outside the runs is made to differ between `was` and `new`, so the
+/// compare (which counts only words the title did not change) passes it
+/// by. (One look per run made thousands of dispatches a submission, and a
+/// start that ran 19 frames a second with the check before ran one in five.)
+pub(crate) fn note_runs(copy: u64, at: usize, was: &[u8], new: &[u8], runs: &[(usize, usize)], path: &'static str) {
+    if runs.is_empty() {
+        return;
+    }
+    let n = was.len().min(new.len());
+    let mut new = new[..n].to_vec();
+    let mut sent = vec![false; n];
+    for &(r, m) in runs {
+        for flag in &mut sent[r.min(n)..(r + m).min(n)] {
+            *flag = true;
+        }
+    }
+    for (i, byte) in new.iter_mut().enumerate() {
+        if !sent[i] {
+            *byte = !was[i];
+        }
+    }
+    note(copy, at, &was[..n], &new, path);
+}
+
 /// Offsets `[at, at + was.len())` of `copy`'s CPU side held `was` and hold
 /// `new` from here on, and go up to the card as they are: only bytes that
 /// are sent may be noted, or words the card wrote and nothing sends count as
-/// sent over. `path`: which way of a refresh took them, for the lines.
+/// sent over ([`note_runs`] for a piece of which only runs go up). `path`:
+/// which way of a refresh took them, for the lines.
 /// (Whole words: a word only partly in it is left out.)
 pub(crate) fn note(copy: u64, at: usize, was: &[u8], new: &[u8], path: &'static str) {
     let skip = at.wrapping_neg() & 3;
@@ -226,7 +257,8 @@ pub(super) fn record(
     for (shadow, _) in dirty {
         for taken in noted.remove(&shadow.id()).unwrap_or_default() {
             total += 2 * taken.was.len();
-            if total <= MOST {
+            // (At most [`MOST_PIECES`] looks, one dispatch each.)
+            if total <= MOST && all.len() < MOST_PIECES {
                 all.push((shadow.clone(), taken));
             }
         }
