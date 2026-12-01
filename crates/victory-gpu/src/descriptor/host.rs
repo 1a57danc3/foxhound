@@ -3599,7 +3599,7 @@ impl HostHeap {
                         FLIP_AWAY.fetch_add(1, Relaxed);
                         // (The queue takes the slot's lock for some of its paths.)
                         drop(_made);
-                        self.queue_texture(f.index, true, true, crate::frame::current());
+                        self.queue_texture_inner(f.index, true, true, crate::frame::current(), None);
                     }
                     continue;
                 }
