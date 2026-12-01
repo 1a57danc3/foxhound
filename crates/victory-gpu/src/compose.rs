@@ -11,11 +11,12 @@ use windows::core::{PCSTR, s};
 use crate::host::Host;
 
 const SOURCE: &str = r#"
-#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=3, b0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=4, b0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
-cbuffer Fit : register(b0) { float2 span; uint fitted; };
+// `single`: one plane (the picture fitted into bars): no interface over it.
+cbuffer Fit : register(b0) { float2 span; uint fitted; uint single; };
 struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
 [RootSignature(RS)]
 V vs(uint id : SV_VertexID) {
@@ -33,7 +34,9 @@ float4 ps(V v) : SV_Target {
         uv = (uv - offset) / span;
     }
     float4 s = scene.SampleLevel(smooth_, uv, 0);
-    float4 o = over.SampleLevel(smooth_, uv, 0);
+    // (Blended over itself the picture came out rgb * (2 - alpha): up to
+    // twice as bright where the title leaves its alpha below one.)
+    float4 o = single != 0 ? float4(0, 0, 0, 0) : over.SampleLevel(smooth_, uv, 0);
     return float4(saturate(o.rgb + s.rgb * (1 - saturate(o.a))), 1);
 }
 "#;
@@ -197,10 +200,15 @@ impl Composer {
             list.SetGraphicsRootSignature(&self.root);
             list.SetPipelineState(&self.pso);
             list.SetGraphicsRootDescriptorTable(0, gpu);
+            // One plane given as both (the picture fitted into bars, with no
+            // interface plane): none is blended over it.
+            use windows::core::Interface;
+            let single = planes[0].0.as_raw() == planes[1].0.as_raw();
             let fit = [
                 span[0].to_bits(),
                 span[1].to_bits(),
                 u32::from(span != [1.0, 1.0]),
+                u32::from(single),
             ];
             list.SetGraphicsRoot32BitConstants(1, fit.len() as u32, fit.as_ptr().cast(), 0);
             list.IASetPrimitiveTopology(

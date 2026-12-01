@@ -359,6 +359,14 @@ static FG_FRAMES_ASKED: AtomicU32 = AtomicU32::new(0);
 /// and restarted).
 static FG_RAISE: AtomicBool = AtomicBool::new(false);
 
+/// Whether frame generation was last told a part of the back buffer to work
+/// on (black bars, [`Planes::picture`]): a null tag ends it.
+static SUBRECT_TAGGED: AtomicBool = AtomicBool::new(false);
+
+/// The back buffer's size frame generation was last told (width in the high
+/// half): told again when it changes, as when the bars end.
+static FG_COLOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Frames shown for each rendered one with frame generation
 /// (`VICTORY_FRAMEGEN_FRAMES`, 2 to 4; 2 when unset): 3 and 4 are DLSS
 /// Multi Frame Generation, which RTX 50 cards offer. Asked for as frames to
@@ -1705,6 +1713,12 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         // holds the picture.
         if let Some([top, left, width, height]) = planes.picture {
             tags.push(abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, abi::Extent { top, left, width, height }));
+            SUBRECT_TAGGED.store(true, Relaxed);
+        } else if SUBRECT_TAGGED.swap(false, Relaxed) {
+            // The bars ended (a fallback, `bars_failed`): Streamline keeps a tag
+            // until a null one is set (DLSS-G guide, 5.2 and 17.0), so the old
+            // rectangle would go on being the part frame generation works on.
+            tags.push(abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, abi::Extent::default()));
         }
         // SAFETY: tags of live textures in the states they are in at the
         // present (the line of submissions sends the present after them).
@@ -1734,8 +1748,14 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         if calls.framegen_on {
             // No upscaling this frame (a menu, a load): what was tagged may
             // no longer hold what it did.
-            let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR, abi::BUFFER_UI_COLOR_AND_ALPHA]
-                .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::default()));
+            // (The back buffer's rectangle too, if one was tagged: tagged again
+            // with the next frame that has bars.)
+            let subrect = SUBRECT_TAGGED.swap(false, Relaxed);
+            let tags: Vec<abi::ResourceTag> = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR, abi::BUFFER_UI_COLOR_AND_ALPHA]
+                .into_iter()
+                .chain(subrect.then_some(abi::BUFFER_BACKBUFFER))
+                .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::default()))
+                .collect();
             // SAFETY: null tags.
             unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
         }
@@ -1745,7 +1765,14 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
     let on = gate::allow("DLSS Frame Generation") && on;
     // (Switched on again with more generated frames: [`FG_RAISE`].)
     let raise = on && calls.framegen_on && FG_RAISE.swap(false, Relaxed);
-    if on != calls.framegen_on || raise {
+    // (And when the back buffer's size changed since frame generation was
+    // told it: after the bars end it is the picture's, no longer the monitor's.)
+    let color = (u64::from(planes.size[0]) << 32) | u64::from(planes.size[1]);
+    let resized = on && calls.framegen_on && FG_COLOR.load(Relaxed) != color;
+    if resized {
+        tracing::info!(size = ?planes.size, "DLSS Frame Generation: the back buffer's size changed; told again");
+    }
+    if on != calls.framegen_on || raise || resized {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
         if on {
             // How many it can make (1 without Multi Frame Generation).
@@ -1776,6 +1803,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         tracing::info!(frame, on, raise, code, result = abi::result_name(code), "DLSS Frame Generation switched");
         if code == 0 {
             calls.framegen_on = on;
+            FG_COLOR.store(color, Relaxed);
         }
     }
     if calls.framegen_on {

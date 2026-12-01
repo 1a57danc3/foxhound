@@ -12514,13 +12514,27 @@ fn bars_failed<T>() -> Option<T> {
 /// the result into the window). After a failure to draw the bars
 /// ([`bars_failed`]), none for the rest of the session.
 fn fullscreen_output_size(source: (u32, u32)) -> Option<(u32, u32)> {
-    static MONITOR: OnceLock<(u32, u32)> = OnceLock::new();
+    static MONITOR: OnceLock<((u32, u32), (u32, u32))> = OnceLock::new();
     static ENABLED: OnceLock<bool> = OnceLock::new();
     static AS: OnceLock<Option<(u32, u32)>> = OnceLock::new();
     if !*ENABLED.get_or_init(|| {
         std::env::var("VICTORY_DISPLAY").as_deref() == Ok("fullscreen")
             && std::env::var("VICTORY_NATIVE_ULTRAWIDE").as_deref() != Ok("1")
             && std::env::var_os("VICTORY_FIT_BARS").is_none_or(|v| v != "0")
+            && {
+                // FSR 3 frame generation works on the whole back buffer
+                // (`fsr::before_present`: its generation rectangle is full
+                // width, and the colour without the interface must be the
+                // back buffer's size), so with bars it would move the picture
+                // by motion vectors of a different rectangle. No bars while
+                // it is asked for; its generation rectangle set to the
+                // picture's part is to come.
+                let fsr = crate::streamline::fsr::asked_from_env();
+                if fsr {
+                    tracing::info!("no black bars: FSR 3 frame generation is on (VICTORY_FSR_FRAMEGEN=1); the picture is stretched to the monitor as before");
+                }
+                !fsr
+            }
     }) || BARS_FAILED.load(Ordering::Relaxed)
     {
         return None;
@@ -12531,38 +12545,84 @@ fn fullscreen_output_size(source: (u32, u32)) -> Option<(u32, u32)> {
         let size = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
         (size.0 > 0 && size.1 > 0).then_some(size)
     });
-    let monitor = if let Some(size) = pretend {
-        size
-    } else if let Some(&size) = MONITOR.get() {
-        size
+    // (The monitor as this process sees it, the size of the fullscreen window
+    // the swap chain fills; and its mode in pixels, whose shape is the
+    // monitor's own.)
+    let (monitor, mode) = if let Some(size) = pretend {
+        (size, size)
+    } else if let Some(&sizes) = MONITOR.get() {
+        sizes
     } else {
         let hwnd = title_window()?;
-        use windows::Win32::Graphics::Gdi::{
-            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-        };
-        // SAFETY: the monitor query fills a correctly sized structure for a
-        // live window handle returned by `title_window`.
-        let size = unsafe {
-            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut info: MONITORINFO = std::mem::zeroed();
-            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-                return None;
-            }
-            let width = info.rcMonitor.right - info.rcMonitor.left;
-            let height = info.rcMonitor.bottom - info.rcMonitor.top;
-            (width > 0 && height > 0).then_some((width as u32, height as u32))?
-        };
-        let _ = MONITOR.set(size);
-        size
+        let sizes = monitor_sizes(hwnd)?;
+        if sizes.0 != sizes.1 {
+            tracing::info!(
+                seen = ?sizes.0,
+                mode = ?sizes.1,
+                "the monitor: this process sees it scaled (not DPI aware); its shape is taken from its mode"
+            );
+        }
+        let _ = MONITOR.set(sizes);
+        sizes
     };
-    let (source_width, source_height) = source;
-    if u64::from(source_width) * u64::from(monitor.1)
-        == u64::from(source_height) * u64::from(monitor.0)
-    {
-        None
-    } else {
-        Some(monitor)
+    if same_shape(source, mode) { None } else { Some(monitor) }
+}
+
+/// The monitor of `hwnd`: its size as this process sees it (scaled by
+/// Windows' display scale, the process not being DPI aware), and its mode in
+/// pixels (`EnumDisplaySettingsW`; the first where there is none).
+fn monitor_sizes(hwnd: HWND) -> Option<((u32, u32), (u32, u32))> {
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST,
+        MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+    };
+    // SAFETY: the queries fill correctly sized structures of ours, for a live
+    // window handle's monitor; the device name is the one they gave.
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()).as_bool() {
+            return None;
+        }
+        let r = info.monitorInfo.rcMonitor;
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        let seen = (width > 0 && height > 0).then_some((width as u32, height as u32))?;
+        let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let named = windows::core::PCWSTR(info.szDevice.as_ptr());
+        let pixels = (EnumDisplaySettingsW(named, ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
+            && mode.dmPelsWidth > 0
+            && mode.dmPelsHeight > 0)
+            .then_some((mode.dmPelsWidth, mode.dmPelsHeight));
+        Some((seen, pixels.unwrap_or(seen)))
+    }
+}
+
+/// Whether a picture of `source` fills `output` without bars: their shapes
+/// within 0.5 % (a desktop scaled by 175 % is 2194x1234 to this process, and
+/// 1366x768 is sold as 16:9).
+fn same_shape(source: (u32, u32), output: (u32, u32)) -> bool {
+    if source.1 == 0 || output.1 == 0 {
+        return true;
+    }
+    let ratio = (f64::from(source.0) / f64::from(source.1)) / (f64::from(output.0) / f64::from(output.1));
+    (ratio - 1.0).abs() <= 0.005
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::same_shape;
+
+    /// 16:9 on 16:9 screens, scaled or sold as such, takes no bars; 21:9 and
+    /// 16:10 do.
+    #[test]
+    fn near_shapes_take_no_bars() {
+        assert!(same_shape((2560, 1440), (3840, 2160)));
+        assert!(same_shape((2560, 1440), (2194, 1234)));
+        assert!(same_shape((2560, 1440), (1366, 768)));
+        assert!(!same_shape((2560, 1440), (3440, 1440)));
+        assert!(!same_shape((2560, 1440), (2560, 1600)));
+        assert!(!same_shape((2560, 1440), (5120, 1440)));
     }
 }
 
