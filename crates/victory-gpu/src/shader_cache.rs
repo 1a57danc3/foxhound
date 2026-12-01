@@ -140,8 +140,10 @@ fn build() -> [u8; 32] {
         }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
-        // And the title profile's roles and code patches for the translator (installed before
-        // any translation in every process that translates): none and some kept apart.
+        // And the title profile's roles and code patches for the translator: none and some kept
+        // apart. `FIXED` is filled at the first translation lookup, so the profile must be
+        // installed before anything translates (run, `victory shaders` and `victory warm` do so);
+        // a lookup before it would key every translation of the run as "no profile".
         match victory_profile::translation_key() {
             None => bytes.push(0),
             Some(key) => {
