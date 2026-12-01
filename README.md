@@ -1,28 +1,42 @@
 # foxhound
 
-A fork of an open-source compatibility layer (see *Credits*) that runs an Xbox Series title
-natively on Windows from files **you** supply. foxhound is tuned for **NVIDIA RTX** GPUs: DLSS Super Resolution and
-DLSS Frame Generation in place of the title's own upscaling, the Series X profile at a native 2560x1440, and fewer
-stalls at scene cuts.
+foxhound is a compatibility layer that runs Xbox Series (GDK) executables on Windows PCs. It is a fork of an
+open-source layer (see *Credits*). It does not emulate the console's processor: an x64 executable runs on the PC's
+processor, and the layer stands in for the console platform around it:
 
-> **This repository contains no game files, code or assets.** You need your own legally obtained copy of the
-> title. foxhound is not affiliated with or endorsed by the title's developer or publisher, Microsoft/Xbox,
-> NVIDIA or AMD. Official downloads come only from this repository's
+- **Loader**: maps the executable and its DLLs, binds their imports to the layer's own implementations, and runs the
+  few instructions of the console's processor (Zen 2) that a PC's processor may lack.
+- **Graphics**: implements the console's Direct3D 12 variant on the PC's Direct3D 12, and translates the console GPU's
+  native shader code (RDNA 2 instructions) into DXIL. Console memory the GPU reads is mirrored into host resources.
+  Optional: NVIDIA DLSS and frame generation through Streamline, AMD FSR through FidelityFX.
+- **Memory and system**: the console's memory APIs (physical pages, mappings, placeholders), files and storage
+  (including DirectStorage requests), threads and timing, users, saves, packages.
+- **Audio and input**: the console's audio decoding and output, and its gamepad API on XInput, HID pads or keyboard
+  and mouse.
+
+Status: the layer has been developed and tested against one title so far, on NVIDIA RTX cards first. Much of the
+platform is implemented only as far as that title uses it, and many defaults and workarounds were tuned for it.
+Other executables are not expected to run without further work, and parts of the code still describe or patch
+that title's behaviour (see *Where it stands*).
+
+> **This repository contains no game files, code or assets**, and none are distributed with its releases. The layer
+> runs only files you already have the right to use. foxhound is not affiliated with or endorsed by Microsoft/Xbox,
+> NVIDIA, AMD or any game's developer or publisher. Official downloads come only from this repository's
 > [Releases](https://github.com/readmet3xt-lab/foxhound/releases); bundles elsewhere that include game files are
 > not ours. See [What is and is not here](#what-is-and-is-not-here) and [docs/asset-policy.md](docs/asset-policy.md).
 
 ## Quick start: the ready-made program
 
-No tools, no build, no AI assistant. You need the installed copy of the title and about 10 minutes.
+No tools and no build: about 10 minutes.
 
 1. Download `foxhound-windows-x64.zip` from the [latest release](https://github.com/readmet3xt-lab/foxhound/releases)
    and unpack it anywhere. It holds `Foxhound.exe` (the launcher), `victory.exe` (the layer), a README and the
-   licence. Nothing of the title and nothing of NVIDIA's is in it.
+   licence. No game files and nothing of NVIDIA's are in it.
 2. Start `Foxhound.exe`. Windows may warn about an unknown publisher (the programs are not signed): "More info",
    then "Run anyway". The release notes give each file's SHA-256, and you can build both programs yourself
    (below).
-3. The first start asks once for **the folder that holds your copy of the title** (the folder with its `.exe`;
-   the folder above it is found too) and puts a shortcut "Foxhound" on the desktop.
+3. The first start asks once for **the folder of the program to run** (the folder with its `.exe`; the folder
+   above it is found too) and puts a shortcut "Foxhound" on the desktop.
 4. Choose your settings and press **Play**:
 
    | Setting | Choices |
@@ -34,7 +48,7 @@ No tools, no build, no AI assistant. You need the installed copy of the title an
    | VRAM limit | Auto (what Windows reports for your card), 6 to 24 GB |
    | Texture loading | Auto, all detail loaded (12 GB or more), detail on demand (less VRAM, can blur) |
    | Dark areas | how much of the indirect-light estimate is used (ray tracing is off) |
-   | Frame rate | 30 fps (the title's own), 40, 60 (see *What frame rate will I get?*) |
+   | Frame rate | 30 fps (the program's own), 40, 60 (see *What frame rate will I get?*) |
    | Process priority, Log, further switches | as named |
    | Layer build | Release, or Diagnostics if you built `victory-diag.exe` and put it beside the launcher: F2 then saves the frame being drawn for a bug hunt |
 
@@ -47,7 +61,7 @@ No tools, no build, no AI assistant. You need the installed copy of the title an
    `sl.interposer.dll`). A folder named `streamline` beside `Foxhound.exe` is found without asking. No other
    DLL is needed.
 
-5. Behind a loading screen the launcher translates the title's shaders (2 to 5 minutes, once per version of
+5. Behind a loading screen the launcher translates the program's shaders (2 to 5 minutes, once per version of
    foxhound) and compiles the pipelines earlier runs asked for (seconds; minutes after an update of foxhound or
    of the graphics driver). Then the game starts.
 6. While playing, **F1** opens the settings. Each one says whether it takes effect "at once" or "after restart";
@@ -57,7 +71,7 @@ No tools, no build, no AI assistant. You need the installed copy of the title an
 **The very first run is slow, once.** A scene shown for the first time on your PC compiles its pipelines while
 you play: for about a minute each the picture runs at a few frames a second and objects (faces too) are missing.
 Every pipeline is written down; from the second start on the launcher compiles them all on the loading screen.
-The list cannot be shipped: it is made from your copy of the title.
+The list cannot be shipped: it is made from your own files.
 
 ### Build it yourself instead
 
@@ -85,8 +99,8 @@ You need about 30 minutes and 10 GB of free disk space.
    `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` and start again. The folder
    `target\foxhound-windows-x64` is what the release's .zip holds: start `Foxhound.exe` in it.
 
-Without the launcher: `cargo build --release --locked -p victory`, then `scripts\play-foxhound.ps1 -Exe <your
-copy's folder or .exe>` (see *Run*).
+Without the launcher: `cargo build --release --locked -p victory`, then `scripts\play-foxhound.ps1 -Exe <the
+program's folder or .exe>` (see *Run*).
 
 ## Where it stands
 
