@@ -1215,6 +1215,8 @@ extern "system" fn copy_page_mappings(
         unsafe { std::slice::from_raw_parts(batches, count as usize) }
     });
     let mut ok = true;
+    // What failed, by kind (`PAGE_MAPPINGS_REFUSED`).
+    let mut refused = [0u64; 3];
     let many = crate::resource::many_page_mapper();
     let mut gathered: Vec<(u64, u64, u64)> = Vec::new();
     let mut map = |to: u64, from: u64, len: u64| match many {
@@ -1235,24 +1237,72 @@ extern "system" fn copy_page_mappings(
             let len = u64::from(r.count) * PAGE;
             let inside = |pages: u32| r.start.checked_add(pages).is_some_and(|e| e <= pool_pages);
             let source = pool + u64::from(r.start) * PAGE;
-            ok &= match r.kind {
-                0 if inside(r.count) => map(at, source, len),
-                1 if inside(1) => (0..u64::from(r.count)).all(|k| map(at + k * PAGE, source, PAGE)),
-                2 => map(at, 0, len),
-                3 => true,
-                _ => false,
+            let (done, kind) = match r.kind {
+                0 if inside(r.count) => (map(at, source, len), MAP_FAILED),
+                1 if inside(1) => ((0..u64::from(r.count)).all(|k| map(at + k * PAGE, source, PAGE)), MAP_FAILED),
+                0 | 1 => (false, OUTSIDE_POOL),
+                2 => (map(at, 0, len), MAP_FAILED),
+                3 => (true, MAP_FAILED),
+                _ => (false, UNKNOWN_KIND),
             };
+            if !done {
+                refused[kind] += 1;
+            }
+            ok &= done;
             at += len;
         }
     }
-    if let Some(many) = many {
-        ok &= many(&gathered);
+    if let Some(many) = many
+        && !many(&gathered)
+    {
+        refused[MAP_FAILED] += 1;
+        ok = false;
     }
     if !ok {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| tracing::warn!(pool = format_args!("{pool:#x}"), "a page mapping failed"));
+        page_mappings_refused(pool, refused);
     }
+    // Answered done whatever failed, as before. A console's mapping of its
+    // own physical pages does not fail for want of memory, so a host failure
+    // has no console answer; a range of an unknown kind or outside the pool
+    // a console's debug layer refuses as invalid, but whether the title reads
+    // the answer at all is not known, and a title that stops on it would end
+    // where it now reads zeros in those tiles. Counted and said instead.
     S_OK
+}
+
+/// [`PAGE_MAPPINGS_REFUSED`]'s kinds: the host refused a mapping; a range
+/// outside the pool's pages; a range of a kind that is not known.
+const MAP_FAILED: usize = 0;
+const OUTSIDE_POOL: usize = 1;
+const UNKNOWN_KIND: usize = 2;
+
+/// Ranges of `CopyPageMappingsBatchX` that failed, since the start, by kind
+/// (`MAP_FAILED`, `OUTSIDE_POOL`, `UNKNOWN_KIND`): the tiles there read
+/// zeros. For the streaming log's E line (`victory_hle`), and said once per
+/// kind as a warning.
+pub static PAGE_MAPPINGS_REFUSED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn page_mappings_refused(pool: u64, refused: [u64; 3]) {
+    static SAID: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+    const WHAT: [&str; 3] = [
+        "the host refused a page mapping",
+        "a range of pages outside the pool",
+        "a range of a kind that is not known",
+    ];
+    for (kind, n) in refused.into_iter().enumerate() {
+        if n == 0 {
+            continue;
+        }
+        PAGE_MAPPINGS_REFUSED[kind].fetch_add(n, Ordering::Relaxed);
+        if !SAID[kind].swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                pool = format_args!("{pool:#x}"),
+                ranges = n,
+                "CopyPageMappingsBatchX: {} (answered done all the same; the tiles there read zeros; the first, counted in the streaming log's E line from here on)",
+                WHAT[kind]
+            );
+        }
+    }
 }
 
 extern "system" fn desc(this: This, out: *mut QueueDesc) {
@@ -1311,6 +1361,17 @@ static NEWER_FUNCTIONS: Table<36> = Table(queue_table(true));
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    /// Page mappings that failed are counted by kind, each kind on its own.
+    #[test]
+    fn failed_page_mappings_are_counted_by_kind() {
+        let before = PAGE_MAPPINGS_REFUSED.each_ref().map(|n| n.load(Ordering::Relaxed));
+        page_mappings_refused(0x1000, [2, 0, 1]);
+        page_mappings_refused(0x1000, [1, 0, 0]);
+        let after = PAGE_MAPPINGS_REFUSED.each_ref().map(|n| n.load(Ordering::Relaxed));
+        assert!(after[MAP_FAILED] >= before[MAP_FAILED] + 3);
+        assert!(after[UNKNOWN_KIND] > before[UNKNOWN_KIND]);
+    }
 
     /// Where a queue's signal is: newer layouts have it two slots later.
     /// Another test may switch layouts while this one runs, so the queue's

@@ -815,13 +815,23 @@ pub(crate) mod stream_log {
 
     /// The E line: what [`refused`] counted since the last one, with the
     /// pipeline creation methods that are not implemented
-    /// (`victory_gpu::device::CREATIONS_REFUSED`).
+    /// (`victory_gpu::device::CREATIONS_REFUSED`) and the page mappings that
+    /// failed (`victory_gpu::queue::PAGE_MAPPINGS_REFUSED`), both counted on
+    /// the GPU side whether this log is on or not.
     fn refused_line() {
         static CREATIONS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+        static MAPPINGS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
         let mut kinds = std::mem::take(&mut *REFUSED.lock().unwrap_or_else(|e| e.into_inner()));
         for (i, kind) in ["create-1c8", "create-218"].into_iter().enumerate() {
             let now = victory_gpu::device::CREATIONS_REFUSED[i].load(Ordering::Relaxed);
             let since = now - CREATIONS[i].swap(now, Ordering::Relaxed);
+            if since > 0 {
+                kinds.push((kind, since));
+            }
+        }
+        for (i, kind) in ["page-map", "page-map-outside", "page-map-kind"].into_iter().enumerate() {
+            let now = victory_gpu::queue::PAGE_MAPPINGS_REFUSED[i].load(Ordering::Relaxed);
+            let since = now - MAPPINGS[i].swap(now, Ordering::Relaxed);
             if since > 0 {
                 kinds.push((kind, since));
             }

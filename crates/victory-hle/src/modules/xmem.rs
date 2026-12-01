@@ -371,6 +371,21 @@ fn refused(kind: &'static str) {
     super::dstorage::stream_log::refused(kind);
 }
 
+/// [`refused`] for a refusal that had no line of its own: counted for the E
+/// line, and the first of each kind said as a warning whether the streaming
+/// log is on or not, so that a crash report of a long session carries it.
+fn refused_said(kind: &'static str, what: std::fmt::Arguments) {
+    refused(kind);
+    static SAID: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.contains(&kind) {
+        return;
+    }
+    said.push(kind);
+    drop(said);
+    tracing::warn!(kind, "{what} (the first; counted in the streaming log's E line from here on)");
+}
+
 /// A memory call of the title's for the streaming log
 /// (`VICTORY_DSTORAGE_LOG_MEM_KB`).
 fn big_call(call: std::fmt::Arguments, at: usize, bytes: usize) {
@@ -1024,6 +1039,15 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     // Dropped without the lock: the last page of a section unmaps its window.
     let gone: Vec<Slice> = numbers.iter().filter_map(|number| table.pages.remove(number)).collect();
     drop(table);
+    // Page numbers that were not the title's (freed twice, or never given):
+    // dropped, and the call still answers done, as before. Said and counted.
+    let unknown = numbers.len() - gone.len();
+    if unknown > 0 {
+        refused_said(
+            "free-unknown-page",
+            format_args!("XMemFreePhysicalPages: {unknown} of {} page numbers were not the title's; left out", numbers.len()),
+        );
+    }
     drop(gone);
     1
 }
@@ -1860,6 +1884,7 @@ fn scatter(wanted: &[(usize, usize)]) -> bool {
                 let slice = table.pages.get(&page).cloned();
                 if page != 0 && slice.is_none() {
                     tracing::warn!(page, "XMemMapPhysicalPagesScatter: unknown page");
+                    refused("scatter-unknown-page");
                     ok = false;
                 }
                 ops.push(Op::new(to, slice));
@@ -2004,6 +2029,13 @@ impl Op {
                 )
             });
             if gone == 0 {
+                // (A thread of the side-by-side mapping: the call answers
+                // the failure, but nothing said it.)
+                let error = std::io::Error::last_os_error();
+                refused_said(
+                    "scatter-unmap",
+                    format_args!("XMemMapPhysicalPagesScatter: a page could not be unmapped at {:#x} ({error})", self.at),
+                );
                 return false;
             }
         }
