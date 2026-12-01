@@ -1548,6 +1548,12 @@ thread_local! {
 }
 
 /// The bits of [`super::rdna`] that count on this host.
+/// Whether the host's shaders run on AMD hardware ([`HOST_RDNA`]): the optimizer keeps
+/// size queries apart there (`bitcode::opt`). Part of the cache key through [`host_settings`].
+pub(in crate::emit) fn host_is_amd() -> bool {
+    HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) fn host_rdna() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_RDNA.get() {
