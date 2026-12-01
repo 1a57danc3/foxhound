@@ -482,6 +482,13 @@ pub fn get() -> Option<&'static Profile> {
     PROFILE.get().and_then(Option::as_ref)
 }
 
+/// The run's profile's [`Profile::translation_key`], or `None` without a
+/// profile: the shader cache's key takes it in, so that translations made
+/// under a profile are not served without it, and the other way round.
+pub fn translation_key() -> Option<[u8; 32]> {
+    get().map(Profile::translation_key)
+}
+
 /// The shaders of `role` in the run's profile (none without one).
 pub fn shaders(role: &str) -> &'static [ShaderId] {
     get().map_or(&[], |p| p.shaders(role))
