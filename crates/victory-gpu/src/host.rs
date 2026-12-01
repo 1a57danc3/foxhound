@@ -554,7 +554,7 @@ fn bury(finished: u64) {
     };
     // Dropped by a thread of their own (`VICTORY_BURY_ASIDE=0`: here, as
     // before). The caller is the thread that lands flights and tells the
-    // title the card is done: in run opt2-tl's timeline its stage "read-backs,
+    // title the card is done: in one timeline its stage "read-backs,
     // telling the title" took 15 to 27 ms ten times in 2.4 s with nothing of
     // its own parts inside (some 20,000 slot references a frame released
     // here, and host copies whose release frees their memory), and the
@@ -569,7 +569,7 @@ fn bury(finished: u64) {
     // before. (At the helpers' priority and with a bound of 40,000 the
     // caller's stalls were back, three or four of 17 to 25 ms in the same
     // 60 frames, and the frame's threads stood "woken, not running" longer:
-    // runs opt5-tl, opt6-w8. The bound is far now, the priority normal.)
+    // two runs. The bound is far now, the priority normal.)
     static ASIDE: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Vec<(u64, Retired)>>>>> = OnceLock::new();
     let aside = ASIDE.get_or_init(|| {
         if std::env::var_os("VICTORY_BURY_ASIDE").is_some_and(|v| v == "0") {
@@ -3990,7 +3990,7 @@ fn stale_of(
 /// this): the title's lists wait for memory values, which cuts a frame into
 /// some 29 parts, each prepared on its own: the write watch asked, the heaps'
 /// records, the title's bytes under the flights' writes, a list that sends
-/// what changed and one that compares. (Run submit-1, an interior scene, 12 of 28 parts
+/// what changed and one that compares. (In one run, 12 of 28 parts
 /// joined, eight at most: the thread works 51.4 ms a frame instead of 54.8, the
 /// frame is 0.6 to 3 ms shorter.) What differs here: the parts are taken
 /// off one queue's entries of the line (`crate::queue`), still go to the queue
@@ -6141,7 +6141,7 @@ impl Host {
             telling = match item {
                 Late::Run(mut flight) => {
                     last = flight.number;
-                    // (Spans of their own: run opt1-ab's timeline had single
+                    // (Spans of their own: one timeline had single
                     // frames of 22 and 45 ms in this stage, and nothing said
                     // in which part.)
                     {
@@ -9622,7 +9622,7 @@ fn ahead_of_writes() -> bool {
 /// Whether everything a submission refreshes is brought up to date in one go,
 /// on several threads, ahead of its steps (`VICTORY_REFRESH_FRONT=1`, and with
 /// `VICTORY_JOIN_PARTS`, which needs it; else in groups where the steps ask
-/// for it). Measured on its own at nothing (run submit-1: refreshes 17.1 ms a
+/// for it). Measured on its own at nothing (one run: refreshes 17.1 ms a
 /// frame without, 18.3 with).
 ///
 /// A submission's refreshes were done in up to five groups one after the other
@@ -11046,7 +11046,6 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         let slow = crate::watch::slow_asks();
         // Over the same frames as the counts above.
-        #[cfg(feature = "diagnostics")]
         let drops = crate::pipeline::take_drops();
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
@@ -11332,12 +11331,45 @@ impl Meter {
                 );
                 traffic::line(self.copy_stats_frames as f64);
                 crate::copystat::log(std::mem::take(&mut self.copy_stats_frames) as f64);
-                for (why, n) in drops.iter().take(40) {
-                    tracing::info!(
-                        "dropped {:.1}/frame without a host pipeline: {why}",
-                        *n as f64 / frames
-                    );
-                }
+            }
+            // Which draws and dispatches did not run, by reason (in release
+            // too: the distant flashing on a 12 GB card left 100-360 a frame
+            // with no pipeline being made and no reason in its log).
+            for (why, n) in drops.iter().take(if cfg!(feature = "diagnostics") { 40 } else { 12 }) {
+                tracing::info!("dropped {:.1}/frame: {why}", *n as f64 / frames);
+            }
+            // The card's memory by what holds it, once a minute: its use grows
+            // past the budget over a session while the texture pool stays flat
+            // (#133), and no release line said what grew. What is left over is
+            // not ours to count (driver, pipelines, DLSS and frame generation).
+            static MEMORY_LINES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            if MEMORY_LINES.fetch_add(1, Ordering::Relaxed).is_multiple_of(12)
+                && let Some([budget, used, ..]) = host().and_then(|h| h.video_memory())
+            {
+                let mb = |b: u64| b >> 20;
+                let textures = crate::resource::HOST_TEXTURES[1].load(Ordering::Relaxed);
+                let filled = crate::resource::KINDS[1].load(Ordering::Relaxed);
+                let free_blocks = crate::pool::texture_room();
+                let tiles = crate::tiles::given_total();
+                let card = crate::shadow::card_stats_alive();
+                let ours = textures + free_blocks + tiles + card[0] + card[1];
+                tracing::info!(
+                    "the card's memory by what holds it: {} MB in use of a budget of {} MB; host textures {} MB \
+                     ({} MB the title fills, {} MB render targets and twins); free space in texture blocks {} MB; \
+                     tiles {} MB; copies of title buffers and windows {} MB, their before-twins {} MB; \
+                     {} pipelines made; not counted by the layer {} MB",
+                    mb(used),
+                    mb(budget),
+                    mb(textures),
+                    mb(filled),
+                    mb(textures.saturating_sub(filled)),
+                    mb(free_blocks),
+                    mb(tiles),
+                    mb(card[0]),
+                    mb(card[1]),
+                    crate::pipeline::made(),
+                    mb(used.saturating_sub(ours))
+                );
             }
         }
         if self.caption.is_none() {
