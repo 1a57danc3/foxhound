@@ -435,6 +435,7 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         static LAST: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
         let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
         let last = LAST[usize::from(SLOT == 0x218)].swap(now, Ordering::Relaxed);
+        CREATIONS_REFUSED[usize::from(SLOT == 0x218)].fetch_add(1, Ordering::Relaxed);
         if cfg!(feature = "diagnostics") && calls > 1 && now.saturating_sub(last) >= 300 {
             tracing::info!(
                 slot = format_args!("{:#x}", SLOT),
@@ -477,6 +478,11 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
     }
     E_NOTIMPL
 }
+
+/// Calls of the two pipeline creation methods that are not implemented,
+/// since the start: slot 0x1c8, slot 0x218. For the streaming log's E line
+/// (`victory_hle`), which says once a second what the title was refused.
+pub static CREATIONS_REFUSED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// The host device's state: the console's device is removed when the host's is
 /// (VIctory 13185f5: the default answer, E_NOTIMPL, reads as a lost device).

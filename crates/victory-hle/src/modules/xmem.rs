@@ -318,6 +318,7 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     if at.is_null() {
         let error = std::io::Error::last_os_error();
+        refused(if kind & MEM_COMMIT != 0 { "commit" } else { "reserve" });
         if kind & MEM_COMMIT != 0 {
             commit_refused(size, "virtual memory", error);
         } else {
@@ -355,6 +356,12 @@ pub extern "system" fn XMemVirtualAlloc(
     note_protection(asked, kind, flags, at as usize, size);
     big_call(format_args!("valloc:{kind:x}:{:x}", base as usize), at as usize, size);
     at
+}
+
+/// A memory call of the title's answered with a failure, for the streaming
+/// log's E line.
+fn refused(kind: &'static str) {
+    super::dstorage::stream_log::refused(kind);
 }
 
 /// A memory call of the title's for the streaming log
@@ -518,6 +525,7 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
     // SAFETY: the layout has a non-zero size.
     let block = unsafe { alloc(layout) };
     if block.is_null() {
+        refused("alloc");
         tracing::warn!(size, "XMemAllocDefault: the host heap is out of memory");
         return block.cast();
     }
@@ -876,6 +884,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     };
     if handle.is_null() {
         let error = std::io::Error::last_os_error();
+        refused("pages");
         tracing::warn!(n, %error, "XMemAllocatePhysicalPages failed");
         // SAFETY: checked non-null.
         unsafe { count.write(0) };
@@ -1462,6 +1471,7 @@ fn map_pages(address: *mut c_void, n: usize, pages: *const usize, lazy: bool) ->
     while i < n {
         let Some(first) = slices[i].clone() else {
             tracing::warn!(page = pages[i], "XMemMapPhysicalPages: unknown page");
+            refused("map-unknown-page");
             return std::ptr::null_mut();
         };
         // One view per run of consecutive slices of one section.
@@ -1475,6 +1485,7 @@ fn map_pages(address: *mut c_void, n: usize, pages: *const usize, lazy: bool) ->
             })
             .count();
         if !place(&mut physical, base + i * PAGE, run * PAGE, first, lazy.then_some(Soft::NotedPool)) {
+            refused("map");
             return std::ptr::null_mut();
         }
         i += run;
@@ -2944,7 +2955,11 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         victory_gpu::title_memory_freed(address as usize, size);
     }
     // SAFETY: the title's own arguments.
-    unsafe { VirtualFree(address, size, kind) }
+    let freed = unsafe { VirtualFree(address, size, kind) };
+    if freed == 0 {
+        refused("free");
+    }
+    freed
 }
 
 /// The title's own `VirtualQuery`, while views are kept in the books alone

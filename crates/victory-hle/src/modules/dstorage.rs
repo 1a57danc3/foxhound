@@ -743,6 +743,7 @@ pub(crate) mod stream_log {
                     if let Some(costs) = super::super::xmem::map_costs() {
                         line(format_args!("M\t{}\t{costs}", now()));
                     }
+                    refused_line();
                     if let Some(log) = log() {
                         let _ = log.lock().unwrap_or_else(|e| e.into_inner()).flush();
                     }
@@ -788,6 +789,46 @@ pub(crate) mod stream_log {
         });
         if least.is_some_and(|least| bytes == 0 || bytes >= least) {
             line(format_args!("X\t{}\t{call}\t{at:x}\t{bytes}", now()));
+        }
+    }
+
+    /// Calls of the title's answered with a failure since the last E line,
+    /// by kind ([`refused`]).
+    static REFUSED: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
+
+    /// A call of the title's is answered with a failure: counted by `kind`
+    /// for the log's E line, written once a second when any was: the time,
+    /// then `kind=count` for each. A title that asks for the same thing
+    /// again and again because it is refused shows here (2026-12-01: one
+    /// object of 13.6 MB read every half second for a whole start, and
+    /// nothing in the log to say why).
+    pub(crate) fn refused(kind: &'static str) {
+        if !on() {
+            return;
+        }
+        let mut refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+        match refused.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, n)) => *n += 1,
+            None => refused.push((kind, 1)),
+        }
+    }
+
+    /// The E line: what [`refused`] counted since the last one, with the
+    /// pipeline creation methods that are not implemented
+    /// (`victory_gpu::device::CREATIONS_REFUSED`).
+    fn refused_line() {
+        static CREATIONS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+        let mut kinds = std::mem::take(&mut *REFUSED.lock().unwrap_or_else(|e| e.into_inner()));
+        for (i, kind) in ["create-1c8", "create-218"].into_iter().enumerate() {
+            let now = victory_gpu::device::CREATIONS_REFUSED[i].load(Ordering::Relaxed);
+            let since = now - CREATIONS[i].swap(now, Ordering::Relaxed);
+            if since > 0 {
+                kinds.push((kind, since));
+            }
+        }
+        if !kinds.is_empty() {
+            let text: Vec<String> = kinds.iter().map(|(k, n)| format!("{k}={n}")).collect();
+            line(format_args!("E\t{}\t{}", now(), text.join("\t")));
         }
     }
 
@@ -955,6 +996,7 @@ impl Lanes {
         if let Some(lane) = self.lanes.get_mut(&job.lane) {
             lane.running.remove(&job.seq);
             if let Err(hr) = result {
+                stream_log::refused("read");
                 lane.failures.insert(job.seq, hr);
             }
             lane.flush();
