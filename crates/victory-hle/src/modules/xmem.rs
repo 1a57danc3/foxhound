@@ -149,17 +149,20 @@ fn reserve_low_spare() {
     tracing::info!(mb, at = format_args!("{at:p}"), "address space below 4 GiB kept for the title (VICTORY_LOW_SPARE_MB)");
 }
 
-/// Gives [`TITLE_SPARE`] and [`LOW_SPARE`] back: whether there was one.
-fn release_title_spare() -> bool {
-    let mut freed = false;
-    for spare in [&TITLE_SPARE, &LOW_SPARE] {
-        let mut spare = spare.lock().unwrap_or_else(|e| e.into_inner());
-        if *spare != 0 {
-            // SAFETY: our own reservation, nothing in it.
-            freed |= unsafe { VirtualFree(*spare as *mut c_void, 0, MEM_RELEASE) } != 0;
-            *spare = 0;
-        }
+/// Gives back the spare of the window a refused request was for
+/// ([`LOW_SPARE`] below 4 GiB, [`TITLE_SPARE`] above): whether there was
+/// one. Each spare for its own window only: both went at the first refusal
+/// of either kind, so a small request below 4 GiB that was refused took
+/// away the spare the title's large heap needed later, and the reverse.
+fn release_title_spare(low: bool) -> bool {
+    let spare = if low { &LOW_SPARE } else { &TITLE_SPARE };
+    let mut spare = spare.lock().unwrap_or_else(|e| e.into_inner());
+    if *spare == 0 {
+        return false;
     }
+    // SAFETY: our own reservation, nothing in it.
+    let freed = unsafe { VirtualFree(*spare as *mut c_void, 0, MEM_RELEASE) } != 0;
+    *spare = 0;
     freed
 }
 
@@ -300,7 +303,10 @@ pub extern "system" fn XMemVirtualAlloc(
         // request is tried again.
         let error = std::io::Error::last_os_error();
         let (gap, runs) = largest_free_gap(lowest, highest);
-        let spare = release_title_spare();
+        // Not for a refusal at the commit limit: address space does not cure
+        // that, and the spare would be gone for the request that needs it.
+        let spare = error.raw_os_error() != Some(ERROR_COMMITMENT_LIMIT as i32)
+            && release_title_spare(highest <= u32::MAX as usize);
         if spare {
             at = allocate();
         }
