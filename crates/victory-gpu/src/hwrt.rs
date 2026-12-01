@@ -618,31 +618,28 @@ mod rec {
         made
     }
 
-    /// Scratch for builds: one buffer per host list, grown as needed and used by that list's builds
-    /// one after another (each build has UAV barriers before and after it, which order their
-    /// scratch use inside the list). A host list is recorded again only after its submission ran
-    /// (it is reset after its fence), so its scratch is free then: no sharing across lists, and no
-    /// assumption on frames in flight. A buffer replaced by a larger one lives on in the lists
-    /// that kept it.
-    static SCRATCH: std::sync::Mutex<BTreeMap<usize, (ID3D12Resource, u64)>> = std::sync::Mutex::new(BTreeMap::new());
-
-    /// A scratch buffer of at least `size` bytes for `list`, kept by it: its GPU address.
+    /// A scratch buffer of at least `size` bytes, the host list's own (`HostList::rt_scratch`):
+    /// grown as needed and used by that list's builds one after another (each build has UAV
+    /// barriers before and after it, which order their scratch use inside the list). The scratch
+    /// moves with the list when it is submitted and is used again only when that list is
+    /// recorded again (after its fence); a buffer replaced by a larger one lives on in the
+    /// submission that kept it. Its GPU address.
     fn scratch(list: &crate::host::HostList, device: &ID3D12Device, size: u64, _frame: u64) -> Option<u64> {
-        let mut lists = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
-        let key = std::ptr::from_ref(list) as usize;
-        if lists.get(&key).is_none_or(|(_, have)| *have < size) {
+        let mut own = list.rt_scratch.lock().unwrap_or_else(|e| e.into_inner());
+        if own.as_ref().is_none_or(|(_, have)| *have < size) {
             let size = size.max(1 << 20).next_power_of_two();
-            lists.insert(key, (buffer(device, size, false)?, size));
+            let made = buffer(device, size, false)?;
+            if let Some((old, old_size)) = own.replace((made, size)) {
+                // (Still named by what this list recorded before: kept with it.)
+                list.keep(&old);
+                super::scratch_gone(old_size);
+            }
+            super::SCRATCH_BYTES.fetch_add(size, std::sync::atomic::Ordering::Relaxed);
         }
-        let (buffer, _) = lists.get(&key)?;
+        let (buffer, _) = own.as_ref()?;
         list.keep(buffer);
         // SAFETY: a live buffer.
         Some(unsafe { buffer.GetGPUVirtualAddress() })
-    }
-
-    /// The bytes of build scratch held (outside the structures' budget), for the five-second line.
-    pub(super) fn scratch_bytes() -> u64 {
-        SCRATCH.lock().unwrap_or_else(|e| e.into_inner()).values().map(|(_, size)| size).sum()
     }
 
     /// The host address of `len` bytes of title memory at `address`, brought up to date when the
@@ -1132,12 +1129,17 @@ void clamp(uint3 id : SV_DispatchThreadID) {
 /// The host structures' registry (bytes against the budget, what may be evicted).
 static REGISTRY: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry { entries: BTreeMap::new(), bytes: 0 });
 
-/// Build scratch held, in MiB (outside the structures' budget).
+/// Build scratch held by the host lists, in bytes (outside the structures' budget).
+static SCRATCH_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A host list's scratch of `size` bytes went (the list dropped, or it grew).
+pub(crate) fn scratch_gone(size: u64) {
+    SCRATCH_BYTES.fetch_sub(size, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Build scratch held, in MiB.
 fn scratch_mb() -> u64 {
-    #[cfg(windows)]
-    return rec::scratch_bytes() >> 20;
-    #[cfg(not(windows))]
-    0
+    SCRATCH_BYTES.load(std::sync::atomic::Ordering::Relaxed) >> 20
 }
 
 /// The counts at the last line, to say what came since.

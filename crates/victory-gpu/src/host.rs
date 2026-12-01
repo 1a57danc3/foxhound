@@ -1795,6 +1795,10 @@ pub(crate) struct HostList {
     allocator: Mutex<(ID3D12CommandAllocator, u64)>,
     pub(crate) list: ID3D12GraphicsCommandList,
     pub(crate) list6: Option<ID3D12GraphicsCommandList6>,
+    /// Scratch of hardware ray tracing's builds recorded into this list (`crate::hwrt`), with its
+    /// size: it moves with the list, is used again only when the list is recorded again (after
+    /// its fence), and goes when the list goes.
+    pub(crate) rt_scratch: Mutex<Option<(ID3D12Resource, u64)>>,
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
     /// Upload memory for data the list's draws make (expanded vertices),
@@ -1886,6 +1890,9 @@ static PRELUDES: Mutex<Vec<Prelude>> = Mutex::new(Vec::new());
 
 impl Drop for HostList {
     fn drop(&mut self) {
+        if let Some((_, size)) = self.rt_scratch.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
+            crate::hwrt::scratch_gone(size);
+        }
         if self.prelude.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
             PRELUDES_ALIVE.fetch_sub(1, Ordering::Relaxed);
         }
@@ -5806,6 +5813,7 @@ impl Host {
                 allocator: Mutex::new((allocator, now_ms())),
                 list,
                 list6,
+                rt_scratch: Mutex::default(),
                 deferred: Mutex::default(),
                 scratch: Mutex::default(),
                 states: Mutex::default(),
