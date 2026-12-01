@@ -106,6 +106,11 @@ pub(crate) fn parts_written_into(pages: &[(usize, u64)], out: &mut Vec<u16>) {
 /// (shared will do: what notes an answer holds it alone).
 static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The last asking's number (0: none yet).
+pub(crate) fn asked() -> u64 {
+    ASKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn next_asking() -> u64 {
     ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }

@@ -126,11 +126,12 @@ pub(crate) struct Shadow {
     /// Marked by [`Shadow::keep_card_words`]: shaders' writes in it are left
     /// on the card, and it goes up by changed dwords on their account.
     words_kept: std::sync::atomic::AtomicBool,
-    /// The asking that is a marked copy's first after it was marked ([`Shadow::words_kept`]):
-    /// `u64::MAX` while none has come yet, 0 for a copy never marked. That asking's answer may
-    /// name every page written (the guard's first answer after the kernel's watch), so its pages
-    /// go up by the dwords that changed, with no reset sent whole ([`Taken::Compared`]).
-    kept_first: AtomicU64,
+    /// The write watch's last asking when the copy was marked ([`Shadow::words_kept`]; 0 for a
+    /// copy never marked). A page taken at or before it comes back as [`Taken::Compared`] the
+    /// first time: the first answer for it after the marking may name it written whole (the
+    /// guard's first answer after the kernel's watch), so it goes up by the dwords that changed,
+    /// not whole as a reset. Taken again, it follows the reset rule.
+    kept_at: AtomicU64,
     /// Whether its title memory is write-combined ([`Shadow::write_combined`]):
     /// 0 not known yet, 1 no, 2 yes.
     wc: AtomicU8,
@@ -2942,7 +2943,7 @@ enum Taken {
     Pages,
     Parts,
     /// Held before, but this asking's answer of what was written is not to be trusted for
-    /// resets (a marked copy's first asking, [`Shadow::kept_first`]): compared by dwords, no
+    /// resets (a marked copy's page back for the first time, [`Shadow::kept_at`]): compared by dwords, no
     /// part sent whole for being written with what it held.
     Compared,
 }
@@ -3646,6 +3647,36 @@ fn stale_pages_in(base: usize, copied: &[u64], a: usize, e: usize, written: &[(u
 /// `runs` (from, to, whether the copy held it before), cut in those of pages
 /// held before (`pages`: page number and asking, in order) to the parts of
 /// each page that were written since (`parts`: a bit for each 4 KiB).
+/// `runs` with what they hold of `pages` (in order) told as [`Taken::Compared`]: the known runs
+/// cut at those pages' bounds.
+fn compared_before(runs: Vec<(usize, usize, Taken)>, pages: &[usize]) -> Vec<(usize, usize, Taken)> {
+    let mut out: Vec<(usize, usize, Taken)> = Vec::with_capacity(runs.len() + 2 * pages.len());
+    let mut push = |a: usize, b: usize, kind: Taken| {
+        if a >= b {
+            return;
+        }
+        match out.last_mut() {
+            Some((_, end, last)) if *end == a && *last == kind => *end = b,
+            _ => out.push((a, b, kind)),
+        }
+    };
+    for (from, to, taken) in runs {
+        if !taken.known() {
+            push(from, to, taken);
+            continue;
+        }
+        let mut at = from;
+        while at < to {
+            let page = at / PAGE;
+            let next = ((page + 1) * PAGE).min(to);
+            let kind = if pages.binary_search(&page).is_ok() { Taken::Compared } else { taken };
+            push(at, next, kind);
+            at = next;
+        }
+    }
+    out
+}
+
 fn by_parts(runs: Vec<(usize, usize, Taken)>, pages: &[(usize, u64)], parts: &[u16]) -> Vec<(usize, usize, Taken)> {
     const PART: usize = PAGE / 16;
     if parts.iter().all(|&p| p == u16::MAX) {
@@ -3865,6 +3896,54 @@ mod stale_tests {
             assert!(!covers(page * PAGE, page * PAGE + 4), "page {page} unchanged: nothing of it ({sent:?})");
         }
         assert!(!covers(2 * PAGE, 2 * PAGE + KERNEL_PAGE), "not the changed page's part whole ({sent:?})");
+    }
+
+    /// The same per page: two ranges of one marked copy refreshed at different askings each go
+    /// up by their changed dwords the first time, none of their unchanged pages whole.
+    #[cfg(windows)]
+    #[test]
+    fn ranges_of_a_marked_copy_asked_apart_send_no_page_whole() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        // SAFETY: plain allocations.
+        let (region, data) = unsafe {
+            (
+                VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) as usize,
+                VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).cast::<u8>(),
+            )
+        };
+        let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
+        copy.update(region, 4 * PAGE);
+        copy.take_dirty();
+        copy.mark_card_words_kept();
+        let check = |sent: &[(usize, usize)], changed: usize, unchanged: usize, what: &str| {
+            let covers = |a: usize, b: usize| sent.iter().any(|&(x, y)| x <= a && b <= y);
+            assert!(covers(changed, changed + 4), "{what}: the changed dword ({sent:?})");
+            assert!(!covers(unchanged, unchanged + 4), "{what}: nothing of the unchanged page ({sent:?})");
+        };
+        // SAFETY (both): the test's own memory.
+        unsafe { ((region + 136) as *mut u32).write_volatile(9) };
+        copy.update(region, region + 2 * PAGE);
+        check(&copy.take_dirty(), 136, PAGE, "the first range");
+        unsafe { ((region + 3 * PAGE + 64) as *mut u32).write_volatile(7) };
+        copy.update(region + 2 * PAGE, region + 4 * PAGE);
+        check(&copy.take_dirty(), 3 * PAGE + 64, 2 * PAGE, "the second range, a later asking");
+    }
+
+    #[test]
+    fn pages_taken_before_marking_are_compared() {
+        let at = |page: usize| page * PAGE;
+        let runs = vec![(at(4), at(8), Taken::Pages), (at(8), at(9), Taken::Never), (at(9), at(10), Taken::Parts)];
+        assert_eq!(
+            compared_before(runs, &[5, 6, 9]),
+            [
+                (at(4), at(5), Taken::Pages),
+                (at(5), at(7), Taken::Compared),
+                (at(7), at(8), Taken::Pages),
+                (at(8), at(9), Taken::Never),
+                (at(9), at(10), Taken::Compared),
+            ]
+        );
     }
 
     #[test]
@@ -4176,7 +4255,7 @@ impl Shadow {
             by_address_card: 0,
             changes_only: Default::default(),
             words_kept: Default::default(),
-            kept_first: AtomicU64::new(0),
+            kept_at: AtomicU64::new(0),
             wc: AtomicU8::new(0),
             mapped: false,
             place: None,
@@ -5105,20 +5184,9 @@ impl Shadow {
             let planned = WRITTEN.with_borrow_mut(|written| {
                 let now = crate::watch::writes_into(from, to, true, written)?;
                 // (A range whose blocks rest after a write has no guard now.)
-                let was = self.watched.load(Ordering::Relaxed);
-                let guarded = was == GUARDED || crate::watch::guarded(from, to);
+                let guarded = self.watched.load(Ordering::Relaxed) == GUARDED || crate::watch::guarded(from, to);
                 self.watched.store(if guarded { GUARDED } else { 1 }, Ordering::Relaxed);
-                let mut runs = self.plan_stale(from, to, now, written);
-                // A marked copy's first asking: what it calls written is compared by dwords,
-                // no reset goes up whole (it may name every page; fix/kept-first-answer).
-                if self.kept_first_asking(now, was, guarded) {
-                    for run in &mut runs {
-                        if run.2.known() {
-                            run.2 = Taken::Compared;
-                        }
-                    }
-                }
-                Some(runs)
+                Some(self.plan_stale(from, to, now, written))
             });
             if let Some(runs) = planned {
                 let copied = self.take_all(runs);
@@ -5271,13 +5339,18 @@ impl Shadow {
         }
         self.sync_min_taken(&copied);
         drop(copied);
+        // Of a marked copy, the pages taken before the marking, back for the first time since:
+        // compared by dwords (fix/kept-first-answer).
+        let kept_at = if self.words_kept.load(Ordering::Relaxed) { self.kept_at.load(Ordering::Relaxed) } else { 0 };
+        let before: Vec<usize> = again_at.iter().filter(|&&(_, taken)| taken <= kept_at).map(|&(page, _)| page).collect();
         if again_at.is_empty() {
             runs
         } else {
-            PARTS.with_borrow_mut(|parts| {
+            let runs = PARTS.with_borrow_mut(|parts| {
                 crate::watch::parts_written_into(&again_at, parts);
                 by_parts(runs, &again_at, parts)
-            })
+            });
+            if before.is_empty() { runs } else { compared_before(runs, &before) }
         }
     }
 
@@ -5535,7 +5608,7 @@ impl Shadow {
     /// on, as with [`Shadow::keep_stores`]; counted once.
     pub(crate) fn keep_card_words(&self) {
         if self.card.is_some() && card_words_kept(self.len) && !self.words_kept.swap(true, Ordering::Relaxed) {
-            self.kept_first.store(u64::MAX, Ordering::Relaxed);
+            self.kept_at.store(crate::watch::asked(), Ordering::Relaxed);
             self.changes_only.store(true, Ordering::Relaxed);
             WORDS_KEPT[0].fetch_add(1, Ordering::Relaxed);
         }
@@ -5919,25 +5992,9 @@ impl Shadow {
     /// says.
     pub(crate) fn mark_card_words_kept(&self) {
         if !self.words_kept.swap(true, Ordering::Relaxed) {
-            self.kept_first.store(u64::MAX, Ordering::Relaxed);
+            self.kept_at.store(crate::watch::asked(), Ordering::Relaxed);
         }
         self.changes_only.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether asking `now` is this copy's first since it was marked, or the first guarded one
-    /// after the kernel's watch (`was` the watch's kind before it, `guarded` after); the first
-    /// asking found after marking is kept, so every range of it is told alike.
-    fn kept_first_asking(&self, now: u64, was: u8, guarded: bool) -> bool {
-        if !self.words_kept.load(Ordering::Relaxed) {
-            return false;
-        }
-        if guarded && was != GUARDED {
-            return true;
-        }
-        let first = self.kept_first.load(Ordering::Relaxed);
-        first == now
-            || first == u64::MAX
-                && self.kept_first.compare_exchange(u64::MAX, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     }
 
     /// What is to go up to the card, taken.
