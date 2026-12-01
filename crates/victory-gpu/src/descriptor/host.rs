@@ -1803,10 +1803,14 @@ impl Due {
             return (Vec::new(), Vec::new());
         }
         let Due { mut again, mut fresh, checked } = self;
+        // With turns, slots never uploaded get at least half the places
+        // ([`queue_turns`]).
+        let turns = queue_turns();
+        let again_most = if turns { max - fresh.len().min(max / 2) } else { max };
         // By the number of the write, counted over the run.
-        if again.len() > max {
-            again.select_nth_unstable_by_key(max, |e| std::cmp::Reverse(e.1));
-            again.truncate(max);
+        if again.len() > again_most {
+            again.select_nth_unstable_by_key(again_most, |e| std::cmp::Reverse(e.1));
+            again.truncate(again_most);
         }
         again.sort_unstable_by_key(|e| std::cmp::Reverse(e.1));
         let cap = (again.len() + fresh.len()).min(max);
@@ -1852,8 +1856,43 @@ impl Due {
             }
         }
         known.resize(order.len(), None);
+        if turns && again.len() < order.len() && !again.is_empty() {
+            // One looked at before, one never uploaded, in turns: the pass
+            // stops where its bytes or time run out, and either kind gets
+            // its share of what it served.
+            let n = again.len();
+            let (seen, new) = order.split_at(n);
+            let (seen_known, new_known) = known.split_at(n);
+            let (mut o, mut k) = (Vec::with_capacity(order.len()), Vec::with_capacity(order.len()));
+            for i in 0..n.max(new.len()) {
+                if i < n {
+                    o.push(seen[i]);
+                    k.push(seen_known[i]);
+                }
+                if i < new.len() {
+                    o.push(new[i]);
+                    k.push(new_known[i]);
+                }
+            }
+            return (o, k);
+        }
         (order, known)
     }
+}
+
+/// Whether slots never uploaded and slots looked at before are served in
+/// turns, never-uploaded ones getting at least half the places
+/// (`VICTORY_QUEUE_TURNS=1`; off: those looked at before first, as before).
+///
+/// Slots looked at before (re-checks of what was uploaded, textures mapped
+/// in part) came first, up to the 4,096 a pass takes: with as many of those
+/// due, a slot never uploaded waited, and in a city drive the oldest slot due
+/// and not uploaded had been written thousands of frames before. After
+/// victory-tapin 1dbb8f85 (`VICTORY_QUEUE_TURNS`), whose figure was the oldest
+/// due going from 3,936 frames to 0.
+fn queue_turns() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_TURNS").is_some_and(|v| v == "1"))
 }
 
 impl TextureQueue {
