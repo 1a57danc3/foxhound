@@ -4749,10 +4749,19 @@ impl HostHeap {
                 make_twinned(&view, self.at(index), self.twin(index))
             };
             let has_view = made.is_some();
+            // A view a draw asked for that could not be made because its texture has no host
+            // copy and may still get one (it could not be made for want of memory just now:
+            // `resource::hosted`): the slot is not counted as made from its record, or it
+            // would show nothing until the title wrote it again. It waits for the texture as
+            // one written outside a draw does, and shows what such a slot shows meanwhile.
+            let open = if later || has_view || self.sampler { None } else { view.waiting_texture() };
+            if open.is_some() {
+                self.made.set(index, 0);
+            }
             let kept = match made {
                 Some(kept) => kept,
                 None if self.sampler => None,
-                None if waiting.is_some() => streaming_fallback(&view, self.at(index), NO_OBJECT),
+                None if waiting.is_some() || open.is_some() => streaming_fallback(&view, self.at(index), NO_OBJECT),
                 None => {
                     null_for(&view, self.at(index));
                     None
@@ -4763,9 +4772,12 @@ impl HostHeap {
             }
             self.twin_made(index, has_view && twinned(&view));
             self.keep(index, kept);
-            self.quick_is(index, if later { 0 } else { key });
+            self.quick_is(index, if later || open.is_some() { 0 } else { key });
             drop(held);
             self.unmake_stale(index, stale);
+            if let Some(texture) = open {
+                super::wait_for(texture, handle);
+            }
         }
         Some(view)
     }

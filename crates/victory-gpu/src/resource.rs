@@ -1317,8 +1317,11 @@ struct Hosted {
     /// When the host copy was last asked for (`crate::host::moment`),
     /// written under `made`'s lock.
     used: std::sync::atomic::AtomicU64,
-    /// The host refused to make it: not tried again.
+    /// The host refused to make it with memory to spare: not tried again.
     refused: std::sync::atomic::AtomicBool,
+    /// When it last could not be made for want of memory (`crate::host::now_ms`, at least 1;
+    /// 0: never): tried again, but not before [`REFUSED_RETRY_MS`] have passed.
+    refused_at: std::sync::atomic::AtomicU64,
     /// Its host copy was let go as idle once.
     gone: std::sync::atomic::AtomicBool,
     /// A texture of [`PLACED_TEXTURES`].
@@ -2008,6 +2011,20 @@ pub(crate) fn host_waits(this: This) -> bool {
         && r.host.made.lock().unwrap_or_else(|e| e.into_inner()).is_none()
 }
 
+/// How long a texture that could not be made for want of memory is left alone before it is
+/// tried again: each try is a failed allocation and a warning in the log, and a draw that
+/// reads its slot asks every frame.
+const REFUSED_RETRY_MS: u64 = 500;
+
+/// Since the start, host textures that could not be made: for want of memory (tried again),
+/// and with memory to spare (for good).
+static REFUSALS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// [`REFUSALS`].
+pub(crate) fn refusals() -> [u64; 2] {
+    REFUSALS.each_ref().map(|n| n.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The host side of title texture `this`: made now if it is not there and
 /// `make` says so. `None` for buffers and for textures the host refuses.
 #[cfg(windows)]
@@ -2020,6 +2037,10 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
     if made.is_none() {
         if !make || r.host.refused.load(Relaxed) {
+            return None;
+        }
+        let refused_at = r.host.refused_at.load(Relaxed);
+        if refused_at != 0 && crate::host::now_ms() < refused_at + REFUSED_RETRY_MS {
             return None;
         }
         let clear = r
@@ -2080,6 +2101,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             base = base.max(r.host.small.load(Relaxed));
         }
         MADE_IN_PC.set(false);
+        NOT_RESIDENT.set(false);
         let texture = match texture {
             Some(texture) => Some(texture),
             None => host_texture(&r.desc.level_from(base), r.host.state, clear),
@@ -2088,7 +2110,29 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             IN_PC_LIST.lock().unwrap_or_else(|e| e.into_inner()).push(this as usize);
         }
         let Some(texture) = texture else {
-            r.host.refused.store(true, Relaxed);
+            // For good only when the host refused it with memory to spare (a shape it does
+            // not take). For want of memory (out of memory within the last half second, not
+            // made resident, the PC's memory pressed, the card's without room) it is tried
+            // again later: latched, one failure at the memory's ceiling left the texture
+            // without a host copy, and what shows it black, for the rest of the run. The
+            // rule after VIctory-Belobug-AMD 803a301c (eikkapine).
+            let transient = NOT_RESIDENT.replace(false)
+                || crate::residency::upload_refused()
+                || crate::residency::pressured()
+                || !room_lately();
+            let n = if transient {
+                r.host.refused_at.store(crate::host::now_ms().max(1), Relaxed);
+                REFUSALS[0].fetch_add(1, Relaxed) + 1
+            } else {
+                r.host.refused.store(true, Relaxed);
+                REFUSALS[1].fetch_add(1, Relaxed) + 1
+            };
+            if n == 1 || n.is_multiple_of(200) {
+                let [again, for_good] = refusals();
+                tracing::warn!(
+                    "host textures that could not be made, since the start: {again} for want of memory (tried again after {REFUSED_RETRY_MS} ms), {for_good} refused with memory to spare (not tried again)"
+                );
+            }
             return None;
         };
         let twin = twin_texture(&r.desc, &texture);
@@ -3270,6 +3314,9 @@ thread_local! {
     /// The last host texture this thread made went into the PC's memory
     /// (set by [`host_texture_as`], taken by [`hosted`]).
     static MADE_IN_PC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The last host texture this thread asked for was made and could not be made resident
+    /// (set by [`host_texture_as`], taken by [`hosted`]): a want of memory.
+    static NOT_RESIDENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Title textures (by address) whose host copy was made in the PC's memory
@@ -3485,7 +3532,11 @@ fn host_texture_as(
         && let Some(t) = &texture
         && let Err(e) = crate::host::resident(&host.device, t).and_then(|()| crate::host::mapped(&host.device))
     {
+        // (Out of memory, as a rule: uploads hold back for it as for a failed allocation, and the
+        // texture pass leaves its slot for a later turn.)
+        crate::residency::allocation_error(e);
         tracing::warn!(error = %e, desc = ?d, "a host texture is not resident");
+        NOT_RESIDENT.set(true);
         texture = None;
     }
     if let Some(t) = &texture {
@@ -3790,6 +3841,7 @@ fn hand_out_resource(
             clear: (!clear.is_null()).then(|| unsafe { clear.cast::<[u32; 5]>().read_unaligned() }),
             used: std::sync::atomic::AtomicU64::new(0),
             refused: std::sync::atomic::AtomicBool::new(false),
+            refused_at: std::sync::atomic::AtomicU64::new(0),
             gone: std::sync::atomic::AtomicBool::new(false),
             placed: std::sync::atomic::AtomicBool::new(false),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
