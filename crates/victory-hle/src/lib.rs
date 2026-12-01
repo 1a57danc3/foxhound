@@ -29,10 +29,6 @@ pub use victory_gpu::console;
 /// DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`).
 #[cfg(windows)]
 pub use victory_gpu::streamline;
-/// The title's acceleration-structure builder, watched for sizes answered
-/// at its call (`VICTORY_BVH_SIZE_ANSWER`).
-#[cfg(windows)]
-pub use victory_gpu::dxr;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::replay;
 
