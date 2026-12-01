@@ -460,12 +460,12 @@ mod command_tests {
     fn commands_are_named_by_their_pipeline() {
         use super::command_key;
         assert_eq!(
-            command_key("dispatch 182x1x1 [compute a5a5000000000012] | a5a5000000000012: u4=0xa6b080 [heap 341380: x]"),
-            "dispatch [compute a5a5000000000012]"
+            command_key("dispatch 182x1x1 [compute 0123456789abcdef] | 0123456789abcdef: u4=0xa6b080 [heap 341380: x]"),
+            "dispatch [compute 0123456789abcdef]"
         );
         assert_eq!(
-            command_key("indirect kind 10 max 1 at 0xd9358fce0 [mesh a5a5000000000005, pixel a5a5000000000007] | t"),
-            "indirect [mesh a5a5000000000005, pixel a5a5000000000007]"
+            command_key("indirect kind 10 max 1 at 0xd9358fce0 [mesh 1111222233334444, pixel 5555666677778888] | t"),
+            "indirect [mesh 1111222233334444, pixel 5555666677778888]"
         );
         assert_eq!(command_key("texture upload 0x271b61c28b0 (2048x2048x1 f99 mips 10) sub 0"), "texture upload");
         assert_eq!(command_key("alias copy of 0x26f66aca780 into 0x26fbdc93890"), "alias copy");

@@ -342,12 +342,12 @@ struct BakeSync {
 /// (shared by every permutation, catching pixel shaders the profile does not
 /// list). Without a profile, none.
 fn bake_shader(shader: &crate::pipeline::Shader) -> bool {
-    let h = shader.hash.as_str();
-    let bake = crate::title::plays(h, "bake") || crate::title::plays(h, "bake_geometry");
-    if !bake && victory_profile::shaders("bake").is_empty() {
-        crate::title::without("bake uploads");
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ANY.get_or_init(|| crate::title::has("bake", "bake uploads")) {
+        return false;
     }
-    bake
+    let h = shader.hash.as_str();
+    crate::title::plays(h, "bake") || crate::title::plays(h, "bake_geometry")
 }
 
 /// Whether a draw with the title pipeline `pipeline` bound gets the pass of
@@ -5375,7 +5375,7 @@ impl State {
             (0..9)
                 .filter_map(|i| {
                     let role = format!("pass.{i}");
-                    crate::title::hashes(&role).into_iter().next().map(|h| (h, role))
+                    crate::title::hashes(&role).first().map(|h| (h.clone(), role))
                 })
                 .collect()
         });

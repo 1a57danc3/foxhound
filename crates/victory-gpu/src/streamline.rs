@@ -1566,24 +1566,15 @@ pub fn upscaler_destroyed(context: usize) {
     tracing::info!(code, result = abi::result_name(code), "DLSS: the title's upscaler was destroyed; DLSS let go of its resources");
 }
 
-/// The title's interface composite where the interface is no plane of the
-/// present (Series X): one triangle that blends the interface target
-/// (3840x2160, premultiplied) over the frame's colour, with these vertex and
-/// pixel shaders, the frame's last draw into the texture it presents. Seen
-/// in every frame listing of 2026-11-26 (stock 3840x2160 output: once a
-/// frame, after the scene's composite into the same texture) and bound from
-/// frame 3 on in the 1440p runs with DLSS; `draw::State::native_frontend_viewport`
-/// (DexNom's) names the same draw.
 /// Whether `pipeline` is the interface composite: it holds every shader of
 /// the title profile's `interface_composite` role (and there is one). Without
 /// a profile, never: the picture before the interface is then not told apart.
 pub(crate) fn interface_composite(pipeline: &crate::pipeline::host::HostPipeline) -> bool {
-    let wanted = crate::title::hashes("interface_composite");
-    if wanted.is_empty() {
-        crate::title::without("telling the picture before the interface apart (frame generation)");
+    static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ANY.get_or_init(|| crate::title::has("interface_composite", "telling the picture before the interface apart (frame generation)")) {
         return false;
     }
-    wanted.iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash))
+    crate::title::hashes("interface_composite").iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash))
 }
 
 /// Whether draws are looked at for the colour without the interface: frame

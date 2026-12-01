@@ -328,6 +328,11 @@ impl Profile {
         self.shaders.get(role).map_or(&[], Vec::as_slice)
     }
 
+    /// Every role the profile names shaders for.
+    pub fn roles(&self) -> impl Iterator<Item = &str> {
+        self.shaders.keys().map(String::as_str)
+    }
+
     /// Whether shader `id` plays `role`.
     pub fn plays(&self, id: ShaderId, role: &str) -> bool {
         self.shaders(role).contains(&id)

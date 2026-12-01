@@ -81,9 +81,9 @@ fn leave_out() -> &'static [String] {
             .map(|h| h.trim().to_ascii_lowercase())
             .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
             .collect();
-        all.extend(crate::title::hashes("leave_out"));
+        all.extend(crate::title::hashes("leave_out").iter().cloned());
         if std::env::var_os("VICTORY_WATER_LEAVE_OUT").is_some_and(|v| v == "1") {
-            all.extend(crate::title::hashes("water.leave_out"));
+            all.extend(crate::title::hashes("water.leave_out").iter().cloned());
         }
         all.sort();
         all.dedup();
