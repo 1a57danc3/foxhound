@@ -4073,7 +4073,7 @@ mod tests {
     /// published, beside): one test's guard settles another's blocks. They
     /// run one at a time (an_unsettled_block_is_told_and_left_alone failed
     /// in the full run alone).
-    pub(super) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -6099,7 +6099,7 @@ mod many_askers_tests {
     /// The two tests around, with write faults that take no lock.
     #[test]
     fn bits_and_holes_with_faults_that_take_no_lock() {
-        let _one = super::tests::one_at_a_time();
+        let _one = one_at_a_time();
         super::UNLOCKED_IN_TEST.set(true);
         bits_go_with_the_guard();
         holes_are_known_until_the_runtime_tells();
@@ -6110,7 +6110,7 @@ mod many_askers_tests {
     /// or forgets it.
     #[test]
     fn bits_go_with_the_guard() {
-        let _one = super::tests::one_at_a_time();
+        let _one = one_at_a_time();
         // SAFETY: a view of a section of our own, which stays.
         let at = unsafe {
             let section =
