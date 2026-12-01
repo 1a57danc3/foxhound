@@ -1415,7 +1415,7 @@ fn create() -> windows::core::Result<Host> {
                         && desc.DedicatedVideoMemory > 0
                 });
                 if on_card {
-                    card = adapter.GetDesc1().ok().map(|desc| (desc.VendorId, desc.DedicatedVideoMemory as u64));
+                    card = adapter.GetDesc1().ok().map(|desc| (desc.VendorId, own));
                     tracing::info!(adapter = %name, own_memory_mb = own >> 20, "host device on the card with the most memory of its own (VICTORY_ADAPTER names another)");
                 }
             }

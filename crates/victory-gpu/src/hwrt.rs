@@ -44,7 +44,7 @@ static STARTED: std::sync::OnceLock<(bool, u64)> = std::sync::OnceLock::new();
 /// At the host device's creation, with the route asked for: whether the card can take it
 /// (`caps`: the ray-tracing tier as 10/11 and the shader model), and the budget from its maker and
 /// memory of its own (`card`: PCI vendor id, bytes; `None` for a software adapter, which cannot).
-/// Said once either way.
+/// Said once either way; a device made again later keeps the first decision.
 pub(crate) fn start(caps: CardCaps, card: Option<(u32, u64)>) {
     let decided = match (card_can(caps), card) {
         (Ok(()), Some((vendor, own))) => {
@@ -56,7 +56,7 @@ pub(crate) fn start(caps: CardCaps, card: Option<(u32, u64)>) {
             (true, budget)
         }
         (Ok(()), None) => {
-            tracing::warn!("hardware ray tracing asked for, but the device is on a software adapter: off");
+            tracing::warn!("hardware ray tracing asked for, but no card was chosen for the device: off");
             (false, 0)
         }
         (Err(why), _) => {
@@ -211,6 +211,100 @@ impl Registry {
         }
         out
     }
+}
+
+/// One triangle geometry of a bottom level, as the title gave it (console addresses).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Geometry {
+    pub flags: u32,
+    pub transform: u64,
+    pub index_format: u32,
+    pub vertex_format: u32,
+    pub index_count: u32,
+    pub vertex_count: u32,
+    pub index_buffer: u64,
+    pub vertex_buffer: u64,
+    pub vertex_stride: u64,
+}
+
+/// What a build was asked with: a top level's instance descriptions (console address and count),
+/// or a bottom level's geometries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inputs {
+    Top { instances: u64, count: u32, flags: u32 },
+    Bottom { geometries: Vec<Geometry>, flags: u32 },
+}
+
+/// The DXR build flag a refit's source must have been built with.
+pub const ALLOW_UPDATE: u32 = 0x1;
+/// The DXR build flag of a refit.
+pub const PERFORM_UPDATE: u32 = 0x20;
+
+/// The builds asked for and their inputs, until their frame.
+#[derive(Default)]
+struct Asked {
+    backlog: Backlog,
+    inputs: BTreeMap<(u64, bool), Inputs>,
+    /// Calls seen by kind: builds, refits, copies, rehydrates, dropped (inputs that cannot be read).
+    seen: [u64; 5],
+}
+
+static ASKED: std::sync::Mutex<Option<Asked>> = std::sync::Mutex::new(None);
+
+fn asked_state<T>(f: impl FnOnce(&mut Asked) -> T) -> T {
+    let mut a = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    f(a.get_or_insert_with(Asked::default))
+}
+
+/// The title's library was asked to build `dest` from `inputs` (`postbuild`: it asked for
+/// postbuild information too): kept for its frame. Only while the route runs.
+pub fn asked_build(dest: u64, inputs: Inputs, postbuild: bool) {
+    if !enabled() {
+        return;
+    }
+    let (kind, flags, input_bytes) = match &inputs {
+        Inputs::Top { count, flags, .. } => (Kind::Top, *flags, u64::from(*count) * 64),
+        Inputs::Bottom { geometries, flags } => (
+            Kind::Bottom,
+            *flags,
+            geometries.iter().map(|g| u64::from(g.vertex_count) * g.vertex_stride + u64::from(g.index_count) * 4).sum(),
+        ),
+    };
+    let refit = flags & PERFORM_UPDATE != 0;
+    asked_state(|a| {
+        a.seen[usize::from(refit)] += 1;
+        a.backlog.ask(Request { console: dest, kind, input_bytes, refit, postbuild });
+        a.inputs.insert((dest, refit), inputs);
+    });
+}
+
+/// The title's library was asked to copy `source` to `dest` (`mode` 1: compact).
+pub fn asked_copy(dest: u64, source: u64, mode: u32) {
+    if !enabled() {
+        return;
+    }
+    let _ = (dest, source, mode);
+    asked_state(|a| a.seen[2] += 1);
+}
+
+/// A shipped structure is to be unpacked at `dest` (its inputs follow from the census).
+pub fn asked_rehydrate(dest: u64) {
+    if !enabled() {
+        return;
+    }
+    let _ = dest;
+    asked_state(|a| a.seen[3] += 1);
+}
+
+/// A build's inputs could not be read (said in the five-second line).
+pub fn dropped() {
+    asked_state(|a| a.seen[4] += 1);
+}
+
+/// For the five-second line: builds, refits, copies, rehydrates and dropped calls so far, and the
+/// builds waiting.
+pub fn seen() -> ([u64; 5], usize) {
+    asked_state(|a| (a.seen, a.backlog.len()))
 }
 
 /// A build asked for, waiting for its frame (the per-frame caps keep a submission well inside

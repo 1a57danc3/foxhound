@@ -55,7 +55,7 @@ pub struct Interpose<'a> {
 impl ImportResolver for Interpose<'_> {
     fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution {
         let found = self.inner.resolve(dll, symbol);
-        if !dll.eq_ignore_ascii_case(BUILDER_DLL) || !census() {
+        if !dll.eq_ignore_ascii_case(BUILDER_DLL) || !(census() || victory_gpu::hwrt::asked()) {
             return found;
         }
         match (&found, symbol) {
@@ -218,6 +218,46 @@ extern "system" fn build(this: *mut c_void, list: *mut c_void, desc: *const Buil
     if let Some(f) = original::<F>(0) {
         f(this, list, desc, posts, post);
     }
+    // Hardware ray tracing (P1): the same build, kept for a host structure beside the title's.
+    if victory_gpu::hwrt::enabled() {
+        match read::<BuildDesc>(desc as u64).and_then(|d| host_inputs(&d.inputs).map(|i| (d.dest, i))) {
+            Some((dest, inputs)) => victory_gpu::hwrt::asked_build(dest, inputs, posts > 0),
+            None => victory_gpu::hwrt::dropped(),
+        }
+    }
+}
+
+/// The most geometries a bottom level is read with (more: the build is dropped, and counted).
+const MOST_GEOMETRIES: u32 = 4096;
+
+/// A build's inputs for a host structure, read through the guarded reads; `None` if they cannot be
+/// read or are not of a kind taken (procedural boxes, more than [`MOST_GEOMETRIES`]).
+fn host_inputs(inputs: &Inputs) -> Option<victory_gpu::hwrt::Inputs> {
+    match inputs.kind {
+        0 => Some(victory_gpu::hwrt::Inputs::Top { instances: inputs.descs, count: inputs.count, flags: inputs.flags }),
+        1 if inputs.count <= MOST_GEOMETRIES => {
+            let geometries = (0..u64::from(inputs.count))
+                .map(|i| {
+                    let at = if inputs.layout == 0 { Some(inputs.descs + i * 56) } else { read::<u64>(inputs.descs + i * 8) };
+                    let g = at.and_then(read::<GeometryDesc>)?;
+                    // Triangles only (kind 0); procedural boxes are a later stage.
+                    (g.kind == 0).then_some(victory_gpu::hwrt::Geometry {
+                        flags: g.flags,
+                        transform: g.transform,
+                        index_format: g.index_format,
+                        vertex_format: g.vertex_format,
+                        index_count: g.index_count,
+                        vertex_count: g.vertex_count,
+                        index_buffer: g.index_buffer,
+                        vertex_buffer: g.vertex_buffer,
+                        vertex_stride: g.vertex_stride,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(victory_gpu::hwrt::Inputs::Bottom { geometries, flags: inputs.flags })
+        }
+        _ => None,
+    }
 }
 
 extern "system" fn build_batched2(this: *mut c_void, list: *mut c_void, count: u32, descs: *const c_void) {
@@ -238,6 +278,7 @@ extern "system" fn copy(this: *mut c_void, list: *mut c_void, dest: u64, source:
     if let Some(f) = original::<F>(2) {
         f(this, list, dest, source, mode);
     }
+    victory_gpu::hwrt::asked_copy(dest, source, mode);
 }
 
 extern "system" fn prebuild(this: *mut c_void, inputs: *const Inputs, stream: *const c_void, info: *mut PrebuildInfo) {
@@ -267,7 +308,9 @@ extern "system" fn rehydrate_batched2(this: *mut c_void, list: *mut c_void, coun
         tracing::info!(n, count, first = %words(descs.cast(), 12), sizes = %words(sizes.cast(), 4), "acceleration-structure census: batched rehydrate (2)");
     }
     type F = extern "system" fn(*mut c_void, *mut c_void, u32, *const BuildDesc, *const u64) -> i32;
-    original::<F>(4).map_or_else(unbound, |f| f(this, list, count, descs, sizes))
+    let r = original::<F>(4).map_or_else(unbound, |f| f(this, list, count, descs, sizes));
+    rehydrated(count, descs);
+    r
 }
 
 extern "system" fn rehydrate_batched(this: *mut c_void, list: *mut c_void, count: u32, descs: *const BuildDesc) -> i32 {
@@ -275,7 +318,9 @@ extern "system" fn rehydrate_batched(this: *mut c_void, list: *mut c_void, count
         tracing::info!(n, count, first = %words(descs.cast(), 12), "acceleration-structure census: batched rehydrate");
     }
     type F = extern "system" fn(*mut c_void, *mut c_void, u32, *const BuildDesc) -> i32;
-    original::<F>(5).map_or_else(unbound, |f| f(this, list, count, descs))
+    let r = original::<F>(5).map_or_else(unbound, |f| f(this, list, count, descs));
+    rehydrated(count, descs);
+    r
 }
 
 extern "system" fn rehydrate(this: *mut c_void, device: *mut c_void, desc: *const BuildDesc) -> i32 {
@@ -283,7 +328,25 @@ extern "system" fn rehydrate(this: *mut c_void, device: *mut c_void, desc: *cons
         tracing::info!(n, desc = %words(desc.cast(), 12), "acceleration-structure census: rehydrate (on the device, no list)");
     }
     type F = extern "system" fn(*mut c_void, *mut c_void, *const BuildDesc) -> i32;
-    original::<F>(6).map_or_else(unbound, |f| f(this, device, desc))
+    let r = original::<F>(6).map_or_else(unbound, |f| f(this, device, desc));
+    if let Some(d) = read::<BuildDesc>(desc as u64) {
+        victory_gpu::hwrt::asked_rehydrate(d.dest);
+    }
+    r
+}
+
+/// The destinations of a batched rehydrate's `count` descriptions, handed to hardware ray tracing
+/// (each read through the guarded read; at most [`MOST_GEOMETRIES`] of them).
+fn rehydrated(count: u32, descs: *const BuildDesc) {
+    if !victory_gpu::hwrt::enabled() {
+        return;
+    }
+    for i in 0..u64::from(count.min(MOST_GEOMETRIES)) {
+        match read::<BuildDesc>(descs as u64 + i * 48) {
+            Some(d) => victory_gpu::hwrt::asked_rehydrate(d.dest),
+            None => victory_gpu::hwrt::dropped(),
+        }
+    }
 }
 
 /// What a rehydrate answers if the title's own function were not bound: a failure (said once),
