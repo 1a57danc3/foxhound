@@ -2979,8 +2979,15 @@ pub fn title_memory_gpu_writable(at: usize, len: usize) {
         return;
     }
     let start = at as u64;
-    let end = start.saturating_add(len as u64);
-    if GPU_READONLY_BOUNDS[1].load(Ordering::Relaxed) <= start || GPU_READONLY_BOUNDS[0].load(Ordering::Relaxed) >= end {
+    cut_gpu_readonly(start, start.saturating_add(len as u64));
+}
+
+/// Cuts `[start, end)` out of the read-only intervals.
+fn cut_gpu_readonly(start: u64, end: u64) {
+    if end <= start
+        || GPU_READONLY_BOUNDS[1].load(Ordering::Relaxed) <= start
+        || GPU_READONLY_BOUNDS[0].load(Ordering::Relaxed) >= end
+    {
         return;
     }
     let mut all = GPU_READONLY.write().unwrap_or_else(|e| e.into_inner());
@@ -3001,8 +3008,11 @@ pub fn title_memory_gpu_writable(at: usize, len: usize) {
     gpu_readonly_bounds(&all);
 }
 
-/// The title let go of `[at, at + len)` (`len` 0: of the allocation at `at`):
-/// read-only GPU intervals in it are forgotten.
+/// The title let go of `[at, at + len)`: read-only GPU intervals in it are
+/// forgotten. (`len` 0: the allocation at `at`, whose end the caller could
+/// not find. Neighbouring allocations were merged into one interval when
+/// noted, so the interval holding `at` is cut from `at` to its end: too
+/// much cut only declares more written, never less.)
 pub(crate) fn gpu_readonly_freed(at: usize, len: usize) {
     if !gpu_readonly_noted() {
         return;
@@ -3011,16 +3021,17 @@ pub(crate) fn gpu_readonly_freed(at: usize, len: usize) {
     if GPU_READONLY_BOUNDS[1].load(Ordering::Relaxed) <= start {
         return;
     }
-    if len != 0 {
-        title_memory_gpu_writable(at, len);
-        return;
-    }
-    let mut all = GPU_READONLY.write().unwrap_or_else(|e| e.into_inner());
-    let before = all.len();
-    all.retain(|&(a, _)| a != start);
-    if all.len() != before {
-        gpu_readonly_bounds(&all);
-    }
+    let end = if len != 0 {
+        start.saturating_add(len as u64)
+    } else {
+        let all = GPU_READONLY.read().unwrap_or_else(|e| e.into_inner());
+        let i = all.partition_point(|&(_, b)| b <= start);
+        match all.get(i) {
+            Some(&(a, b)) if a <= start => b,
+            _ => return,
+        }
+    };
+    cut_gpu_readonly(start, end);
 }
 
 /// Whether `[start, start + len)` overlaps title memory with a read-only GPU
@@ -7791,7 +7802,7 @@ mod write_combined_tests {
 
 #[cfg(test)]
 mod gpu_readonly_tests {
-    use super::{GPU_READONLY, gpu_readonly_bounds, gpu_writable_parts, overlaps_gpu_readonly};
+    use super::{GPU_READONLY, cut_gpu_readonly, gpu_readonly_bounds, gpu_writable_parts, overlaps_gpu_readonly};
 
     /// A read-only interval cut out of declared ranges: a hole in the middle
     /// leaves two parts, a range all inside it none, and ranges beside it
@@ -7818,6 +7829,27 @@ mod gpu_readonly_tests {
         let mut all = GPU_READONLY.write().unwrap();
         all.retain(|&(a, _)| a != base + 0x2_0000);
         gpu_readonly_bounds(&all);
+    }
+
+    /// Two neighbouring read-only allocations are one interval; letting the
+    /// second go leaves its addresses writable and the first still read-only.
+    #[test]
+    fn a_freed_neighbour_is_writable_again() {
+        let base = 0x7e30_0000_0000u64;
+        let (a, b) = ((base, base + 0x1_0000), (base + 0x1_0000, base + 0x3_0000));
+        {
+            let mut all = GPU_READONLY.write().unwrap();
+            // As noting them merges them.
+            all.push((a.0, b.1));
+            all.sort_unstable();
+            gpu_readonly_bounds(&all);
+        }
+        cut_gpu_readonly(b.0, b.1);
+        assert!(!overlaps_gpu_readonly(b.0, b.1 - b.0));
+        assert!(overlaps_gpu_readonly(a.0, a.1 - a.0));
+        assert_eq!(gpu_writable_parts(a.0, b.1 - a.0), Some(vec![b]));
+        cut_gpu_readonly(a.0, a.1);
+        assert!(!overlaps_gpu_readonly(a.0, b.1 - a.0));
     }
 }
 

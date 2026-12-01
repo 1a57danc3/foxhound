@@ -3434,8 +3434,11 @@ extern "system" fn title_virtual_protect(address: *const c_void, size: usize, pr
     // The console's GPU bits are no host CPU protection, and Windows refuses
     // a value with them: the CPU part alone goes to the host. A change of the
     // GPU bits alone leaves the CPU's as it is.
-    let cpu = protect & HOST_PROTECTION;
-    let ok = if cpu != 0 {
+    // (PAGE_NOCACHE and PAGE_WRITECOMBINE are the host's too, and go with
+    // the CPU part.)
+    const HOST_MODIFIERS: u32 = 0x200 | 0x400;
+    let cpu = protect & (HOST_PROTECTION | HOST_MODIFIERS);
+    let ok = if protect & HOST_PROTECTION != 0 {
         // SAFETY: the title's own arguments, without the console's bits.
         unsafe { VirtualProtect(address, size, cpu, old) }
     } else {
