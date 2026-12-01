@@ -1051,6 +1051,26 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         };
         // SAFETY: a live buffer.
         let result_gpu = unsafe { result.GetGPUVirtualAddress() };
+        // The registry and the host lookup change together, under the registry (then hosts, the
+        // order every nesting takes), before the build is recorded: a binding on another list sees
+        // either the old structure, or this one with the top levels built before it stale.
+        {
+            let seq = super::next_build();
+            let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+            let had = registry.get(console).is_some();
+            registry.built(console, kind, size, frame, seq, names);
+            // Any rebuild of a bottom level (in place too: a top level bakes its instances'
+            // bounds) makes the top levels built before it stale. (In-place reuse holds while host
+            // builds and traces share one queue.)
+            if had && kind == Kind::Bottom {
+                registry.moved(console, seq);
+            }
+            if let Some(old) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).insert(console, HostAs { buffer: result.clone(), gpu: result_gpu, size, shape })
+                && moved
+            {
+                RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((frame, old));
+            }
+        }
         let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
             DestAccelerationStructureData: result_gpu,
             Inputs: build_inputs,
@@ -1070,21 +1090,6 @@ void clamp(uint3 id : SV_DispatchThreadID) {
             list.list.ResourceBarrier(&[barrier]);
         }
         list.keep(&result);
-        if let Some(old) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).insert(console, HostAs { buffer: result, gpu: result_gpu, size, shape })
-            && moved
-        {
-            RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((frame, old));
-        }
-        let seq = super::next_build();
-        let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-        let had = registry.get(console).is_some();
-        registry.built(console, kind, size, frame, seq, names);
-        // Any rebuild of a bottom level (in place too: a top level bakes its instances' bounds)
-        // makes the top levels built before it stale. (In-place reuse holds while host builds and
-        // traces share one queue.)
-        if had && kind == Kind::Bottom {
-            registry.moved(console, seq);
-        }
         true
     }
 
@@ -1112,6 +1117,18 @@ void clamp(uint3 id : SV_DispatchThreadID) {
             super::dropped();
             return false;
         };
+        // Noted before the update is recorded (under the registry, as builds): bindings from here
+        // on see the top levels built before it stale.
+        {
+            let seq = super::next_build();
+            let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(e) = registry.get(console).cloned() {
+                registry.built(console, kind, e.bytes, frame, seq, e.names);
+                if kind == Kind::Bottom {
+                    registry.moved(console, seq);
+                }
+            }
+        }
         let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
             DestAccelerationStructureData: gpu,
             Inputs: inputs,
@@ -1127,14 +1144,6 @@ void clamp(uint3 id : SV_DispatchThreadID) {
             list.list.ResourceBarrier(&[barrier]);
         }
         list.keep(&result);
-        let seq = super::next_build();
-        let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(e) = registry.get(console).cloned() {
-            registry.built(console, kind, e.bytes, frame, seq, e.names);
-            if kind == Kind::Bottom {
-                registry.moved(console, seq);
-            }
-        }
         true
     }
 
