@@ -834,8 +834,14 @@ namespace Foxhound
                 // call blocked about 67 ms a frame; foxhound#153); since v0.8.3 it shows 60 frames for 30 rendered
                 // there (2026-12-01, 12 GB card), and the layer leaves a sixteenth of the card's budget (256 to
                 // 512 MB) free for it. Still off here: it costs card memory, and it was tested on one card only.
-                if (series >= 40)
-                    notes.Add("Frame Generation is left off. It no longer holds the game at 14 fps (tested on a 12 GB card: 30 frames rendered, 60 shown) and can be turned on by hand; it needs some card memory of its own.");
+                // The owner's rule (2026-12-02): frame generation only where a steady 30 frames are rendered without
+                // it; generated frames over fewer feel worse than they look. Under 10 GB of card memory (the Series S
+                // profile, DLSS Performance) the rendered rate was not shown to hold 30, so it stays off and the note
+                // says to leave it off.
+                if (series >= 40 && card.Gb > 0 && card.Gb < 10)
+                    notes.Add("Frame Generation stays off: it is meant for a game that already renders a steady 30 fps, which cards with under 10 GB of memory were not shown to hold. Leave it off unless the statistics panel shows 30 rendered fps in busy scenes.");
+                else if (series >= 40)
+                    notes.Add("Frame Generation is left off. Turn it on only if the game already renders a steady 30 fps without it (the statistics panel shows the rendered rate); it then shows 60 (tested on a 12 GB card: 30 rendered, 60 shown) and needs some card memory of its own.");
                 picks.Add(new KeyValuePair<string, string>("framegen", generate ? "1" : "0"));
             }
             else if (card.Nvidia && series >= 20 && Settings.StreamlineDir(store).Length == 0)
