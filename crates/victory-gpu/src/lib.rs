@@ -91,6 +91,8 @@ mod memory;
 mod shadow;
 #[cfg(windows)]
 mod tiles;
+#[cfg(windows)]
+mod tilepool;
 pub mod signature;
 #[cfg(windows)]
 pub mod streamline;

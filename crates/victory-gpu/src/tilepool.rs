@@ -1,0 +1,666 @@
+//! Tiles for windows (`VICTORY_WINDOWS_TILED=1`, off): a pool of 64 KiB
+//! tiles of memory per kind, to be mapped into the pages of reserved
+//! buffers as they are used, and a start-up probe of both kinds
+//! (`VICTORY_TILED_PROBE=1`, off).
+//!
+//! A window of title memory is one run of GPU addresses. Made as a reserved
+//! buffer ([`reserved_buffer`]) it takes no memory until a page of it is
+//! given a tile ([`take`], [`map`]); a page never given one reads zeros on a
+//! card of tiled resources tier 2 or more ([`usable`]).
+//!
+//! Two kinds of tiles, as the two kinds of one-sided windows:
+//! - [`Kind::Plain`]: system memory the CPU maps write-back
+//!   (`D3D12_HEAP_TYPE_CUSTOM`, `D3D12_CPU_PAGE_PROPERTY_WRITE_BACK`,
+//!   `D3D12_MEMORY_POOL_L0`), as `Host::shared_buffer`: the CPU may read it
+//!   back at full speed.
+//! - [`Kind::Mapped`]: the card's memory the CPU maps through a resizable
+//!   BAR (`D3D12_HEAP_TYPE_GPU_UPLOAD`), as `Host::mapped_card_buffer`. The
+//!   CPU should only write it: a read crosses the bus a few bytes at a time.
+//!
+//! Each kind keeps a list of heaps of 64 MiB (1024 tiles) that hold only
+//! buffers, with a bit a tile for the free ones. One placed buffer lies
+//! over each whole heap and is mapped once: the CPU writes a tile through
+//! it ([`Tile::cpu`]), the card reads the tile through the reserved buffer
+//! it is mapped into.
+//!
+//! The rules:
+//! - A page is mapped ([`map`]) before `ExecuteCommandLists` of any list
+//!   that reads it. The mapping goes to the host's direct queue, the one
+//!   the lists run on, so queue order puts it ahead of every such list.
+//!   (Another queue would need a fence between the two.)
+//! - A tile taken again is zeroed before it is handed out, else the last
+//!   owner's bytes would show; a new heap is zero already.
+//! - A tile goes back ([`give_back`]) after its page was unmapped (`map`
+//!   with no tile) or its reserved buffer let go of, and it is free for
+//!   another page only once every submission begun so far has finished
+//!   (`host::retire`). An empty heap goes back to the system only while
+//!   another heap of its kind is empty too (one spare), and also only after
+//!   those submissions (`host::retire`).
+//! - Never for memory opened in place (`crate::inplace`, a shadow's
+//!   `place`): mapping tiles into a heap opened on title memory removed the
+//!   device. Only heaps of our own are given out as tiles.
+//!
+//! Nothing here runs unless asked for: the pool is not used by windows yet,
+//! and the probe runs only with `VICTORY_TILED_PROBE=1`.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use windows::core::Interface;
+
+use crate::host::host;
+
+/// The card's tile, and a page of a tiled window: 64 KiB.
+pub(crate) const TILE: u64 = 64 << 10;
+
+/// Tiles in one heap of a pool (64 MiB).
+const HEAP_TILES: u32 = 1024;
+
+/// The bytes of one heap of a pool.
+const HEAP_BYTES: u64 = HEAP_TILES as u64 * TILE;
+
+/// Words of a heap's bitmaps (a bit a tile).
+const WORDS: usize = HEAP_TILES as usize / 64;
+
+/// Which memory a tile is of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    /// System memory the CPU maps write-back.
+    Plain,
+    /// The card's memory the CPU maps (`D3D12_HEAP_TYPE_GPU_UPLOAD`).
+    Mapped,
+}
+
+impl Kind {
+    const ALL: [Kind; 2] = [Kind::Plain, Kind::Mapped];
+
+    fn index(self) -> usize {
+        match self {
+            Kind::Plain => 0,
+            Kind::Mapped => 1,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Plain => "plain",
+            Kind::Mapped => "mapped",
+        }
+    }
+
+    /// The heap properties of this kind's heaps.
+    fn properties(self) -> D3D12_HEAP_PROPERTIES {
+        match self {
+            Kind::Plain => D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_CUSTOM,
+                CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+                MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                ..Default::default()
+            },
+            Kind::Mapped => D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+/// What the host card offers: its tiled resources tier, and whether it has
+/// card memory the CPU maps (`Host::mapped_card_memory`).
+#[derive(Clone, Copy)]
+struct Support {
+    tier: i32,
+    upload: bool,
+}
+
+/// [`Support`], asked once; `None` without a host card.
+fn support() -> Option<Support> {
+    static SUPPORT: OnceLock<Option<Support>> = OnceLock::new();
+    *SUPPORT.get_or_init(|| {
+        let host = host()?;
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+        // SAFETY: a plain query into a struct of its own size.
+        let asked = unsafe {
+            host.device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+        };
+        let tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
+        Some(Support {
+            tier,
+            upload: host.mapped_card_memory(),
+        })
+    })
+}
+
+/// Whether tiles of `kind` can be had and used, decided once from the host
+/// card: tiled resources tier 2 or more for both kinds (a page without a
+/// tile reads zeros), and card memory the CPU maps for [`Kind::Mapped`]
+/// (`D3D12_FEATURE_D3D12_OPTIONS16.GPUUploadHeapSupported`).
+pub(crate) fn usable(kind: Kind) -> bool {
+    support().is_some_and(|s| s.tier >= D3D12_TILED_RESOURCES_TIER_2.0 && (kind == Kind::Plain || s.upload))
+}
+
+/// Per kind, since the start or now: tiles mapped (calls of [`map`] with
+/// a tile of the kind), tiles taken, tiles given back (free again), heaps
+/// now, heaps made, heaps released.
+static KIND_STATS: [[AtomicU64; 6]; 2] = [const { [const { AtomicU64::new(0) }; 6] }; 2];
+
+/// Since the start: calls of `UpdateTileMappings`, their microseconds, the
+/// longest of them, those of them that unmapped a page, and tiles that
+/// could not be had (no heap could be made).
+static STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// One heap of a pool.
+struct Heap {
+    heap: ID3D12Heap,
+    /// The placed buffer over the whole heap, mapped once; kept so that its
+    /// mapping lives as long as the heap.
+    buffer: ID3D12Resource,
+    /// The start of that mapping.
+    cpu: *mut u8,
+    /// A bit a tile: set while the tile is free.
+    free: [u64; WORDS],
+    /// A bit a tile: set once the tile has been taken (it is no longer the
+    /// zeros a new heap holds).
+    used: [u64; WORDS],
+    /// Tiles taken and not back yet.
+    taken: u32,
+}
+
+// SAFETY: a heap and a buffer of the device (free-threaded objects) and the
+// address of the buffer's mapping, which lives as long as the buffer; the
+// bitmaps are plain numbers behind the pool's lock.
+unsafe impl Send for Heap {}
+
+impl Heap {
+    /// The first free tile, if any.
+    fn first_free(&self) -> Option<u32> {
+        let word = self.free.iter().position(|&w| w != 0)?;
+        Some(word as u32 * 64 + self.free[word].trailing_zeros())
+    }
+}
+
+/// The heaps of one kind by place; a place is empty after its heap was
+/// released (a tile names its heap by place).
+struct Pool {
+    heaps: Vec<Option<Heap>>,
+}
+
+/// One pool per kind, by [`Kind::index`].
+static POOLS: [Mutex<Pool>; 2] = [const { Mutex::new(Pool { heaps: Vec::new() }) }; 2];
+
+fn pool(kind: Kind) -> std::sync::MutexGuard<'static, Pool> {
+    POOLS[kind.index()].lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One tile taken from a pool: its heap, its place in the pool, its place
+/// in the heap, and its 64 KiB through the mapping of the heap's buffer.
+/// Goes back with [`give_back`]; a tile only dropped keeps its heap from
+/// being released.
+pub(crate) struct Tile {
+    pub(crate) kind: Kind,
+    pub(crate) heap: ID3D12Heap,
+    pub(crate) heap_index: usize,
+    pub(crate) tile_index: u32,
+    pub(crate) cpu: *mut u8,
+}
+
+// SAFETY: a heap of the device (a free-threaded object) and the address of
+// 64 KiB of a mapping that lives while the heap is in the pool, which it is
+// while this tile is out; who writes through it is the owner's business.
+unsafe impl Send for Tile {}
+// SAFETY: as above; the tile itself is never changed through `&Tile`.
+unsafe impl Sync for Tile {}
+
+impl Tile {
+    /// The tile's 64 KiB, through the mapping of its heap's buffer.
+    pub(crate) fn cpu(&self) -> *mut u8 {
+        self.cpu
+    }
+}
+
+/// A new heap of `kind`, resident and mapped into the card's address
+/// space, with its buffer placed over it and mapped; `None` if any of that
+/// fails.
+fn make_heap(device: &ID3D12Device, kind: Kind) -> Option<Heap> {
+    let desc = D3D12_HEAP_DESC {
+        SizeInBytes: HEAP_BYTES,
+        Properties: kind.properties(),
+        Alignment: 0,
+        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | crate::host::not_resident(),
+    };
+    let mut heap: Option<ID3D12Heap> = None;
+    // SAFETY: plain heap creation, then the residency waits every new heap
+    // of ours gets; the out pointer is ours.
+    let made = unsafe { device.CreateHeap(&raw const desc, &raw mut heap) }.and_then(|()| {
+        let h = heap.as_ref().ok_or_else(windows::core::Error::empty)?;
+        crate::host::resident(device, h)?;
+        crate::host::mapped(device)?;
+        Ok(())
+    });
+    if let Err(e) = made {
+        tracing::warn!(error = %e, kind = kind.name(), "no heap for tiles of windows");
+        return None;
+    }
+    let heap = heap?;
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: HEAP_BYTES,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    let mut data = std::ptr::null_mut();
+    // SAFETY: a buffer over the whole of a live heap of ours, from offset 0
+    // (64 KiB aligned) to its end; mapped once, the out pointers are ours.
+    let made = unsafe {
+        device
+            .CreatePlacedResource(&heap, 0, &raw const desc, D3D12_RESOURCE_STATE_COMMON, None, &raw mut buffer)
+            .and_then(|()| {
+                let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
+                b.Map(0, None, Some(&mut data))
+            })
+    };
+    if let Err(e) = made {
+        tracing::warn!(error = %e, kind = kind.name(), "no buffer over a heap for tiles of windows");
+        return None;
+    }
+    if data.is_null() {
+        return None;
+    }
+    let stats = &KIND_STATS[kind.index()];
+    stats[3].fetch_add(1, Ordering::Relaxed);
+    stats[4].fetch_add(1, Ordering::Relaxed);
+    Some(Heap {
+        heap,
+        buffer: buffer?,
+        cpu: data.cast(),
+        free: [u64::MAX; WORDS],
+        used: [0; WORDS],
+        taken: 0,
+    })
+}
+
+/// A tile of `kind`: the first free one of the pool's heaps, or the first
+/// of a new heap if none is free. Its 64 KiB are zeros: a tile taken
+/// before is zeroed through its mapping, a new heap's are zeros already.
+/// `None` if the kind is not [`usable`] or no heap could be made (counted
+/// as a tile that could not be had).
+pub(crate) fn take(kind: Kind) -> Option<Tile> {
+    if !usable(kind) {
+        return None;
+    }
+    let host = host()?;
+    let stats = &KIND_STATS[kind.index()];
+    let (tile, reused) = {
+        let mut pool = pool(kind);
+        let found = pool.heaps.iter().position(|h| h.as_ref().is_some_and(|h| h.taken < HEAP_TILES));
+        let index = match found {
+            Some(index) => index,
+            None => {
+                let Some(fresh) = make_heap(&host.device, kind) else {
+                    STATS[4].fetch_add(1, Ordering::Relaxed);
+                    return None;
+                };
+                match pool.heaps.iter().position(Option::is_none) {
+                    Some(index) => {
+                        pool.heaps[index] = Some(fresh);
+                        index
+                    }
+                    None => {
+                        pool.heaps.push(Some(fresh));
+                        pool.heaps.len() - 1
+                    }
+                }
+            }
+        };
+        let h = pool.heaps[index].as_mut()?;
+        let tile_index = h.first_free()?;
+        let (word, bit) = (tile_index as usize / 64, 1u64 << (tile_index % 64));
+        h.free[word] &= !bit;
+        let reused = h.used[word] & bit != 0;
+        h.used[word] |= bit;
+        h.taken += 1;
+        // SAFETY: `tile_index` is below `HEAP_TILES`: the tile lies inside
+        // the mapping of the heap's buffer.
+        let cpu = unsafe { h.cpu.add(tile_index as usize * TILE as usize) };
+        let tile = Tile {
+            kind,
+            heap: h.heap.clone(),
+            heap_index: index,
+            tile_index,
+            cpu,
+        };
+        (tile, reused)
+    };
+    if reused {
+        // SAFETY: the tile's 64 KiB of a live mapping, ours alone now (it
+        // came back only after every submission that might read it had
+        // finished: `give_back`).
+        unsafe { std::ptr::write_bytes(tile.cpu, 0, TILE as usize) };
+    }
+    stats[1].fetch_add(1, Ordering::Relaxed);
+    Some(tile)
+}
+
+/// A tile on its way back to its pool: it is put back when this is dropped,
+/// which `host::retire` does once every submission begun so far has
+/// finished.
+struct Returned(Tile);
+
+impl Drop for Returned {
+    fn drop(&mut self) {
+        put_back(&self.0);
+    }
+}
+
+/// Gives `tile` back to its pool, once every submission begun so far has
+/// finished (`host::retire`): until then a list in the air may still read
+/// it through a page it was mapped into. The caller has unmapped that page
+/// first ([`map`] with no tile), or let go of the reserved buffer.
+pub(crate) fn give_back(tile: Tile) {
+    crate::host::retire(Returned(tile));
+}
+
+/// Puts `tile` back now: its bit is set free again, and its heap goes back
+/// to the system if it is empty while another heap of the kind is empty
+/// too (one spare is kept), after the submissions that might use it
+/// (`host::retire`).
+fn put_back(tile: &Tile) {
+    let kind = tile.kind;
+    let stats = &KIND_STATS[kind.index()];
+    let released = {
+        let mut pool = pool(kind);
+        let Some(Some(h)) = pool.heaps.get_mut(tile.heap_index) else {
+            return;
+        };
+        if h.heap.as_raw() != tile.heap.as_raw() || tile.tile_index >= HEAP_TILES {
+            return;
+        }
+        let (word, bit) = (tile.tile_index as usize / 64, 1u64 << (tile.tile_index % 64));
+        if h.free[word] & bit != 0 {
+            return;
+        }
+        h.free[word] |= bit;
+        h.taken -= 1;
+        stats[2].fetch_add(1, Ordering::Relaxed);
+        let empty = h.taken == 0;
+        let spare = pool
+            .heaps
+            .iter()
+            .enumerate()
+            .any(|(i, other)| i != tile.heap_index && other.as_ref().is_some_and(|o| o.taken == 0));
+        if empty && spare { pool.heaps[tile.heap_index].take() } else { None }
+    };
+    if let Some(h) = released {
+        stats[3].fetch_sub(1, Ordering::Relaxed);
+        stats[5].fetch_add(1, Ordering::Relaxed);
+        // (Outside the pool's lock: the drop may come at once.)
+        crate::host::retire((h.buffer, h.heap));
+    }
+}
+
+/// Maps page `page` of the reserved buffer `resource` to `tile`, or, with
+/// no tile, unmaps it (`D3D12_TILE_RANGE_FLAG_NULL`: the page reads zeros
+/// again): one `UpdateTileMappings` of one tile on the host's direct queue,
+/// the queue the lists run on.
+///
+/// To be called before `ExecuteCommandLists` of any list that reads the
+/// page: queue order then puts the mapping ahead of every reader. A list
+/// already sent sees the page as it was. Each call is timed for [`line`].
+pub(crate) fn map(resource: &ID3D12Resource, page: u32, tile: Option<&Tile>) {
+    let Some(host) = host() else {
+        return;
+    };
+    let queue = host.queue();
+    let at = D3D12_TILED_RESOURCE_COORDINATE {
+        X: page,
+        Y: 0,
+        Z: 0,
+        Subresource: 0,
+    };
+    let size = D3D12_TILE_REGION_SIZE {
+        NumTiles: 1,
+        ..Default::default()
+    };
+    let (flags, start) = match tile {
+        Some(tile) => (D3D12_TILE_RANGE_FLAG_NONE, tile.tile_index),
+        None => (D3D12_TILE_RANGE_FLAG_NULL, 0),
+    };
+    let count = 1u32;
+    let began = std::time::Instant::now();
+    // SAFETY: a live reserved buffer and, if given, a live heap of ours
+    // (the tile holds it); one region of one tile at page `page`, one range
+    // of one tile, in values that live through the call. With the null flag
+    // the heap may be absent.
+    unsafe {
+        queue.UpdateTileMappings(
+            resource,
+            1,
+            Some(&raw const at),
+            Some(&raw const size),
+            tile.map(|t| &t.heap),
+            1,
+            Some(&raw const flags),
+            Some(&raw const start),
+            Some(&raw const count),
+            D3D12_TILE_MAPPING_FLAG_NONE,
+        );
+    }
+    let us = began.elapsed().as_micros() as u64;
+    crate::host::tiles_mapped_on(queue);
+    STATS[0].fetch_add(1, Ordering::Relaxed);
+    STATS[1].fetch_add(us, Ordering::Relaxed);
+    STATS[2].fetch_max(us, Ordering::Relaxed);
+    match tile {
+        Some(tile) => {
+            KIND_STATS[tile.kind.index()][0].fetch_add(1, Ordering::Relaxed);
+        }
+        None => {
+            STATS[3].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A reserved buffer of `len` bytes (a multiple of [`TILE`]) that shaders
+/// may read and write, in the common state, without memory: its pages read
+/// zeros until they are given tiles ([`map`]). `None` if `len` is not such
+/// a multiple or the device refuses.
+pub(crate) fn reserved_buffer(len: u64) -> Option<ID3D12Resource> {
+    if len == 0 || !len.is_multiple_of(TILE) {
+        return None;
+    }
+    let host = host()?;
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: len,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        ..Default::default()
+    };
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation of a buffer; a buffer has no clear value; the
+    // out pointer is ours.
+    let asked = unsafe {
+        host.device
+            .CreateReservedResource(&raw const desc, D3D12_RESOURCE_STATE_COMMON, None, &raw mut made)
+    };
+    match asked {
+        Ok(()) => made,
+        Err(e) => {
+            tracing::warn!(error = %e, len, "no reserved buffer for a tiled window");
+            None
+        }
+    }
+}
+
+/// The tiles in one line: per kind, tiles mapped, taken, given back, out
+/// now, heaps now (made, released); the calls of `UpdateTileMappings`,
+/// microseconds a call and the longest; tiles that could not be had.
+pub(crate) fn line() -> String {
+    let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+    let mut kinds = Vec::with_capacity(2);
+    for kind in Kind::ALL {
+        let s = &KIND_STATS[kind.index()];
+        let (taken, back) = (get(&s[1]), get(&s[2]));
+        kinds.push(format!(
+            "{}: {} mapped, {} taken, {} given back, {} out ({} MB), {} heaps ({} made, {} released)",
+            kind.name(),
+            get(&s[0]),
+            taken,
+            back,
+            taken.saturating_sub(back),
+            (taken.saturating_sub(back) * TILE) >> 20,
+            get(&s[3]),
+            get(&s[4]),
+            get(&s[5]),
+        ));
+    }
+    let calls = get(&STATS[0]);
+    format!(
+        "tiles of windows: {}; UpdateTileMappings: {} calls ({} unmapping), {:.1} us a call, the longest {} us; tiles that could not be had: {}",
+        kinds.join("; "),
+        calls,
+        get(&STATS[3]),
+        if calls == 0 { 0.0 } else { get(&STATS[1]) as f64 / calls as f64 },
+        get(&STATS[2]),
+        get(&STATS[4]),
+    )
+}
+
+/// Whether the probe is asked for (`VICTORY_TILED_PROBE=1`; off by default).
+fn probe_wanted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TILED_PROBE").is_some_and(|v| v == "1"))
+}
+
+/// The start-up probe (`VICTORY_TILED_PROBE=1`), once: for each kind, a line
+/// of whether it is usable, and for each usable kind whether a tile mapped
+/// into a reserved buffer shows what the CPU wrote and the pages without a
+/// tile read zeros. Called by the thread that submits, at the sweep before
+/// a submission (`host::sweep`), when the host card and queue exist and the
+/// submission lock is held. A failure is logged and the start goes on.
+pub(crate) fn probe_once() {
+    if !probe_wanted() {
+        return;
+    }
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Some(host) = crate::host::host_made() else {
+        tracing::warn!("tiled windows probe: no host card");
+        return;
+    };
+    let support = support();
+    for kind in Kind::ALL {
+        tracing::info!(
+            "tiled windows: kind={} usable={} tiled_resources_tier={} gpu_upload={}",
+            kind.name(),
+            usable(kind),
+            support.map_or(0, |s| s.tier),
+            support.is_some_and(|s| s.upload)
+        );
+    }
+    for kind in Kind::ALL {
+        if !usable(kind) {
+            continue;
+        }
+        match probe_kind(host, kind) {
+            Ok((pattern, zeros, map_us)) => tracing::info!(
+                "tiled windows probe: kind={} usable=true pattern={} zeros={} map_us={map_us}",
+                kind.name(),
+                if pattern { "ok" } else { "wrong" },
+                if zeros { "ok" } else { "wrong" },
+            ),
+            Err(why) => tracing::warn!("tiled windows probe: kind={} usable=true failed: {why}", kind.name()),
+        }
+    }
+    // SAFETY: a plain query of the device.
+    if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
+        tracing::warn!(error = %e, "tiled windows probe: the device is removed");
+    }
+    tracing::info!("tiled windows probe: {}", line());
+}
+
+/// The word the probe writes at word `i` of its tile: never zero.
+fn pattern(i: usize) -> u32 {
+    (i as u32).wrapping_mul(0x9E37_79B9) | 1
+}
+
+/// The probe of one kind: a reserved buffer of four tiles, one tile taken,
+/// a pattern written through its mapping, the tile mapped at page 1 (pages
+/// 0, 2 and 3 left without), the buffer copied to a read-back buffer by a
+/// list on the host's queue and waited for. Returns whether page 1 holds
+/// the pattern, whether the other pages read zeros, and the microseconds
+/// of the mapping.
+fn probe_kind(host: &crate::host::Host, kind: Kind) -> Result<(bool, bool, u64), String> {
+    const PAGES: u64 = 4;
+    let len = PAGES * TILE;
+    let buffer = reserved_buffer(len).ok_or("no reserved buffer")?;
+    let tile = take(kind).ok_or("no tile")?;
+    let words = TILE as usize / 4;
+    // SAFETY: the tile's 64 KiB of a live mapping, ours alone, 64 KiB
+    // aligned; written only.
+    unsafe {
+        let to = tile.cpu().cast::<u32>();
+        for i in 0..words {
+            to.add(i).write_volatile(pattern(i));
+        }
+    }
+    let began = std::time::Instant::now();
+    map(&buffer, 1, Some(&tile));
+    let map_us = began.elapsed().as_micros() as u64;
+    let looked = (|| -> Result<(bool, bool), String> {
+        let back = host.read_back_buffer(len).ok_or("no read-back buffer")?;
+        crate::host::upcheck::run(host, |list| {
+            // SAFETY: an open list; both buffers live until it has run (the
+            // run waits for it).
+            unsafe { list.CopyBufferRegion(&back, 0, &buffer, 0, len) };
+        })
+        .ok_or("the copy could not be run")?;
+        let mut data = std::ptr::null_mut();
+        let range = D3D12_RANGE {
+            Begin: 0,
+            End: len as usize,
+        };
+        // SAFETY: a read-back buffer the card has finished writing (the run
+        // waited for it); mapped for reading the whole of it.
+        unsafe { back.Map(0, Some(&raw const range), Some(&mut data)) }.map_err(|e| format!("no mapping of the read-back: {e}"))?;
+        if data.is_null() {
+            return Err("no mapping of the read-back".into());
+        }
+        // SAFETY: the mapping holds `len` bytes, 4-aligned, until the Unmap.
+        let read = unsafe { std::slice::from_raw_parts(data.cast::<u32>(), len as usize / 4) };
+        let pattern_ok = read[words..2 * words].iter().enumerate().all(|(i, &w)| w == pattern(i));
+        let zeros_ok = read[..words].iter().chain(&read[2 * words..]).all(|&w| w == 0);
+        let nothing = D3D12_RANGE { Begin: 0, End: 0 };
+        // SAFETY: mapped above; nothing written.
+        unsafe { back.Unmap(0, Some(&raw const nothing)) };
+        Ok((pattern_ok, zeros_ok))
+    })();
+    map(&buffer, 1, None);
+    give_back(tile);
+    // (The reserved buffer goes after the submissions that might name it.)
+    crate::host::retire_resource(buffer);
+    looked.map(|(pattern_ok, zeros_ok)| (pattern_ok, zeros_ok, map_us))
+}
