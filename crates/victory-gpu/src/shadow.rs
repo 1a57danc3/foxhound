@@ -3698,6 +3698,19 @@ pub(crate) fn window_use() -> [u64; 8] {
     out
 }
 
+/// How long a window nothing asked for is kept at most, in milliseconds
+/// (`VICTORY_CARD_WINDOW_IDLE_MS`; unset: as the PC's free memory says, up to
+/// minutes). Each byte of one in the card's memory is video memory and as
+/// much of the PC's commit: another port of this layer held about 1 GB of
+/// windows not asked for in a minute, and let them go after 30 s with the
+/// frame rate the same. After VIctory-Belobug-AMD 2dc89daf (eikkapine).
+fn card_window_idle_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("VICTORY_CARD_WINDOW_IDLE_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).map(|ms| ms.max(2_000))
+    })
+}
+
 /// Lets go of the copies of windows outside buffers that nothing names any
 /// more. They were never freed, and the world's streaming keeps asking for
 /// new ones: 648 windows (2.8 GB) when the heavy scene began, 974 (4.3 GB)
@@ -3723,6 +3736,7 @@ pub(crate) fn let_go_idle() {
             return;
         }
         let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        let idle_ms = card_window_idle_ms().map_or(idle_ms, |ms| idle_ms.min(ms));
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {

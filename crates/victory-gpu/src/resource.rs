@@ -2782,6 +2782,28 @@ pub(crate) fn card_accounting(room: bool, due: [u64; 5], never: Vec<(u64, u64)>,
     }
 }
 
+/// How long a placed texture whose title memory is gone is kept unused, in
+/// milliseconds (`VICTORY_TEXTURES_GONE_MS`; unset: as any idle texture).
+/// Each such texture is video memory and as much of the PC's commit, kept
+/// for the minutes an idle one is while the card has room: about 600 MB of
+/// them on a save of another port of this layer, whose figure with 5,000
+/// was 11.7-11.8 to 11.1 GB of video memory, the frame rate the same. After
+/// VIctory-Belobug-AMD 2dc89daf (eikkapine).
+fn textures_gone_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURES_GONE_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).map(|ms| ms.max(1_000))
+    })
+}
+
+/// The most such textures whose memory is asked about per sweep (one
+/// question to the system each).
+const STALE_CHECKS: usize = 1024;
+
+/// Since the start: placed textures let go because their title memory went,
+/// and their bytes.
+pub(crate) static STALE_GONE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// Lets go of the host copies of textures the title fills that nothing
 /// names any more: placed textures were never released (one host texture
 /// per address and description ever viewed: 18,639 of them, 2.5 GB, after
@@ -2872,6 +2894,8 @@ pub(crate) fn let_go_idle() {
     };
     let from = if part == PART { FROM.load(Relaxed) } else { 0 };
     let mut looked = 0;
+    let mut stale_checks = 0usize;
+    let gone_ms = textures_gone_ms();
     let began = std::time::Instant::now();
     let local_only = most != u64::MAX;
     for at in all.range(from..).take(part).copied().chain(by_age.iter().map(|&(_, at)| at)) {
@@ -2887,14 +2911,33 @@ pub(crate) fn let_go_idle() {
         let r = unsafe { &*(at as *const Resource) };
         // (Without its lock first: most were used lately or have none.)
         let used = r.host.used.load(Relaxed);
-        if used == 0 || !fills(&r.desc) || !crate::host::long_ago(used, idle_ms, IDLE_FRAMES) || crate::texture::host_wrote(at) {
+        if used == 0 || !fills(&r.desc) || crate::texture::host_wrote(at) {
+            continue;
+        }
+        // A placed texture whose title memory is gone (its first page, where
+        // the smallest levels lie, is not committed any more) is not drawn
+        // again as it is: its copy goes after `VICTORY_TEXTURES_GONE_MS`, not
+        // the minutes an idle one is kept while the card has room.
+        let stale = gone_ms.is_some_and(|gone_ms| {
+            idle_ms > gone_ms
+                && stale_checks < STALE_CHECKS
+                && r.host.placed.load(Relaxed)
+                && crate::host::long_ago(used, gone_ms, IDLE_FRAMES)
+                && !crate::host::long_ago(used, idle_ms, IDLE_FRAMES)
+                && {
+                    stale_checks += 1;
+                    !crate::texture::committed(r.data().cast_const(), 1)
+                }
+        });
+        let idle_here = if stale { gone_ms.unwrap_or(idle_ms) } else { idle_ms };
+        if !crate::host::long_ago(used, idle_here, IDLE_FRAMES) {
             continue;
         }
         let gone = {
             let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
             let idle = made.as_ref().is_some_and(|(host, _)| {
                 (!local_only || !in_pc_heap(&host.texture))
-                    && crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
+                    && crate::host::long_ago(r.host.used.load(Relaxed), idle_here, IDLE_FRAMES)
                     && std::sync::Arc::strong_count(host) == 1
                     && crate::host::references(&host.texture) == 1
             });
@@ -2915,6 +2958,18 @@ pub(crate) fn let_go_idle() {
             }
         };
         if let Some((host, _)) = gone {
+            if stale {
+                STALE_GONE[0].fetch_add(1, Relaxed);
+                STALE_GONE[1].fetch_add(host.bytes, Relaxed);
+                let n = STALE_GONE[0].load(Relaxed);
+                if n.is_power_of_two() {
+                    tracing::info!(
+                        so_far = n,
+                        mb = STALE_GONE[1].load(Relaxed) >> 20,
+                        "placed textures let go because their title memory went (VICTORY_TEXTURES_GONE_MS)"
+                    );
+                }
+            }
             r.host.gone.store(true, Relaxed);
             KINDS[2].fetch_add(1, Relaxed);
             KINDS[3].fetch_add(host.bytes, Relaxed);
