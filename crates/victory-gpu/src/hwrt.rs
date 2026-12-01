@@ -524,6 +524,11 @@ pub(crate) fn released(start: u64, len: u64) {
 /// `list`: its host structure's GPU address, if built and not stale. Binding makes it live (bound
 /// counts like built, so a structure built once and traced for many frames is not evicted) and
 /// keeps every bottom level it names alive with `list` until the list is reset.
+///
+/// The registry is ahead of the card: a structure is bindable from the moment its build is
+/// recorded, not when it has run. A binding in another list is right only when that list runs
+/// after the building one, which holds where the title orders its own build and trace (queue
+/// order or a fence) and our lists follow the title's.
 #[cfg(windows)]
 pub(crate) fn bind_top(list: &crate::host::HostList, console: u64) -> Option<u64> {
     if !enabled() {
