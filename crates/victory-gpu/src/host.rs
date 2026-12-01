@@ -14066,6 +14066,7 @@ mod refresh_tests {
     /// title memory holds.
     #[test]
     fn refreshed_ranges_hold_title_memory() {
+        let _one = crate::watch::test_books::one_at_a_time();
         // SAFETY (all blocks): title memory and copies of the test's own,
         // written by this thread and, in `Batch::flush`, by the threads that
         // refresh, which are done when it returns.
@@ -14133,6 +14134,7 @@ mod refresh_tests {
     /// pages another had not yet noted would leave one of them behind).
     #[test]
     fn askings_of_other_threads_beside_a_submission() {
+        let _one = crate::watch::test_books::one_at_a_time();
         const LEN: usize = 32 * PAGE;
         let mut random = Random(0x2468_1357_ACE0_BDF9);
         let regions = [title(LEN, false), title(LEN, true)];
@@ -14281,6 +14283,7 @@ mod refresh_tests {
     /// `VICTORY_TEST_ROUNDS`, if what is landed is noted before it is in.)
     #[test]
     fn landings_title_writes_and_light_refreshes_at_once() {
+        let _one = crate::watch::test_books::one_at_a_time();
         use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
         assert!(crate::safecopy::on());
         const LEN: usize = 24 * PAGE;
@@ -14480,6 +14483,7 @@ mod refresh_tests {
     #[test]
     #[ignore]
     fn bytes_under_overlapping_ranges() {
+        let _one = crate::watch::test_books::one_at_a_time();
         const BIG: usize = 174 << 20;
         let big = title(BIG, true);
         // SAFETY (both): the test's own memory.
@@ -14508,6 +14512,7 @@ mod refresh_tests {
     /// is so no more once something wrote it.
     #[test]
     fn unchanged_ranges_are_known() {
+        let _one = crate::watch::test_books::one_at_a_time();
         for view in [false, true] {
             let region = title(8 * PAGE, view);
             // (A page read for the first time counts as written.)
@@ -14556,6 +14561,7 @@ mod refresh_tests {
     /// never taken goes up whole.
     #[test]
     fn only_what_differs_goes_up() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let region = title(4 * PAGE, true);
         let data = memory(4 * PAGE);
         let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
@@ -14599,6 +14605,7 @@ mod refresh_tests {
     /// values it held (a reset of a count) goes up whole.
     #[test]
     fn a_copy_that_keeps_the_card_s_words_sends_what_the_title_changed() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let region = title(4 * PAGE, true);
         let data = memory(4 * PAGE);
         let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
@@ -14637,6 +14644,7 @@ mod refresh_tests {
     /// Part by part alone is `shadow`'s a_reset_in_a_kernel_part_goes_up_whole.
     #[test]
     fn a_reset_in_a_page_with_no_change_goes_up_whole() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let region = title(4 * PAGE, false);
         let data = memory(4 * PAGE);
         let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
@@ -14670,6 +14678,7 @@ mod refresh_tests {
     /// its changed dwords). Kept as a test so that a change of it is seen.
     #[test]
     fn a_reset_beside_a_changed_dword_in_one_part_does_not_go_up() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let region = title(4 * PAGE, false);
         let data = memory(4 * PAGE);
         let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
@@ -14695,6 +14704,7 @@ mod refresh_tests {
     #[test]
     #[ignore]
     fn frame_of_refreshes() {
+        let _one = crate::watch::test_books::one_at_a_time();
         let mut random = Random(0x9876_5432_1234_5671);
         const EACH: usize = 224 << 10;
         const BIG: usize = 174 << 20;

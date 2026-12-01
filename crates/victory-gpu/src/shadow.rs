@@ -4415,6 +4415,7 @@ mod stale_tests {
     #[cfg(windows)]
     #[test]
     fn a_marked_copys_first_asking_sends_no_page_whole() {
+        let _one = crate::watch::test_books::one_at_a_time();
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
         // SAFETY: plain allocations.
@@ -4445,6 +4446,7 @@ mod stale_tests {
     #[cfg(windows)]
     #[test]
     fn ranges_of_a_marked_copy_asked_apart_send_no_page_whole() {
+        let _one = crate::watch::test_books::one_at_a_time();
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
         // SAFETY: plain allocations.
