@@ -1342,7 +1342,7 @@ fn cut_lanes(n: u32) {
         tracing::warn!(
             lanes = since,
             run = ALL.load(Ordering::Relaxed),
-            "translated loops cut short at the loop limit (a walk of title memory, a count read too early)"
+            "translated loops cut short at the loop limit, about (loops of programs that read title memory by address)"
         );
     }
 }
