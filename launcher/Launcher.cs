@@ -888,6 +888,9 @@ namespace Foxhound
     // 16 threads): what is chosen for other hardware follows the rules below, not tests, and the window says so.
     static class Recommended
     {
+        // 6 GB and under: DLSS Ultra Performance once the small-card profile shows the scene's size limits such cards.
+        static readonly bool SmallUltra = false;
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct DevMode
         {
@@ -994,9 +997,8 @@ namespace Foxhound
                 // Under 10 GB: Performance (memory); 10 to 19 GB: Balanced (4K: Performance); 20 GB and more: Quality (4K: Balanced).
                 // (6 GB and under, `small`: Ultra Performance once the small-card profile shows the scene's size is
                 // what limits such cards; until then Performance, as for every card under 10 GB.)
-                const bool smallUltra = false;
                 bool small = card.Gb > 0 && card.Gb < 7;
-                string mode = small && smallUltra ? "ultraperformance"
+                string mode = small && SmallUltra ? "ultraperformance"
                     : card.Gb > 0 && card.Gb < 10 ? "performance"
                     : card.Gb >= 19.5 ? (res == "4k" ? "balanced" : "quality")
                     : res == "4k" ? "performance" : "balanced";
