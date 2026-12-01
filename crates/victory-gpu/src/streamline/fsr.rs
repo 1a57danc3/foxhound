@@ -86,20 +86,20 @@ const USAGE_STENCILTARGET: u32 = 1 << 5;
 const OK: u32 = 0;
 
 #[repr(C)]
-struct Header {
-    kind: u64,
-    next: *mut Header,
+pub(super) struct Header {
+    pub(super) kind: u64,
+    pub(super) next: *mut Header,
 }
 
 impl Header {
-    fn new(kind: u64) -> Self {
+    pub(super) fn new(kind: u64) -> Self {
         Header { kind, next: std::ptr::null_mut() }
     }
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Dims {
+pub(super) struct Dims {
     width: u32,
     height: u32,
 }
@@ -112,9 +112,9 @@ impl From<[u32; 2]> for Dims {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Floats {
-    x: f32,
-    y: f32,
+pub(super) struct Floats {
+    pub(super) x: f32,
+    pub(super) y: f32,
 }
 
 #[repr(C)]
@@ -141,18 +141,18 @@ struct ResourceDescription {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Resource {
+pub(super) struct Resource {
     resource: *mut c_void,
     description: ResourceDescription,
     state: u32,
 }
 
 impl Resource {
-    const NONE: Resource =
+    pub(super) const NONE: Resource =
         Resource { resource: std::ptr::null_mut(), description: ResourceDescription { kind: 0, format: 0, width: 0, height: 0, depth: 0, mip_count: 0, flags: 0, usage: 0 }, state: STATE_COMMON };
 
     /// `ffxApiGetResourceDX12` of a 2D texture in D3D12 state `state`.
-    fn texture(texture: &ID3D12Resource, state: u32) -> Resource {
+    pub(super) fn texture(texture: &ID3D12Resource, state: u32) -> Resource {
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
         let usage = match desc.Format {
@@ -189,9 +189,9 @@ struct CreateSwapChainForHwnd {
 }
 
 #[repr(C)]
-struct Version {
-    header: Header,
-    version: u32,
+pub(super) struct Version {
+    pub(super) header: Header,
+    pub(super) version: u32,
 }
 
 /// `ffxQueryDescGetVersions`: the providers of an effect for a device.
@@ -225,9 +225,9 @@ struct CreateFrameGeneration {
 }
 
 #[repr(C)]
-struct CreateBackend {
-    header: Header,
-    device: *mut c_void,
+pub(super) struct CreateBackend {
+    pub(super) header: Header,
+    pub(super) device: *mut c_void,
 }
 
 type FrameGenerationCallback = unsafe extern "C" fn(params: *mut Header, user: *mut c_void) -> u32;
