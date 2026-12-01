@@ -47,7 +47,7 @@ pub(crate) fn enabled() -> bool {
 pub(super) fn candidate_size(bytes: u64) -> bool {
     const SMALL: u64 = 16 << 20;
     const LARGE: u64 = 64 << 20;
-    matches!(bytes, SMALL | LARGE)
+    (SMALL..=LARGE).contains(&bytes)
 }
 
 impl Shadow {
