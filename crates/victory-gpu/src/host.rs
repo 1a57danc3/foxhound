@@ -14403,6 +14403,55 @@ mod refresh_tests {
         assert_eq!(copy.take_dirty(), [(PAGE + 68, PAGE + 72)], "not the whole page, nor the pages never written");
     }
 
+    /// Of a marked copy over write-watched memory (the kernel names the 4 KiB
+    /// parts written), two neighbouring parts written in one refresh: one
+    /// with a dword changed, one written with the value it held. The second
+    /// goes up whole, the first by its dword: the reset is decided part by
+    /// part. (Decided over the run, as before, nothing went whole, and the
+    /// reset never reached the card.)
+    #[test]
+    fn a_reset_in_the_next_kernel_page_goes_up_whole() {
+        let region = title(4 * PAGE, false);
+        let data = memory(4 * PAGE);
+        let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
+        copy.update(region, 4 * PAGE);
+        copy.take_dirty();
+        copy.mark_card_words_kept();
+        // SAFETY (all): the test's own memory.
+        unsafe {
+            ((region + 2 * PAGE + 136) as *mut u32).write_volatile(9);
+            ((region + 2 * PAGE + 4096 + 8) as *mut u32).write_volatile(0);
+        }
+        copy.update(region, 4 * PAGE);
+        let sent = copy.take_dirty();
+        let covers = |a: usize, b: usize| sent.iter().any(|&(x, y)| x <= a && b <= y);
+        assert!(covers(2 * PAGE + 136, 2 * PAGE + 140), "the changed dword ({sent:?})");
+        assert!(covers(2 * PAGE + 4096, 2 * PAGE + 8192), "the part written with what it held, whole ({sent:?})");
+        assert!(!covers(2 * PAGE, 2 * PAGE + 4096), "not the part with the changed dword, whole ({sent:?})");
+    }
+
+    /// What the rule cannot do: a word written with the value it held in
+    /// the same 4 KiB part as a changed one does not go up (the part goes by
+    /// its changed dwords). Kept as a test so that a change of it is seen.
+    #[test]
+    fn a_reset_beside_a_changed_dword_in_one_part_does_not_go_up() {
+        let region = title(4 * PAGE, false);
+        let data = memory(4 * PAGE);
+        let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
+        copy.update(region, 4 * PAGE);
+        copy.take_dirty();
+        copy.mark_card_words_kept();
+        // SAFETY (all): the test's own memory.
+        unsafe {
+            ((region + PAGE + 136) as *mut u32).write_volatile(9);
+            ((region + PAGE + 200) as *mut u32).write_volatile(0);
+        }
+        copy.update(region, 4 * PAGE);
+        let sent = copy.take_dirty();
+        assert!(sent.iter().any(|&(x, y)| x <= PAGE + 136 && PAGE + 140 <= y), "the changed dword ({sent:?})");
+        assert!(!sent.iter().any(|&(x, y)| x <= PAGE + 200 && PAGE + 204 <= y), "the reset beside it ({sent:?})");
+    }
+
     /// The refreshes of a frame as run record-1 had them: 30 submissions, the
     /// first with a copy for each of 4,400 ranges, the others with 60 and a
     /// big copy that 55 landed pieces and 9 title writes opened, while a
