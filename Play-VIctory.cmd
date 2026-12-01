@@ -6,7 +6,7 @@ if not "%~1"=="" if /i not "%~1"=="pareto-residency" (
 )
 if not defined VICTORY_GAME_DIR set "VICTORY_GAME_DIR=%~dp0..\game"
 if not exist "%VICTORY_GAME_DIR%\" (
-  echo Set VICTORY_GAME_DIR to the folder of the installed copy of the title. 1>&2
+  echo Set VICTORY_GAME_DIR to the folder of the program to run. 1>&2
   exit /b 2
 )
 set "runner=%~dp0victory-3d-rtx-pareto-residency.exe"
