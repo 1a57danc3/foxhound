@@ -216,7 +216,29 @@ fn fsr_upscaling() -> bool {
     }
     // (Not decided before the host device exists: asked again then.)
     let (Some(dir), Some(host)) = (FSR_UP_DIR.get(), crate::host::host()) else { return false };
-    *READY.get_or_init(|| fsr_upscale::init(dir, &host.device))
+    *READY.get_or_init(|| {
+        let ready = fsr_upscale::init(dir, &host.device);
+        if !ready {
+            fsr_could_not_start();
+        }
+        ready
+    })
+}
+
+/// The name of the marker left beside the executable when FSR upscaling passed its check at
+/// the start but could not start on the host device; the launcher shows the advice once at its
+/// next start and deletes it.
+pub const FSR_FAILED_MARKER: &str = "fsr-could-not-start.txt";
+
+/// FSR upscaling was checked at the start but did not start with the host device (a driver's
+/// refusal): the title's picture stays at its lower internal size. Said once, plainly, and left
+/// for the launcher.
+fn fsr_could_not_start() {
+    const ADVICE: &str = "FSR could not start on this driver; the picture stays at the lower internal size. Turn FSR off in the launcher or update the driver.";
+    tracing::error!("{ADVICE}");
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) {
+        let _ = std::fs::write(dir.join(FSR_FAILED_MARKER), ADVICE);
+    }
 }
 
 struct Library(windows_sys::Win32::Foundation::HMODULE);

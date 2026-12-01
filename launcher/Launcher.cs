@@ -2380,6 +2380,16 @@ namespace Foxhound
                     MessageBox.Show("Foxhound is running already (press F1 in the game for its settings).", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
+                // FSR upscaling did not start in the last game (the game leaves this note): the
+                // advice once, then the note goes.
+                string fsrNote = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "fsr-could-not-start.txt");
+                if (File.Exists(fsrNote))
+                {
+                    try { File.Delete(fsrNote); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    MessageBox.Show("FSR could not start on this driver in the last game; the picture stayed at the lower internal size.
+
+Turn FSR off here, or update the graphics driver.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
                 Application.Run(new MainForm(args));
             }
         }
