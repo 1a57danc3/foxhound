@@ -1043,7 +1043,15 @@ fn page_table_mut() -> RwLockWriteGuard<'static, Pages> {
 fn file_physical() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
         let on = std::env::var_os("VICTORY_FILE_PHYSICAL").is_some_and(|v| v == "1");
+        if on && on_wine() {
+            // Under Wine a file's length is set sparse: a full disk is a fault
+            // on the first write to a page, not a refusal at the start, and
+            // the fall back to the pagefile never happens.
+            tracing::warn!("VICTORY_FILE_PHYSICAL is not used under Wine: the pagefile's, as before");
+            return false;
+        }
         if on {
+            remove_left_over_files();
             tracing::info!(
                 dir = %file_physical_dir().display(),
                 "the title's physical pages are a temporary file's (VICTORY_FILE_PHYSICAL=1)"
@@ -1052,6 +1060,32 @@ fn file_physical() -> bool {
         on
     });
     *ON
+}
+
+/// Files of [`file_physical`] left by a run that ended without closing them
+/// (a power loss: delete-on-close never ran), each the size of a section,
+/// several GiB: deleted at the start. A file another running process still
+/// holds open is not deleted (Windows refuses), and is left alone.
+fn remove_left_over_files() {
+    let Ok(entries) = std::fs::read_dir(file_physical_dir()) else {
+        return;
+    };
+    let own = format!("physical-{}-", std::process::id());
+    let (mut removed, mut bytes) = (0u32, 0u64);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("physical-") || !name.ends_with(".bin") || name.starts_with(&own) {
+            continue;
+        }
+        let size = entry.metadata().map_or(0, |m| m.len());
+        if std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+            bytes += size;
+        }
+    }
+    if removed > 0 {
+        tracing::info!(files = removed, mb = bytes >> 20, "files of physical pages left by an earlier run removed (VICTORY_FILE_PHYSICAL)");
+    }
 }
 
 /// Where the files of [`file_physical`] go.
