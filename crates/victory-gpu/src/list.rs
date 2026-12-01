@@ -1309,15 +1309,53 @@ fn read_back(
     if dst.kind != FOOTPRINT || src.kind == FOOTPRINT {
         return Err("not a texture subresource into a placed footprint");
     }
-    if (x, y, z) != (0, 0, 0) {
-        return Err("a destination corner other than the footprint's");
-    }
     let host = crate::host::host().ok_or("no host")?;
-    let (footprint, [size, row, rows, pitch]) = dst.footprint.host_rows().ok_or("an unknown format")?;
-    // The title's buffer holds every row at its own pitch.
-    let bytes = pitch * (rows - 1) + row;
-    let data = buffer_range(dst.resource, dst.footprint.offset, bytes).ok_or("a destination outside its buffer")?;
     let texture = crate::resource::host_resource(src.resource).ok_or("no host texture")?;
+    let (footprint, size, offset, shape) = if readback_regions() {
+        // Only the rows and slices of the box land in the title's buffer, at
+        // the destination corner; its padding and the texels around the box
+        // stay as they were (a whole footprint's rows were written, and a
+        // corner other than its own was refused). After VIctory-NVIDIA
+        // bbefd8cf (NemesisDawn, GPL-3.0-or-later, as this).
+        // SAFETY: the title passes no box or six coordinates in the host's layout.
+        let extent = if let Some(&[left, top, front, right, bottom, back]) = unsafe { source_box.as_ref() } {
+            if right <= left || bottom <= top || back <= front {
+                return Ok(());
+            }
+            [right - left, bottom - top, back - front]
+        } else {
+            // No box: the source subresource, which may be smaller than the
+            // destination's footprint.
+            let mut layout = windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+            let mut total = 0;
+            let sub = src.footprint.offset as u32;
+            // SAFETY: a live texture; room for one footprint.
+            let desc = unsafe { texture.GetDesc() };
+            unsafe { host.device.GetCopyableFootprints(&desc, sub, 1, 0, Some(&mut layout), None, None, Some(&mut total)) };
+            if total == u64::MAX || desc.MipLevels == 0 {
+                return Err("an unknown source subresource");
+            }
+            let level = sub % u32::from(desc.MipLevels);
+            let width = u32::try_from((desc.Width >> level).max(1)).map_err(|_| "a source too wide")?;
+            let height = (desc.Height >> level).max(1);
+            [layout.Footprint.Width.min(width), layout.Footprint.Height.min(height), layout.Footprint.Depth]
+        };
+        dst.footprint.readback_region([x, y, z], extent).ok_or("a box that does not fit the destination")?
+    } else {
+        if (x, y, z) != (0, 0, 0) {
+            return Err("a destination corner other than the footprint's");
+        }
+        let (footprint, [size, row, rows, pitch]) = dst.footprint.host_rows().ok_or("an unknown format")?;
+        let shape = crate::resource::ReadbackRows {
+            row: row as usize,
+            rows: rows as usize,
+            depth: 1,
+            pitch: pitch as usize,
+            slice_pitch: (rows * pitch) as usize,
+        };
+        (footprint, size, dst.footprint.offset, shape)
+    };
+    let data = buffer_range(dst.resource, offset, shape.guest_bytes() as u64).ok_or("a destination outside its buffer")?;
     let buffer = host.read_back_buffer(size).ok_or("no read-back buffer")?;
     // As a texture source of any copy: what shaders wrote to a depth twin
     // and what the title wrote itself first, then the state.
@@ -1335,8 +1373,8 @@ fn read_back(
     #[cfg(feature = "diagnostics")]
     list.note_op(|| {
         format!(
-            "read back of {:?} sub {} into buffer {:?}+{:#x}: {rows} rows of {row} bytes",
-            src.resource, src.footprint.offset as u32, dst.resource, dst.footprint.offset
+            "read back of {:?} sub {} into buffer {:?}+{:#x}: {} slices of {} rows of {} bytes",
+            src.resource, src.footprint.offset as u32, dst.resource, offset, shape.depth, shape.rows, shape.row
         )
     });
     // SAFETY: an open list; both locations in the host's layout (asserted
@@ -1346,8 +1384,18 @@ fn read_back(
         list.list
             .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
     };
-    list.defer_read_back(buffer, data, [row as usize, rows as usize, pitch as usize]);
+    list.defer_read_back(buffer, data, shape);
     Ok(())
+}
+
+/// Whether a read back lands only the box it copies, at the destination's
+/// corner (`VICTORY_READBACK_REGION`, on unless `=0`: every row of the
+/// destination's footprint, and a corner other than its own refused, as
+/// before).
+#[cfg(windows)]
+fn readback_regions() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_READBACK_REGION").is_none_or(|v| v != "0"))
 }
 
 #[allow(clippy::too_many_arguments)] // the method's own arguments

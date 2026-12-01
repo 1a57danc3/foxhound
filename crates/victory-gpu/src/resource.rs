@@ -779,8 +779,85 @@ impl PlacedFootprint {
         };
         Some((host, [pitch * lines, row, lines, u64::from(self.row_pitch)]))
     }
+
+    /// For a read back of a box (`extent`, in texels) into this footprint at
+    /// `origin`: a compact host footprint at offset 0 (rows pitched as the host
+    /// wants them, the slices one after the other), the bytes the host buffer
+    /// needs, the title's first byte, and the rows and slices to land there.
+    /// Rows, slices and texels of the title's buffer outside the box are left
+    /// as they are. `None`: a box outside the footprint, a corner inside a
+    /// block, a size that does not fit. After VIctory-NVIDIA bbefd8cf.
+    pub(crate) fn readback_region(&self, origin: [u32; 3], extent: [u32; 3]) -> Option<(Self, u64, u64, ReadbackRows)> {
+        let bounds = [self.width, self.height, self.depth];
+        for i in 0..3 {
+            if extent[i] == 0 || origin[i].checked_add(extent[i])? > bounds[i] {
+                return None;
+            }
+        }
+        let (element, block) = element(self.format)?;
+        // The two packed 4:2:2 formats: two texels in four bytes.
+        let (bytes, wide, high) = if matches!(self.format, 68 | 69) { (4, 2, 1) } else { (element, block, block) };
+        let [x, y, z] = origin.map(u64::from);
+        if x % wide != 0 || y % high != 0 {
+            return None;
+        }
+        let pitch = u64::from(self.row_pitch);
+        if u64::from(self.width).div_ceil(wide) * bytes > pitch {
+            return None;
+        }
+        let slice_pitch = pitch.checked_mul(u64::from(self.height).div_ceil(high))?;
+        let offset = self
+            .offset
+            .checked_add(z.checked_mul(slice_pitch)?)?
+            .checked_add((y / high).checked_mul(pitch)?)?
+            .checked_add(x / wide * bytes)?;
+        let [width, height, depth] = extent;
+        // A footprint holds whole blocks even where the level is narrower
+        // than one: a 1x1 level of a compressed texture has a 4x4 footprint.
+        let compact = Self {
+            width: width.checked_next_multiple_of(wide as u32)?,
+            height: height.checked_next_multiple_of(high as u32)?,
+            depth: 1,
+            ..*self
+        };
+        let (mut host, [slice_bytes, row, rows, _]) = compact.host_rows()?;
+        host.depth = depth;
+        let size = slice_bytes.checked_mul(u64::from(depth))?;
+        let span = (u64::from(depth) - 1).checked_mul(slice_pitch)?.checked_add((rows - 1).checked_mul(pitch)?)?.checked_add(row)?;
+        offset.checked_add(span)?;
+        usize::try_from(size).ok()?;
+        usize::try_from(span).ok()?;
+        let shape = ReadbackRows {
+            row: row.try_into().ok()?,
+            rows: rows.try_into().ok()?,
+            depth: depth as usize,
+            pitch: pitch.try_into().ok()?,
+            slice_pitch: slice_pitch.try_into().ok()?,
+        };
+        Some((host, size, offset, shape))
+    }
 }
 const _: () = assert!(size_of::<PlacedFootprint>() == 32);
+
+/// The rows one texture-to-buffer copy lands in title memory: `depth` slices
+/// of `rows` rows of `row` bytes, at the title's `pitch` and `slice_pitch`.
+/// The host buffer holds them with rows 256-byte pitched and no gap between
+/// slices ([`PlacedFootprint::readback_region`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReadbackRows {
+    pub(crate) row: usize,
+    pub(crate) rows: usize,
+    pub(crate) depth: usize,
+    pub(crate) pitch: usize,
+    pub(crate) slice_pitch: usize,
+}
+
+impl ReadbackRows {
+    /// The bytes of title memory from the first one landed to the last.
+    pub(crate) fn guest_bytes(&self) -> usize {
+        self.depth.saturating_sub(1) * self.slice_pitch + self.rows.saturating_sub(1) * self.pitch + self.row
+    }
+}
 
 const NO_FOOTPRINT: PlacedFootprint = PlacedFootprint {
     offset: u64::MAX,
@@ -4628,6 +4705,31 @@ pub(crate) fn test_buffer(width: u64) -> This {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read back of a box lands its rows and slices at the destination's
+    /// corner, at the title's pitches; whole blocks of a compressed format;
+    /// a box past the footprint or inside a block is refused. (Upstream's
+    /// test.)
+    #[test]
+    fn readback_regions_keep_row_and_slice_offsets() {
+        let footprint = PlacedFootprint { offset: 512, format: 28, width: 8, height: 5, depth: 4, row_pitch: 256 };
+        let (host, bytes, offset, rows) = footprint.readback_region([3, 1, 1], [2, 2, 2]).unwrap();
+        assert_eq!((host.width, host.height, host.depth, host.row_pitch), (2, 2, 2, 256));
+        assert_eq!((bytes, offset, rows.row, rows.rows, rows.depth), (1024, 2060, 8, 2, 2));
+        assert_eq!((rows.pitch, rows.slice_pitch, rows.guest_bytes()), (256, 1280, 1544));
+        assert!(footprint.readback_region([7, 0, 0], [2, 1, 1]).is_none());
+        assert!(footprint.readback_region([0, 1, 1], [1, 0, 1]).is_none());
+        assert!(PlacedFootprint { offset: u64::MAX - 1, ..footprint }.readback_region([0; 3], [1; 3]).is_none());
+
+        let bc1 = PlacedFootprint { offset: 0, format: 71, width: 12, height: 8, depth: 1, row_pitch: 24 };
+        let (_, _, offset, rows) = bc1.readback_region([4, 4, 0], [4, 4, 1]).unwrap();
+        assert_eq!((offset, rows.row, rows.rows), (32, 8, 1));
+        assert!(bc1.readback_region([2, 0, 0], [4, 4, 1]).is_none());
+        for logical in 1..=3 {
+            let (host, _, _, rows) = bc1.readback_region([0; 3], [logical, logical, 1]).unwrap();
+            assert_eq!((host.width, host.height, rows.row, rows.rows), (4, 4, 8, 1));
+        }
+    }
 
     /// A mipped BC texture in the PC's memory that the card reads
     /// ([`textures_in_pc`]): the runtime takes the heap (custom, no CPU
