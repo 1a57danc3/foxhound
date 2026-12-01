@@ -202,6 +202,11 @@ impl Registry {
         })
     }
 
+    /// The structures whose console address lies in `[start, end)`.
+    pub fn inside(&self, start: u64, end: u64) -> Vec<u64> {
+        self.entries.range(start..end).map(|(&a, _)| a).collect()
+    }
+
     /// The top levels built at or after `frame`.
     pub fn tops_built_since(&self, frame: u64) -> Vec<u64> {
         self.entries.iter().filter(|(_, e)| e.kind == Kind::Top && e.named >= frame).map(|(&a, _)| a).collect()
@@ -449,6 +454,38 @@ fn evict(frame: u64) {
     }
     if !gone.is_empty() {
         EVICTED.fetch_add(gone.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The title released the buffer at `[start, start + len)`: every structure there goes (top and
+/// bottom levels alike), with what waits to be built there; their buffers are retired for the
+/// frames in flight.
+pub(crate) fn released(start: u64, len: u64) {
+    if !enabled() || len == 0 {
+        return;
+    }
+    let end = start.saturating_add(len);
+    let gone: Vec<u64> = {
+        let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        let inside = registry.inside(start, end);
+        for console in &inside {
+            registry.gone(*console);
+        }
+        inside
+    };
+    if gone.is_empty() {
+        return;
+    }
+    asked_state(|a| {
+        for console in &gone {
+            a.backlog.gone(*console);
+            a.inputs.remove(&(*console, false));
+            a.inputs.remove(&(*console, true));
+        }
+    });
+    #[cfg(windows)]
+    for console in &gone {
+        rec::drop_host(*console);
     }
 }
 
@@ -933,6 +970,7 @@ mod tests {
         assert!(r.to_evict(400, &[], 8).is_empty());
         r.gone(0x2000);
         assert_eq!(r.bytes(), 210);
+        assert_eq!(r.inside(0x1000, 0x3000), [0x1000, 0x2000]);
         assert_eq!(r.tops_built_since(4), [0x9000]);
         assert!(r.tops_built_since(5).is_empty());
         // A top level naming a bottom level gone is stale.

@@ -4304,6 +4304,10 @@ fn hand_out_resource(
 #[cfg(windows)]
 impl Drop for Resource {
     fn drop(&mut self) {
+        // Hardware ray tracing's structures kept in this buffer go with it.
+        if self.desc.dimension == BUFFER {
+            crate::hwrt::released(self.data() as u64, self.desc.width);
+        }
         // Out of the table of textures first: the sweep looks at the ones
         // in it, under its lock.
         if self.desc.dimension != BUFFER {
