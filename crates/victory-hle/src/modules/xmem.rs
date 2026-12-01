@@ -353,7 +353,14 @@ pub extern "system" fn XMemVirtualAlloc(
         LOW_RESERVATIONS.lock().unwrap_or_else(|e| e.into_inner()).push((at as usize, size));
     }
     note_protection(asked, kind, flags, at as usize, size);
+    big_call(format_args!("valloc:{kind:x}:{:x}", base as usize), at as usize, size);
     at
+}
+
+/// A memory call of the title's for the streaming log
+/// (`VICTORY_DSTORAGE_LOG_MEM_KB`).
+fn big_call(call: std::fmt::Arguments, at: usize, bytes: usize) {
+    super::dstorage::stream_log::memory(call, at, bytes);
 }
 
 /// What the title asks its memory to be (the console's protection, with the
@@ -905,6 +912,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         // SAFETY: the title passes room for `n` page numbers.
         unsafe { pages.add(index).write(first + index * FRAMES) };
     }
+    big_call(format_args!("pages+"), first, size);
     1
 }
 
@@ -920,6 +928,7 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     }
     // SAFETY: the title passes `n` page numbers.
     let numbers = unsafe { std::slice::from_raw_parts(pages, n) }.to_vec();
+    big_call(format_args!("pages-"), numbers.first().copied().unwrap_or(0), n * PAGE);
     let mut table = page_table_mut();
     // Dropped without the lock: the last page of a section unmaps its window.
     let gone: Vec<Slice> = numbers.iter().filter_map(|number| table.pages.remove(number)).collect();
@@ -1421,6 +1430,7 @@ fn map_pages(address: *mut c_void, n: usize, pages: *const usize, lazy: bool) ->
     // the mapping call that holds them.
     // SAFETY: the title passes `n` page numbers, or null.
     let pages = (!pages.is_null()).then(|| unsafe { std::slice::from_raw_parts(pages, n) }.to_vec());
+    big_call(format_args!("{}", if pages.is_some() { "map" } else { "unmap" }), base, n * PAGE);
     if port_on()
         && let Some(pages) = &pages
     {
@@ -1481,6 +1491,11 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
 ) -> BOOL {
     if addresses.is_null() {
         return 0;
+    }
+    if n > 0 {
+        // SAFETY: the title passes `n` addresses.
+        let first = unsafe { *addresses } as usize;
+        big_call(format_args!("{}", if pages.is_null() { "scatter-unmap" } else { "scatter" }), first, n * PAGE);
     }
     lift_thread();
     if side_by_side() > 1 && n > 1 {
@@ -2910,6 +2925,7 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
     // A lazy view there is a view to the title (whose calls on it then fail
     // as they did), not the placeholder the host has.
     materialize_for(address as usize, size, Touch::TitleCall);
+    big_call(format_args!("vfree:{kind:x}"), address as usize, size);
     // Splitting and joining placeholders changes nothing they show.
     if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
         victory_gpu::title_memory_freed(address as usize, size);

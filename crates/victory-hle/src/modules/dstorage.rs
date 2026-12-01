@@ -771,6 +771,26 @@ pub(crate) mod stream_log {
         }
     }
 
+    /// `VICTORY_DSTORAGE_LOG_MEM_KB=<n>`, with the log: an X line for each of
+    /// the title's memory calls of n KiB or more (and for each release of a
+    /// whole reservation): the time, the call, the address or first page
+    /// number, the bytes. Beside the R lines it says whether memory the
+    /// title reads the same piece into again was given back and taken again
+    /// in between, or stayed the title's all the while.
+    pub(crate) fn memory(call: std::fmt::Arguments, at: usize, bytes: usize) {
+        static LEAST: OnceLock<Option<usize>> = OnceLock::new();
+        let least = *LEAST.get_or_init(|| {
+            if !on() {
+                return None;
+            }
+            let kb = std::env::var("VICTORY_DSTORAGE_LOG_MEM_KB").ok()?;
+            kb.trim().parse::<usize>().ok().map(|kb| kb << 10)
+        });
+        if least.is_some_and(|least| bytes == 0 || bytes >= least) {
+            line(format_args!("X\t{}\t{call}\t{at:x}\t{bytes}", now()));
+        }
+    }
+
     pub(super) fn request(job: &Job, started: std::time::Instant, result: &Result<(), HRESULT>) {
         if !on() {
             return;
