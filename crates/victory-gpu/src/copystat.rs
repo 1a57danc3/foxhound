@@ -910,6 +910,10 @@ fn log_memory() {
         mb(own[3]),
         own[7],
     );
+    // Tiled windows (`VICTORY_WINDOWS_TILED`), when on.
+    if let Some(line) = crate::shadow::tiled_line() {
+        tracing::info!("memory, {line}");
+    }
     // Round 2: what the view table still holds and what goes around it,
     // what host lists cost, the card's share that is the layer's own or
     // the title's no more, and which big blocks are ours.

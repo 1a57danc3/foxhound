@@ -811,6 +811,32 @@ fn submitting(phase: u64, lists: usize) {
     SUBMITTING[0].store(phase, Ordering::Relaxed);
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    /// Debug builds: whether this thread is in [`Host::submit`], from the
+    /// moment it holds the submission lock.
+    static IN_SUBMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Debug builds: whether this thread is preparing a submission under the
+/// submission lock (for `crate::tilepool::map_pending`).
+#[cfg(debug_assertions)]
+pub(crate) fn submitting_here() -> bool {
+    IN_SUBMIT.with(std::cell::Cell::get)
+}
+
+/// Debug builds: [`IN_SUBMIT`] is set while this is held, and what it was
+/// is put back when it is dropped.
+#[cfg(debug_assertions)]
+struct InSubmit(bool);
+
+#[cfg(debug_assertions)]
+impl Drop for InSubmit {
+    fn drop(&mut self) {
+        IN_SUBMIT.with(|c| c.set(self.0));
+    }
+}
+
 /// What was going on when the host device went: whether a submission was
 /// on the card, the pipeline library's state and the calls running in it,
 /// and the trail.
@@ -7614,6 +7640,8 @@ impl Host {
         // and the ranges shaders write are per host copy, not per submission.
         let mut stage = crate::timeline::span("submit: the submission lock");
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(debug_assertions)]
+        let _in_submit = InSubmit(IN_SUBMIT.with(|c| c.replace(true)));
         // What goes to the queue from here goes behind what was published
         // (with `VICTORY_SUBMIT_SPLIT` unset nothing ever is, and this
         // returns at once).
@@ -7926,6 +7954,13 @@ impl Host {
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             lists.push(Some(check));
         }
+        // Tiled windows (`VICTORY_WINDOWS_TILED`): the pages given tiles while
+        // this submission was prepared are mapped now, on this thread and
+        // ahead of its lists in the queue, also when another thread is to
+        // send them (published).
+        if crate::shadow::windows_tiled() {
+            crate::tilepool::map_pending();
+        }
         split.part(4);
         if publish {
             // Its fence value now, under the lock: what is sent later, by
@@ -8008,6 +8043,10 @@ impl Host {
                 cuts.sort_unstable();
                 cuts.dedup();
             }
+            // (Anything a tiled window asked for since, mapped ahead.)
+            if crate::shadow::windows_tiled() {
+                crate::tilepool::map_pending();
+            }
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
                 let mut from = 0;
@@ -8073,6 +8112,10 @@ impl Host {
         for (i, group) in groups.iter().enumerate() {
             *submitted += 1;
             let started = std::time::Instant::now();
+            // (Anything a tiled window asked for since, mapped ahead.)
+            if crate::shadow::windows_tiled() {
+                crate::tilepool::map_pending();
+            }
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
                 if cuts.is_empty() || group.len() != lists.len() {
@@ -12431,6 +12474,10 @@ impl Meter {
                         mb(SPARE_PRESSURE_TRIMMED[1].load(Ordering::Relaxed)),
                         mb(spare_warm())
                     );
+                    // Tiled windows (`VICTORY_WINDOWS_TILED`), when on.
+                    if let Some(line) = crate::shadow::tiled_line() {
+                        tracing::info!("{line}");
+                    }
                     crate::residency::memory_map_line();
                 }
             }

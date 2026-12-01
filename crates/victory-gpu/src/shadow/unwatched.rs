@@ -84,6 +84,9 @@ impl Shadow {
         if !self.unwatched_baseline.ready() || !self.unwatched_diff_candidate() {
             return None;
         }
+        // (Only of copies with two sides, which are never tiled windows: the
+        // walk below reads and writes the CPU's side across pages.)
+        debug_assert!(self.tiled.is_none());
 
         thread_local! {
             static SCRATCH: RefCell<(Vec<u8>, Vec<(usize, usize)>)> = const { RefCell::new((Vec::new(), Vec::new())) };

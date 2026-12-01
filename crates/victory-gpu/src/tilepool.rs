@@ -40,8 +40,18 @@
 //!   `place`): mapping tiles into a heap opened on title memory removed the
 //!   device. Only heaps of our own are given out as tiles.
 //!
-//! Nothing here runs unless asked for: the pool is not used by windows yet,
-//! and the probe runs only with `VICTORY_TILED_PROBE=1`.
+//! - Windows ask for their mappings with [`queue_map`], from any thread
+//!   (the threads that refresh a submission's copies among them); they are
+//!   issued only by [`map_pending`], which the thread that submits calls
+//!   under the submission lock right before it sends lists to the queue.
+//!   Mappings issued from other threads while lists were recorded or sent
+//!   removed the device elsewhere. The CPU may write a tile before its
+//!   mapping is issued (it writes through the heap's own buffer); the card
+//!   reads it only through lists sent after [`map_pending`].
+//!
+//! Nothing here runs unless asked for: the pool is used by windows only
+//! with `VICTORY_WINDOWS_TILED=1` (`crate::shadow::windows_tiled`), and the
+//! probe runs only with `VICTORY_TILED_PROBE=1`.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -151,9 +161,9 @@ pub(crate) fn usable(kind: Kind) -> bool {
 static KIND_STATS: [[AtomicU64; 6]; 2] = [const { [const { AtomicU64::new(0) }; 6] }; 2];
 
 /// Since the start: calls of `UpdateTileMappings`, their microseconds, the
-/// longest of them, those of them that unmapped a page, and tiles that
-/// could not be had (no heap could be made).
-static STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// longest of them, those of them that unmapped a page, tiles that could
+/// not be had (no heap could be made), and the pages the calls named.
+static STATS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// One heap of a pool.
 struct Heap {
@@ -491,6 +501,7 @@ pub(crate) fn map(resource: &ID3D12Resource, page: u32, tile: Option<&Tile>) {
     STATS[0].fetch_add(1, Ordering::Relaxed);
     STATS[1].fetch_add(us, Ordering::Relaxed);
     STATS[2].fetch_max(us, Ordering::Relaxed);
+    STATS[5].fetch_add(1, Ordering::Relaxed);
     match tile {
         Some(tile) => {
             KIND_STATS[tile.kind.index()][0].fetch_add(1, Ordering::Relaxed);
@@ -498,6 +509,186 @@ pub(crate) fn map(resource: &ID3D12Resource, page: u32, tile: Option<&Tile>) {
         None => {
             STATS[3].fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// The mappings asked for and not issued yet ([`queue_map`]): the reserved
+/// buffer, its page, and the tile's heap, its place in the heap and its
+/// kind (none: the page is unmapped).
+struct Pending(Vec<(ID3D12Resource, u32, Option<(ID3D12Heap, u32, Kind)>)>);
+
+// SAFETY: buffers and heaps of the device (free-threaded objects), touched
+// only behind the lock of `PENDING`.
+unsafe impl Send for Pending {}
+
+static PENDING: Mutex<Pending> = Mutex::new(Pending(Vec::new()));
+
+/// Asks for page `page` of the reserved buffer `resource` to be mapped to
+/// `tile` or, with no tile, unmapped. May be called from any thread (the
+/// threads that refresh a submission's copies, the one that drops a
+/// window): nothing reaches the card here. [`map_pending`] issues it, on
+/// the thread that submits, before the next lists go to the queue; the
+/// buffer and the heap are held until then. Asked for twice for one page
+/// before that, the last asking wins.
+pub(crate) fn queue_map(resource: &ID3D12Resource, page: u32, tile: Option<&Tile>) {
+    let to = tile.map(|t| (t.heap.clone(), t.tile_index, t.kind));
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).0.push((resource.clone(), page, to));
+}
+
+/// One `UpdateTileMappings` of [`map_pending`]: the heap its tiles lie in
+/// and their kind (none if it only unmaps), and per page named its flag and
+/// its tile's place in the heap; how many of the pages it unmaps.
+struct Call {
+    heap: Option<ID3D12Heap>,
+    kind: Option<Kind>,
+    pages: Vec<u32>,
+    flags: Vec<D3D12_TILE_RANGE_FLAGS>,
+    starts: Vec<u32>,
+    unmaps: u32,
+}
+
+/// Issues the mappings [`queue_map`] asked for, on the host's direct queue,
+/// the queue the lists run on: per reserved buffer one `UpdateTileMappings`
+/// for each heap its new tiles lie in (nearly always one, as a call names
+/// one heap) with all of those pages in it, and the pages it unmaps in the
+/// first of them. Each call is timed and counted as [`map`] does, with the
+/// pages it named.
+///
+/// Called only by the thread that submits, under the submission lock, right
+/// before the lists of a submission go to the queue, and before a
+/// submission is handed to the thread that sends it: queue order then puts
+/// every mapping ahead of the lists that read its page.
+pub(crate) fn map_pending() {
+    #[cfg(debug_assertions)]
+    debug_assert!(crate::host::submitting_here(), "tile mappings issued outside the preparing of a submission");
+    let pending = std::mem::take(&mut PENDING.lock().unwrap_or_else(|e| e.into_inner()).0);
+    if pending.is_empty() {
+        return;
+    }
+    let Some(host) = host() else {
+        return;
+    };
+    let queue = host.queue();
+    // By buffer, in the order first asked for, then by page: the last
+    // asking for a page wins (a page mapped and unmapped again is unmapped).
+    type Pages = std::collections::BTreeMap<u32, Option<(ID3D12Heap, u32, Kind)>>;
+    let mut buffers: Vec<(ID3D12Resource, Pages)> = Vec::new();
+    let mut place: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for (resource, page, to) in pending {
+        let at = *place.entry(resource.as_raw() as usize).or_insert_with(|| {
+            buffers.push((resource.clone(), Pages::new()));
+            buffers.len() - 1
+        });
+        buffers[at].1.insert(page, to);
+    }
+    for (resource, pages) in buffers {
+        let mut calls: Vec<Call> = Vec::new();
+        let mut unmapped: Vec<u32> = Vec::new();
+        for (page, to) in pages {
+            let Some((heap, tile_index, kind)) = to else {
+                unmapped.push(page);
+                continue;
+            };
+            let at = match calls.iter().position(|c| c.heap.as_ref().is_some_and(|h| h.as_raw() == heap.as_raw())) {
+                Some(at) => at,
+                None => {
+                    calls.push(Call {
+                        heap: Some(heap),
+                        kind: Some(kind),
+                        pages: Vec::new(),
+                        flags: Vec::new(),
+                        starts: Vec::new(),
+                        unmaps: 0,
+                    });
+                    calls.len() - 1
+                }
+            };
+            let call = &mut calls[at];
+            call.pages.push(page);
+            call.flags.push(D3D12_TILE_RANGE_FLAG_NONE);
+            call.starts.push(tile_index);
+        }
+        if !unmapped.is_empty() {
+            if calls.is_empty() {
+                calls.push(Call {
+                    heap: None,
+                    kind: None,
+                    pages: Vec::new(),
+                    flags: Vec::new(),
+                    starts: Vec::new(),
+                    unmaps: 0,
+                });
+            }
+            let first = &mut calls[0];
+            for page in unmapped {
+                first.pages.push(page);
+                first.flags.push(D3D12_TILE_RANGE_FLAG_NULL);
+                first.starts.push(0);
+                first.unmaps += 1;
+            }
+        }
+        for call in &calls {
+            issue(queue, &resource, call);
+        }
+    }
+}
+
+/// One call of [`map_pending`]: each page named is a region of one tile and
+/// a range of one tile.
+fn issue(queue: &ID3D12CommandQueue, resource: &ID3D12Resource, call: &Call) {
+    let n = call.pages.len();
+    if n == 0 {
+        return;
+    }
+    let coordinates: Vec<D3D12_TILED_RESOURCE_COORDINATE> = call
+        .pages
+        .iter()
+        .map(|&page| D3D12_TILED_RESOURCE_COORDINATE {
+            X: page,
+            Y: 0,
+            Z: 0,
+            Subresource: 0,
+        })
+        .collect();
+    let sizes = vec![
+        D3D12_TILE_REGION_SIZE {
+            NumTiles: 1,
+            ..Default::default()
+        };
+        n
+    ];
+    let counts = vec![1u32; n];
+    let began = std::time::Instant::now();
+    // SAFETY: a live reserved buffer (held by the caller) and, if given, a
+    // live heap of ours (held by the call); `n` regions of one tile each at
+    // pages of the buffer, and `n` ranges of one tile each, in arrays of `n`
+    // entries that live through the call. A range with the null flag names
+    // no tile of the heap, and a call of such ranges alone names no heap.
+    unsafe {
+        queue.UpdateTileMappings(
+            resource,
+            n as u32,
+            Some(coordinates.as_ptr()),
+            Some(sizes.as_ptr()),
+            call.heap.as_ref(),
+            n as u32,
+            Some(call.flags.as_ptr()),
+            Some(call.starts.as_ptr()),
+            Some(counts.as_ptr()),
+            D3D12_TILE_MAPPING_FLAG_NONE,
+        );
+    }
+    let us = began.elapsed().as_micros() as u64;
+    crate::host::tiles_mapped_on(queue);
+    STATS[0].fetch_add(1, Ordering::Relaxed);
+    STATS[1].fetch_add(us, Ordering::Relaxed);
+    STATS[2].fetch_max(us, Ordering::Relaxed);
+    STATS[5].fetch_add(n as u64, Ordering::Relaxed);
+    if call.unmaps > 0 {
+        STATS[3].fetch_add(1, Ordering::Relaxed);
+    }
+    if let Some(kind) = call.kind {
+        KIND_STATS[kind.index()][0].fetch_add(n as u64 - u64::from(call.unmaps), Ordering::Relaxed);
     }
 }
 
@@ -541,8 +732,9 @@ pub(crate) fn reserved_buffer(len: u64) -> Option<ID3D12Resource> {
 }
 
 /// The tiles in one line: per kind, tiles mapped, taken, given back, out
-/// now, heaps now (made, released); the calls of `UpdateTileMappings`,
-/// microseconds a call and the longest; tiles that could not be had.
+/// now, heaps now (made, released); the calls of `UpdateTileMappings`, the
+/// pages they named and how many a call, microseconds a call and the
+/// longest; tiles that could not be had.
 pub(crate) fn line() -> String {
     let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let mut kinds = Vec::with_capacity(2);
@@ -563,12 +755,15 @@ pub(crate) fn line() -> String {
         ));
     }
     let calls = get(&STATS[0]);
+    let a_call = |v: u64| if calls == 0 { 0.0 } else { v as f64 / calls as f64 };
     format!(
-        "tiles of windows: {}; UpdateTileMappings: {} calls ({} unmapping), {:.1} us a call, the longest {} us; tiles that could not be had: {}",
+        "tiles of windows: {}; UpdateTileMappings: {} calls ({} unmapping), {} pages ({:.1} a call), {:.1} us a call, the longest {} us; tiles that could not be had: {}",
         kinds.join("; "),
         calls,
         get(&STATS[3]),
-        if calls == 0 { 0.0 } else { get(&STATS[1]) as f64 / calls as f64 },
+        get(&STATS[5]),
+        a_call(get(&STATS[5])),
+        a_call(get(&STATS[1])),
         get(&STATS[2]),
         get(&STATS[4]),
     )
