@@ -128,6 +128,13 @@ impl Registry {
         Some(e)
     }
 
+    /// Whether the top level at `console` names a bottom level the registry no longer holds
+    /// (evicted, or its memory let go): such a top level is rebuilt, or its instances masked,
+    /// before any query is bound to it.
+    pub fn stale(&self, console: u64) -> bool {
+        self.entries.get(&console).is_some_and(|e| e.kind == Kind::Top && e.names.iter().any(|b| !self.entries.contains_key(b)))
+    }
+
     /// The bottom levels that may go to bring the registry under `budget`: never one a live top
     /// level names (`live`: the top levels built this frame or still in flight), least recently
     /// named first, down to 90% of the budget, at most `most` of them.
@@ -179,7 +186,17 @@ pub struct Backlog {
 }
 
 impl Backlog {
+    /// A refit depends on its structure built whole (ALLOW_UPDATE, the same geometry count and
+    /// flags), so it never waits beside a full build of the same address: a refit asked while
+    /// one waits is dropped (the build makes the structure current), and a newer full build drops
+    /// a waiting refit there.
     pub fn ask(&mut self, r: Request) {
+        if r.refit && self.waiting.iter().any(|w| w.console == r.console && !w.refit) {
+            return;
+        }
+        if !r.refit {
+            self.waiting.retain(|w| !(w.console == r.console && w.refit));
+        }
         if let Some(old) = self.waiting.iter_mut().find(|w| w.console == r.console && w.refit == r.refit) {
             *old = r;
         } else {
@@ -197,7 +214,8 @@ impl Backlog {
 
     /// This frame's share: every request with postbuild information, then in order up to `builds`
     /// builds of at most `input_bytes` of inputs (one always goes, whatever its size) and
-    /// `refits` refits.
+    /// `refits` refits. Requests with postbuild information count into the builds and bytes taken
+    /// too (they go whatever the caps say).
     pub fn take(&mut self, builds: usize, input_bytes: u64, refits: usize) -> Vec<Request> {
         let mut out = Vec::new();
         let (mut nb, mut bytes, mut nr) = (0usize, 0u64, 0usize);
@@ -246,10 +264,13 @@ mod tests {
 
     #[test]
     fn budgets_by_tier_and_vendor() {
-        assert_eq!(budget(6 * GB, Vendor::Nvidia), 256 * MB);
-        assert_eq!(budget(8 * GB, Vendor::Amd), 640 * MB);
-        assert_eq!(budget(12 * GB, Vendor::Nvidia), 768 * MB);
-        assert_eq!(budget(16 * GB, Vendor::Amd), 2048 * MB);
+        // DXGI's local budgets of 6, 8, 12 and 16 GB cards (about 5.5, 7.3, 10.9 and 15 GiB).
+        assert_eq!(budget(5632 * MB, Vendor::Nvidia), 256 * MB);
+        assert_eq!(budget(7475 * MB, Vendor::Amd), 640 * MB);
+        assert_eq!(budget(11162 * MB, Vendor::Nvidia), 768 * MB);
+        assert_eq!(budget(15 * GB, Vendor::Nvidia), 1536 * MB);
+        // The AMD top tier is held to 12% of the local budget.
+        assert_eq!(budget(15 * GB, Vendor::Amd), 15 * GB / 100 * 12);
         // Never past 12% of the local budget.
         assert_eq!(budget(3 * GB, Vendor::Amd), 3 * GB / 100 * 12);
     }
@@ -269,14 +290,21 @@ mod tests {
         r.built(0x3000, Kind::Bottom, 100, 3, BTreeSet::new());
         r.built(0x9000, Kind::Top, 10, 4, BTreeSet::from([0x1000]));
         assert_eq!(r.bytes(), 310);
-        // 0x1000 is the oldest named, but the live top level names it (and named it at frame 4).
-        assert_eq!(r.to_evict(250, &[0x9000], 8), [0x2000, 0x3000]);
-        // Without a live top level, least recently named first, down to 90% of the budget.
-        assert_eq!(r.to_evict(250, &[], 8), [0x2000, 0x3000]);
-        assert_eq!(r.to_evict(300, &[], 8), [0x2000]);
+        // Over 250, down to 225: one goes. 0x1000 is named by the live top level (and was named
+        // at frame 4), so the least recently named free one goes.
+        assert_eq!(r.to_evict(250, &[0x9000], 8), [0x2000]);
+        assert_eq!(r.to_evict(250, &[], 8), [0x2000]);
+        // Down to 90 of 100: all three free ones, oldest first, 0x1000 last.
+        assert_eq!(r.to_evict(100, &[], 8), [0x2000, 0x3000, 0x1000]);
+        assert_eq!(r.to_evict(100, &[0x9000], 8), [0x2000, 0x3000]);
+        assert_eq!(r.to_evict(100, &[], 1), [0x2000]);
         assert!(r.to_evict(400, &[], 8).is_empty());
         r.gone(0x2000);
         assert_eq!(r.bytes(), 210);
+        // A top level naming a bottom level gone is stale.
+        assert!(!r.stale(0x9000));
+        r.gone(0x1000);
+        assert!(r.stale(0x9000));
     }
 
     #[test]
@@ -294,5 +322,29 @@ mod tests {
         assert_eq!(now[0].input_bytes, 60 * MB);
         assert_eq!(b.take(8, 64 * MB, 1).iter().map(|r| r.console).collect::<Vec<_>>(), [2, 4]);
         assert!(b.is_empty());
+    }
+
+    #[test]
+    fn a_refit_never_waits_beside_a_full_build_of_its_address() {
+        let req = |console, refit| Request { console, kind: Kind::Bottom, input_bytes: 10, refit, postbuild: false };
+        // A refit asked while a build of its address waits is dropped.
+        let mut b = Backlog::default();
+        b.ask(req(7, false));
+        b.ask(req(7, true));
+        assert_eq!(b.len(), 1);
+        // A newer full build drops a waiting refit of its address.
+        let mut b = Backlog::default();
+        b.ask(req(7, true));
+        b.ask(req(8, true));
+        b.ask(req(7, false));
+        assert_eq!(b.take(8, 1 << 30, 8).iter().map(|r| (r.console, r.refit)).collect::<Vec<_>>(), [(8, true), (7, false)]);
+        // So a build held back by the byte cap never lets its refit go first.
+        let big = |console| Request { console, kind: Kind::Bottom, input_bytes: 100, refit: false, postbuild: false };
+        let mut b = Backlog::default();
+        b.ask(big(1));
+        b.ask(big(9));
+        b.ask(req(9, true));
+        assert_eq!(b.take(8, 150, 8).iter().map(|r| (r.console, r.refit)).collect::<Vec<_>>(), [(1, false)]);
+        assert_eq!(b.take(8, 150, 8).iter().map(|r| (r.console, r.refit)).collect::<Vec<_>>(), [(9, false)]);
     }
 }
