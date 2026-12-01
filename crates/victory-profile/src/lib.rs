@@ -30,9 +30,18 @@ pub const ROLES: &[&str] = &[
     "bake_geometry",
     "interface_composite",
     "scene_kernel_64",
+    "wave_wide",
+    "wave_wide_refused",
+    "tile_list_append",
+    "tiled_light_writers",
+    "shadow_rays",
     "leave_out",
     "early_pipeline",
+    "scene_input",
     "face_shapes",
+    "rt_resolve",
+    "probe_ray_activation",
+    "cull_census",
     "ambient.",
     "water.",
     "pass.",
@@ -43,12 +52,24 @@ pub fn known_role(role: &str) -> bool {
     ROLES.iter().any(|&known| if let Some(family) = known.strip_suffix('.') { role.len() > family.len() + 1 && role.starts_with(known) } else { role == known })
 }
 
-/// How a shader is told: the engine's 16-hex hash of its program, or the
-/// length and FNV-1a hash of its name.
+/// How a shader is told: the engine's 16-hex hash of its program; the
+/// 16-byte digest its container carries (what the translator has at hand);
+/// or the length and FNV-1a hash of its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShaderId {
     Hash(u64),
+    Digest([u8; 16]),
     Name { len: u32, fnv: u64 },
+}
+
+/// A patch of a shader's own code before translation: at `offset` in the
+/// program, the bytes `expect` are replaced by `replace` (both the same
+/// length). A shader whose bytes there differ is left as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodePatch {
+    pub offset: u32,
+    pub expect: Vec<u8>,
+    pub replace: Vec<u8>,
 }
 
 /// Bytes to write at an offset of the executable's image, and the hash of
@@ -106,6 +127,7 @@ pub struct Profile {
     image: [u8; 32],
     groups: HashMap<String, Vec<Patch>>,
     shaders: HashMap<String, Vec<ShaderId>>,
+    code: HashMap<(String, ShaderId), Vec<CodePatch>>,
     tables: HashMap<String, (PathBuf, [u8; 32])>,
     dir: PathBuf,
 }
@@ -122,6 +144,21 @@ struct File {
     shader: Vec<ShaderEntry>,
     #[serde(default)]
     table: Vec<TableEntry>,
+    #[serde(default)]
+    code_patch: Vec<CodePatchEntry>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodePatchEntry {
+    role: String,
+    #[serde(default)]
+    hash: Option<String>,
+    #[serde(default)]
+    digest: Option<String>,
+    offset: u32,
+    expect: String,
+    replace: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -146,6 +183,8 @@ struct ShaderEntry {
     #[serde(default)]
     hash: Option<String>,
     #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
     name_len: Option<u32>,
     #[serde(default)]
     name_fnv: Option<String>,
@@ -157,6 +196,27 @@ struct TableEntry {
     name: String,
     file: String,
     blake3: String,
+}
+
+/// A shader's identity from an entry: exactly one of a 16-hex `hash`, a
+/// 32-hex `digest`, or `name_len` with a 16-hex `name_fnv`.
+fn shader_id(role: &str, hash: Option<&str>, digest: Option<&str>, name_len: Option<u32>, name_fnv: Option<&str>) -> Result<ShaderId, Refused> {
+    let bad = |what: &str| Refused::Entry(format!("shader of role {role}: {what}"));
+    match (hash, digest, name_len, name_fnv) {
+        (Some(h), None, None, None) => {
+            let h = h.trim();
+            if h.len() != 16 {
+                return Err(bad("hash is not 16 hex digits"));
+            }
+            Ok(ShaderId::Hash(u64::from_str_radix(h, 16).map_err(|_| bad("hash"))?))
+        }
+        (None, Some(d), None, None) => {
+            let d = hex(d).and_then(|b| <[u8; 16]>::try_from(b).ok()).ok_or_else(|| bad("digest is not 32 hex digits"))?;
+            Ok(ShaderId::Digest(d))
+        }
+        (None, None, Some(len), Some(fnv)) => Ok(ShaderId::Name { len, fnv: u64::from_str_radix(fnv.trim(), 16).map_err(|_| bad("name_fnv"))? }),
+        _ => Err(bad("give one of hash, digest, or name_len with name_fnv")),
+    }
 }
 
 /// Hex digits to bytes; `None` for an odd length or a non-hex digit.
@@ -203,21 +263,22 @@ impl Profile {
                 tracing::warn!(role = %s.role, "a title profile shader's role is not one this engine knows: left out");
                 continue;
             }
-            let id = match (s.hash, s.name_len, s.name_fnv) {
-                (Some(h), None, None) => {
-                    let h = h.trim();
-                    if h.len() != 16 {
-                        return Err(Refused::Entry(format!("shader of role {}: hash is not 16 hex digits", s.role)));
-                    }
-                    ShaderId::Hash(u64::from_str_radix(h, 16).map_err(|_| Refused::Entry(format!("shader of role {}: hash", s.role)))?)
-                }
-                (None, Some(len), Some(fnv)) => ShaderId::Name {
-                    len,
-                    fnv: u64::from_str_radix(fnv.trim(), 16).map_err(|_| Refused::Entry(format!("shader of role {}: name_fnv", s.role)))?,
-                },
-                _ => return Err(Refused::Entry(format!("shader of role {}: give hash, or name_len and name_fnv", s.role))),
-            };
+            let id = shader_id(&s.role, s.hash.as_deref(), s.digest.as_deref(), s.name_len, s.name_fnv.as_deref())?;
             profile.shaders.entry(s.role).or_default().push(id);
+        }
+        for c in file.code_patch {
+            if !known_role(&c.role) {
+                tracing::warn!(role = %c.role, "a title profile code patch's role is not one this engine knows: left out");
+                continue;
+            }
+            let id = shader_id(&c.role, c.hash.as_deref(), c.digest.as_deref(), None, None)?;
+            let (Some(expect), Some(replace)) = (hex(&c.expect), hex(&c.replace)) else {
+                return Err(Refused::Entry(format!("code patch of role {} at {:#x}: expect and replace must be hex", c.role, c.offset)));
+            };
+            if expect.len() != replace.len() || expect.is_empty() {
+                return Err(Refused::Entry(format!("code patch of role {} at {:#x}: expect and replace differ in length", c.role, c.offset)));
+            }
+            profile.code.entry((c.role, id)).or_default().push(CodePatch { offset: c.offset, expect, replace });
         }
         for t in file.table {
             if t.file.contains(['/', '\\']) || t.file.contains("..") {
@@ -242,6 +303,41 @@ impl Profile {
     /// Whether shader `id` plays `role`.
     pub fn plays(&self, id: ShaderId, role: &str) -> bool {
         self.shaders(role).contains(&id)
+    }
+
+    /// The patches of shader `id`'s code for `role` (none if the profile has
+    /// none).
+    pub fn code_patches(&self, role: &str, id: ShaderId) -> &[CodePatch] {
+        self.code.get(&(role.to_string(), id)).map_or(&[], Vec::as_slice)
+    }
+
+    /// A digest of everything in the profile that decides how shaders are
+    /// translated (the roles and code patches), for the shader cache's key:
+    /// a profile that changes a translation makes the cached one stale.
+    pub fn translation_key(&self) -> [u8; 32] {
+        let mut h = blake3::Hasher::new();
+        let mut roles: Vec<_> = self.shaders.iter().collect();
+        roles.sort_by(|a, b| a.0.cmp(b.0));
+        for (role, ids) in roles {
+            h.update(role.as_bytes());
+            let mut ids: Vec<String> = ids.iter().map(|id| format!("{id:?}")).collect();
+            ids.sort();
+            for id in ids {
+                h.update(id.as_bytes());
+            }
+        }
+        let mut code: Vec<_> = self.code.iter().collect();
+        code.sort_by_key(|entry| format!("{:?}", entry.0));
+        for ((role, id), patches) in code {
+            h.update(role.as_bytes());
+            h.update(format!("{id:?}").as_bytes());
+            for p in patches {
+                h.update(&p.offset.to_le_bytes());
+                h.update(&p.expect);
+                h.update(&p.replace);
+            }
+        }
+        *h.finalize().as_bytes()
     }
 
     /// The roles under family `family` (`"pass."`) and their shaders.
@@ -457,6 +553,26 @@ blake3 = "{}"
         assert!(matches!(Profile::parse(&outside, dir.path(), &hash), Err(Refused::Entry(_))));
         let unknown_key = text.replacen("format = 1", "format = 1\nsurprise = 3", 1);
         assert!(matches!(Profile::parse(&unknown_key, dir.path(), &hash), Err(Refused::Unreadable(_))));
+    }
+
+    #[test]
+    fn digests_and_code_patches_are_read() {
+        let (dir, _, hash, text) = setup();
+        let text = format!(
+            "{text}\n[[shader]]\nrole = \"wave_wide\"\ndigest = \"00112233445566778899aabbccddeeff\"\n\
+             [[code_patch]]\nrole = \"tiled_light_writers\"\ndigest = \"00112233445566778899aabbccddeeff\"\n\
+             offset = 64\nexpect = \"01020304\"\nreplace = \"05060708\"\n"
+        );
+        let p = Profile::parse(&text, dir.path(), &hash).unwrap();
+        let id = ShaderId::Digest([0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        assert!(p.plays(id, "wave_wide"));
+        assert_eq!(p.code_patches("tiled_light_writers", id), &[CodePatch { offset: 64, expect: vec![1, 2, 3, 4], replace: vec![5, 6, 7, 8] }]);
+        // The translation key changes with what decides translations.
+        let plain = Profile::parse(&setup().3, dir.path(), &hash).unwrap();
+        assert_ne!(p.translation_key(), plain.translation_key());
+        // Expect and replace of different lengths refuse the profile.
+        let uneven = text.replacen("replace = \"05060708\"", "replace = \"0506\"", 1);
+        assert!(matches!(Profile::parse(&uneven, dir.path(), &hash), Err(Refused::Entry(_))));
     }
 
     #[test]

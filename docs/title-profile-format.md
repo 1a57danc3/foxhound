@@ -37,6 +37,16 @@ hash = "0123456789abcdef"       # the engine's 16-hex id of the program
 # name_len = 24
 # name_fnv = "…16 hex…"         # FNV-1a 64 of the name
 
+# or by the 16-byte digest the shader's container carries:
+# digest = "…32 hex…"
+
+[[code_patch]]                  # a patch of a shader's own code before translation
+role = "tiled_light_writers"
+digest = "…32 hex…"             # or hash = "…16 hex…"
+offset = 0x40                   # in the program
+expect = "…hex…"                # the bytes there; a shader that differs is left alone
+replace = "…hex…"               # as many bytes as `expect`
+
 [[table]]
 name = "bcpack"
 file = "bcpack-tables.dat"     # beside profile.toml
@@ -61,6 +71,10 @@ A role names what the engine does with a shader, never what the title calls it:
 | `ambient.*` | uses it for the stand-in for indirect light (each sub-role one input) |
 | `water.*` | applies the water fixes to it |
 | `pass.*` | counts it in the pass listing under that number |
+
+The translator's roles (`scene_kernel_64`, `wave_wide`, `wave_wide_refused`, `tile_list_append`, `tiled_light_writers`, `shadow_rays`) and code patches decide how shaders are translated: the profile's translation key (a digest of them) is part of the shader cache's key, so a changed profile translates anew.
+
+Other roles: `scene_input` (pipelines made at creation), `rt_resolve` and `probe_ray_activation` (left out of cold pipeline making), `cull_census` (a diagnostic count).
 
 A role the engine does not know is left out with a line, not an error.
 
