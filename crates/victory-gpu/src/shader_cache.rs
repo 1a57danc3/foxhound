@@ -83,6 +83,8 @@ fn build() -> [u8; 32] {
             "VICTORY_SHADOW_RAYS_LIT",
             "VICTORY_WAVE_WIDE_REFUSED",
             "VICTORY_BVH_BUILDER",
+            // Whether an image descriptor's synthesized words tell a null view from a bound one.
+            "VICTORY_NULL_VIEW",
             "VICTORY_LDS_LOOP_ATOMICS",
             "VICTORY_LDS_BOUNDS",
             // The water's two switches pick the form too: a cache made with

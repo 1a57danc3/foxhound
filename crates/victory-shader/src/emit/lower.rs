@@ -1465,6 +1465,15 @@ fn linear_clamp_sampler(words: &[u32]) -> bool {
     s.filter & !1 == 0x14 && s.address == [3, 3, 3]
 }
 
+/// Whether the words synthesized for an image's descriptor tell a null view (all 0) from a bound
+/// one (a format mark in dword 1), as the title's own test of dword 1 expects (on;
+/// `VICTORY_NULL_VIEW=0`: dword 1 holds the width's two lowest bits alone, as before). Part of
+/// the translation: the shader cache keys on it.
+fn null_view() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NULL_VIEW").is_none_or(|v| v != "0"))
+}
+
 /// Whether LDS atomics in loops go without a meeting of the host waves ([`LdsOrder::looped`];
 /// `VICTORY_LDS_LOOP_ATOMICS=0`: they meet, as before 2026-11-27).
 fn loop_atomics_on() -> bool {
@@ -7427,6 +7436,7 @@ impl<'a> Lower<'a> {
             Some(kind) => {
                 let one = self.s.m.i32(1);
                 let w = field(self, 0);
+                let raw_w = w;
                 let (height, depth) = match kind {
                     1 => (one, one),
                     2 => (field(self, 1), one),
@@ -7458,6 +7468,30 @@ impl<'a> Lower<'a> {
                 let base = k(self, 0xFAC | ty << 28);
                 let last = self.s.m.bin(c, Bin::Shl, levels, k16);
                 let d3 = self.s.m.bin(c, Bin::Or, base, last);
+                // Bound or null. On the console a null view's dword 1 is 0 and a bound
+                // view's is not: the console compiler's size query gives 0 exactly when
+                // dword 1 is 0, and a valid image's dword 1 holds its format code, which is
+                // not 0. Dword 1 as made above is only the width's lowest two bits less
+                // one: 0 for a bound texture 1, 5, 9... wide, which the title's test then
+                // took for no texture, and 0xC000_0000 for a null view (the host's width
+                // 0), which it took for one 65,536 wide. So a bound view gets a format
+                // mark (bit 20, the format field's lowest) beside its width bits, and a
+                // null view gets 0 in all four. After VIctory-xmem 109cdb56 (lobomfz).
+                // `VICTORY_NULL_VIEW=0`: as before. Part of the translation.
+                let (d1, d2, d3, depth) = if null_view() {
+                    let zero = k(self, 0);
+                    let bound = self.s.m.cmp(c, pred::NE, raw_w, zero);
+                    let mark = k(self, 1 << 20);
+                    let d1 = self.s.m.bin(c, Bin::Or, d1, mark);
+                    (
+                        self.s.m.select(c, bound, d1, zero),
+                        self.s.m.select(c, bound, d2, zero),
+                        self.s.m.select(c, bound, d3, zero),
+                        self.s.m.select(c, bound, depth, zero),
+                    )
+                } else {
+                    (d1, d2, d3, depth)
+                };
                 vec![(1, d1), (2, d2), (3, d3), (4, depth)]
             }
             None => {
