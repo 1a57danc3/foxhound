@@ -98,14 +98,14 @@ pub(crate) fn emit(s: &mut Shader, block: usize, structure: V, ray: &Ray) -> Que
     Query { exit, handle, status, t }
 }
 
-/// A committed hit's `i32` index or id in `block` (`which`: one of [`op`]'s COMMITTED_* index
-/// opcodes).
 /// The handle of the top level a lifted query traces: the root SRV at
 /// [`super::shader::SLOT_RT_STRUCTURE`], listed with the shader's root SRVs.
 pub(crate) fn structure(s: &mut Shader) -> V {
     s.rt_structure_handle(super::shader::SLOT_RT_STRUCTURE)
 }
 
+/// A committed hit's `i32` index or id in `block` (`which`: one of [`op`]'s COMMITTED_* index
+/// opcodes).
 pub(crate) fn committed_index(s: &mut Shader, block: usize, query: V, which: u32) -> V {
     let i32t = s.t.i32;
     s.op(block, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, which, &[query])
