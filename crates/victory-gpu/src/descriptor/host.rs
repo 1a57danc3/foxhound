@@ -530,12 +530,9 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
 ///
 /// `VICTORY_NEUTRAL_PENDING=0`: the typed null for these too, as before, so one build shows both
 /// sides.
-fn streaming_fallback(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_NEUTRAL_PENDING").is_none_or(|v| v != "0")) {
-        null_for(view, at);
-        return None;
-    }
+///
+/// `path`: which of [`NEUTRAL`]'s counts the slot joins (both sides of the switch count).
+fn streaming_fallback(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, path: usize) -> Option<ID3D12Resource> {
     let format = match view {
         View::Shader(_, Some(desc)) => DXGI_FORMAT(desc[0] as i32),
         View::Placed(false, resource, desc) if resource[0] != 1 => DXGI_FORMAT(desc[0] as i32),
@@ -551,12 +548,68 @@ fn streaming_fallback(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID
         | DXGI_FORMAT_BC4_UNORM
         | DXGI_FORMAT_BC5_UNORM
         | DXGI_FORMAT_BC7_UNORM
-        | DXGI_FORMAT_BC7_UNORM_SRGB => neutral_for(view, at),
+        | DXGI_FORMAT_BC7_UNORM_SRGB => {
+            NEUTRAL[path].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if neutral_pending() {
+                neutral_for(view, at)
+            } else {
+                null_for(view, at);
+                None
+            }
+        }
         _ => {
             null_for(view, at);
             None
         }
     }
+}
+
+/// Whether a compressed texture that is not there yet is shown as the neutral texture on the two
+/// paths of [`streaming_fallback`] (on; `VICTORY_NEUTRAL_PENDING=0`: as a typed null).
+fn neutral_pending() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NEUTRAL_PENDING").is_none_or(|v| v != "0"))
+}
+
+/// Since the start, slots that got the neutral texture in the place of one that is not there:
+/// as their view was taken back, as their texture had no host object yet (both
+/// [`streaming_fallback`]; with `VICTORY_NEUTRAL_PENDING=0` these got a null and are counted
+/// all the same), and as their upload waited (the stand-in there was before).
+static NEUTRAL: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+const TAKEN_BACK: usize = 0;
+const NO_OBJECT: usize = 1;
+const UPLOAD_WAITS: usize = 2;
+
+/// Logs [`NEUTRAL`] once a second, with how many slots hold the neutral texture then (its
+/// references but the one of its owner: each slot that shows it keeps one). For setting a mark
+/// of a wrongly coloured object against what the slots were given in that second.
+fn log_neutral() {
+    use std::sync::atomic::Ordering::Relaxed;
+    static AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static WAS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+    let now = crate::host::now_ms();
+    let at = AT.load(Relaxed);
+    if now < at + 1000 || AT.compare_exchange(at, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let n = [0, 1, 2].map(|i| NEUTRAL[i].load(Relaxed));
+    let new = [0, 1, 2].map(|i| n[i] - WAS[i].swap(n[i], Relaxed));
+    // (Asked for only once one was given: the texture is made on its first use.)
+    let held = if n[2] != 0 || (neutral_pending() && n[0] + n[1] != 0) {
+        neutral().map_or(0, |t| crate::host::references(t).saturating_sub(1))
+    } else {
+        0
+    };
+    tracing::info!(
+        "neutral texture in the place of one not there, in the last second (since the start): {} ({}) as a view was taken back, {} ({}) as the texture had no host object yet, {} ({}) as its upload waited; {held} slots hold it now{}",
+        new[0],
+        n[0],
+        new[1],
+        n[1],
+        new[2],
+        n[2],
+        if neutral_pending() { "" } else { " (VICTORY_NEUTRAL_PENDING=0: the first two got a null)" }
+    );
 }
 
 static FLIPS: Mutex<Vec<Flip>> = Mutex::new(Vec::new());
@@ -3248,6 +3301,7 @@ impl HostHeap {
                 self.put(index);
                 self.clear_twin(index);
                 LATE[3].fetch_add(u64::from(kept.is_some()), Relaxed);
+                NEUTRAL[UPLOAD_WAITS].fetch_add(u64::from(kept.is_some()), Relaxed);
                 self.keep(index, kept);
             }
             stale
@@ -3431,6 +3485,7 @@ impl HostHeap {
     /// ([`HostHeap::texture_slot_flip`]); returns how many.
     pub(crate) fn texture_slots_flip(&self) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
+        log_neutral();
         let finished = crate::host::submissions().1;
         let ready: Vec<Flip> = {
             let mut flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
@@ -3540,7 +3595,7 @@ impl HostHeap {
         }
         let at = self.at(index);
         let kept = match view_at(key as u32, (key >> 32) as u32) {
-            Some(view) => streaming_fallback(&view, at),
+            Some(view) => streaming_fallback(&view, at, TAKEN_BACK),
             None => {
                 null_view(at);
                 None
@@ -4671,6 +4726,7 @@ impl HostHeap {
                     let kept = neutral_for(&view, self.at(index));
                     self.put(index);
                     self.clear_twin(index);
+                    NEUTRAL[UPLOAD_WAITS].fetch_add(u64::from(kept.is_some()), std::sync::atomic::Ordering::Relaxed);
                     self.keep(index, kept);
                 }
                 let late = Some(crate::frame::current());
@@ -4696,7 +4752,7 @@ impl HostHeap {
             let kept = match made {
                 Some(kept) => kept,
                 None if self.sampler => None,
-                None if waiting.is_some() => streaming_fallback(&view, self.at(index)),
+                None if waiting.is_some() => streaming_fallback(&view, self.at(index), NO_OBJECT),
                 None => {
                     null_for(&view, self.at(index));
                     None
