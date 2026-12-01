@@ -733,6 +733,7 @@ struct EmitInput<'a> {
     res: &'a resource::Resources,
 }
 
+
 /// Emits a program whose earlier stages already ran.
 pub fn emit(
     c: &Container,
