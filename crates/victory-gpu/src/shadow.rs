@@ -3816,6 +3816,12 @@ mod stale_tests {
             assert!(!covers(2 * PAGE, 2 * PAGE + KERNEL_PAGE), "{kind:?}: not its part whole ({sent:?})");
             let reset = covers(2 * PAGE + KERNEL_PAGE, 2 * PAGE + 2 * KERNEL_PAGE);
             assert_eq!(reset, kind == Taken::Parts, "{kind:?}: the reset's part whole only where the kernel named it ({sent:?})");
+            drop(copy);
+            // SAFETY: our own allocations, nothing refers to them now.
+            unsafe {
+                windows_sys::Win32::System::Memory::VirtualFree(region as *mut _, 0, windows_sys::Win32::System::Memory::MEM_RELEASE);
+                windows_sys::Win32::System::Memory::VirtualFree(data.cast(), 0, windows_sys::Win32::System::Memory::MEM_RELEASE);
+            }
         }
     }
 
