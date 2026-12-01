@@ -164,9 +164,9 @@ pub fn run(
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = victory_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
-    match victory_game::identify(&hash) {
-        Some(build) => println!("build          {} ({hash})", build.label),
-        None => println!("build          unknown ({hash})"),
+    match victory_profile::get() {
+        Some(p) if p.image() == prepared.original_hash.as_bytes() => println!("build          the title profile's ({hash})"),
+        _ => println!("build          {hash}"),
     }
 
     // A 1440p-tall output instead of the program's own (the title profile's
@@ -195,7 +195,7 @@ pub fn run(
     let refused = |e: victory_profile::Refused| {
         let e = anyhow::anyhow!("{e}");
         match profile {
-            Some(p) if victory_game::identify(&hash).is_none() => e.context(changed_copy(exe, &victory_profile::hex_of(p.image()))),
+            Some(p) => e.context(changed_copy(exe, &victory_profile::hex_of(p.image()))),
             _ => e,
         }
     };
