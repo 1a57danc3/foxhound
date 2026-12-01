@@ -598,11 +598,126 @@ mod rec {
         Some(copy.gpu(address))
     }
 
+    /// The index pass (rule c): each triangle's three indices read from the title's buffer (16 or
+    /// 32 bits) and written as 32 bits; a triangle naming a vertex at or past the vertex count
+    /// becomes 0, 0, 0 (degenerate: no hit), so no build reads past the vertices.
+    const CLAMP_SOURCE: &str = r#"
+#define ROOT "RootConstants(num32BitConstants=4, b0), SRV(t0), UAV(u0)"
+cbuffer Sizes : register(b0) {
+    uint triangles;
+    uint vertices;
+    uint offset;
+    uint wide;
+};
+ByteAddressBuffer source : register(t0);
+RWByteAddressBuffer clamped : register(u0);
+uint index_at(uint i) {
+    if (wide != 0) {
+        return source.Load(offset + i * 4);
+    }
+    uint at = offset + i * 2;
+    uint word = source.Load(at & ~3u);
+    return (at & 2u) != 0 ? word >> 16 : word & 0xffffu;
+}
+[RootSignature(ROOT)]
+[numthreads(64, 1, 1)]
+void clamp(uint3 id : SV_DispatchThreadID) {
+    uint t = id.x;
+    if (t >= triangles) return;
+    uint a = index_at(t * 3), b = index_at(t * 3 + 1), c = index_at(t * 3 + 2);
+    if (a >= vertices || b >= vertices || c >= vertices) { a = 0; b = 0; c = 0; }
+    clamped.Store3(t * 12, uint3(a, b, c));
+}
+"#;
+
+    struct ClampPass {
+        root: ID3D12RootSignature,
+        pipeline: ID3D12PipelineState,
+    }
+    // SAFETY: D3D12 objects are free-threaded.
+    unsafe impl Send for ClampPass {}
+    // SAFETY: as above.
+    unsafe impl Sync for ClampPass {}
+
+    fn clamp_pass() -> Option<&'static ClampPass> {
+        static PASS: std::sync::OnceLock<Option<ClampPass>> = std::sync::OnceLock::new();
+        PASS.get_or_init(|| {
+            let host = crate::host::host()?;
+            let code = crate::host::compile(CLAMP_SOURCE, windows::core::s!("clamp"), windows::core::s!("cs_5_1"))
+                .inspect_err(|e| tracing::warn!(error = %e, "hardware ray tracing: the index pass did not compile"))
+                .ok()?;
+            // SAFETY: the root signature is inside the shader; plain creations.
+            unsafe {
+                let root: ID3D12RootSignature = host.device.CreateRootSignature(0, &code).ok()?;
+                let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                    ..Default::default()
+                };
+                let pipeline = host.device.CreateComputePipelineState(&desc).ok()?;
+                Some(ClampPass { root, pipeline })
+            }
+        })
+        .as_ref()
+    }
+
+    /// The title's `count` indices at host address `source` (`bytes` each) for `vertices`
+    /// vertices, clamped into a buffer of 32-bit indices kept by the list, ready to be read by a
+    /// build: its GPU address. Recorded at this place of `list` (the title's state is set again
+    /// after, as for every external work).
+    fn clamped_indices(list: &crate::host::HostList, source: u64, count: u32, bytes: u64, vertices: u32) -> Option<u64> {
+        let host = crate::host::host()?;
+        let pass = clamp_pass()?;
+        let triangles = count / 3;
+        if triangles == 0 {
+            return None;
+        }
+        // The pass reads whole dwords from a dword-aligned start.
+        let (base, offset) = (source & !3, (source & 3) as u32);
+        let out = buffer(&host.device, u64::from(triangles) * 12, false)?;
+        // SAFETY: a live buffer.
+        let out_gpu = unsafe { out.GetGPUVirtualAddress() };
+        let words = [triangles, vertices, offset, u32::from(bytes == 4)];
+        // SAFETY: an open list; the pass's objects live as long as the process; the source is a
+        // copy brought up to date before the list runs; the output a buffer of ours in unordered
+        // access, then made readable by the build.
+        unsafe {
+            list.list.SetComputeRootSignature(&pass.root);
+            list.list.SetPipelineState(&pass.pipeline);
+            list.list.SetComputeRoot32BitConstants(0, 4, words.as_ptr().cast(), 0);
+            list.list.SetComputeRootShaderResourceView(1, base);
+            list.list.SetComputeRootUnorderedAccessView(2, out_gpu);
+            list.list.Dispatch(triangles.div_ceil(64), 1, 1);
+            let to_read = D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                        pResource: std::mem::transmute_copy(&out),
+                        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                        StateBefore: D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        StateAfter: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    }),
+                },
+                ..Default::default()
+            };
+            list.list.ResourceBarrier(&[to_read]);
+        }
+        list.keep(&out);
+        Some(out_gpu)
+    }
+
     fn geometry(list: &crate::host::HostList, g: &Geometry) -> Option<D3D12_RAYTRACING_GEOMETRY_DESC> {
         let vertex_format = vertex_format(g.vertex_format)?;
         let (index_format, index_bytes) = index_format(g.index_format, g.index_count)?;
         let vertices = title_bytes(list, g.vertex_buffer, u64::from(g.vertex_count) * g.vertex_stride)?;
-        let indices = if g.index_count > 0 { title_bytes(list, g.index_buffer, u64::from(g.index_count) * index_bytes)? } else { 0 };
+        // Indices through the index pass (rule c): 32 bits, every triangle within the vertices.
+        let (index_format, index_count, indices) = if g.index_count > 0 {
+            let source = title_bytes(list, g.index_buffer, u64::from(g.index_count) * index_bytes)?;
+            let clamped = clamped_indices(list, source, g.index_count, index_bytes, g.vertex_count)?;
+            (DXGI_FORMAT_R32_UINT, g.index_count / 3 * 3, clamped)
+        } else {
+            (index_format, 0, 0)
+        };
         let transform = if g.transform != 0 { title_bytes(list, g.transform, 48)? } else { 0 };
         Some(D3D12_RAYTRACING_GEOMETRY_DESC {
             Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
@@ -613,7 +728,7 @@ mod rec {
                     Transform3x4: transform,
                     IndexFormat: index_format,
                     VertexFormat: vertex_format,
-                    IndexCount: g.index_count,
+                    IndexCount: index_count,
                     VertexCount: g.vertex_count,
                     IndexBuffer: indices,
                     VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: vertices, StrideInBytes: g.vertex_stride },
