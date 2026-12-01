@@ -3485,9 +3485,12 @@ impl State {
         // was often its most, 256 frames: many seconds at a city's frame rate, while a
         // texture whose memory had come stayed as it was. By the frame's time now,
         // `VICTORY_TEXTURE_LOOK_MS`; after VIctory-Belobug-AMD.)
-        let most = match look_ms() {
+        let most = (4000 / took).clamp(16, 256);
+        // (The look at a slot whose memory is not there: by the clock when
+        // `VICTORY_TEXTURE_LOOK_MS` is set. Slots held back for room keep `most`.)
+        let look = match look_ms() {
             Some(ms) => (ms / frame_ms(frame, now)).clamp(1, 256),
-            None => (4000 / took).clamp(16, 256),
+            None => most,
         };
         // What a table entry of a texture a shader samples says.
         let sampled = UsedResource {
@@ -3673,7 +3676,7 @@ impl State {
                     outcome(slot_outcome::AWAY);
                     // Streamed out: what the slot showed is let go.
                     rest(0, || host.texture_slot_gone(index));
-                    tells.tell(index, write, Told::Later(frame, most));
+                    tells.tell(index, write, Told::Later(frame, look));
                     continue;
                 }
                 rest(0, || host.texture_slot_here(index));
@@ -3683,7 +3686,7 @@ impl State {
                         HEAP_TEXTURES_PARTLY[0].fetch_add(1, Ordering::Relaxed);
                         partly_watch::seen(index, frame);
                         outcome(slot_outcome::NO_MORE);
-                        tells.tell(index, write, Told::Later(frame, most));
+                        tells.tell(index, write, Told::Later(frame, look));
                         continue;
                     }
                     if !crate::texture::committed(address as *const u8, 1) {
