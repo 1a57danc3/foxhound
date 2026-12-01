@@ -27,8 +27,13 @@ blake3 = "…64 hex digits…"     # the executable's file
 [[patch]]
 group = "some_group"            # applied all or nothing
 offset = 0x1234                 # in the executable's image, as loaded
-stock_blake3 = "…64 hex…"       # BLAKE3 of the bytes there now, as many as `replace` has
-replace = "9090"                # the bytes written instead, in hex
+stock_len = 8                   # bytes checked from offset (default: as many as `replace` has)
+stock_blake3 = "…64 hex…"       # BLAKE3 of those bytes; or stock = "…hex…", the bytes themselves
+replace = "b8 {rate:u32} .. 90" # a template: hex bytes, `..` keeps a byte, {value:width} the engine fills in
+
+[[place]]                       # an offset read while running (diagnostics), never written
+name = "some_place"
+offset = 0x5678                 # or value = 0x48, a number
 
 [[shader]]
 role = "bake"                   # what the engine does with it
@@ -54,6 +59,22 @@ blake3 = "…64 hex…"
 ```
 
 Unknown keys refuse the file (a misspelling is not silently ignored).
+
+## Patch templates and the values the engine fills in
+
+A patch's `replace` is a template. Each value is written little-endian, and only the engine fills it in, from its own settings, never from the profile:
+
+| Value | Width | What it is |
+|---|---|---|
+| `rate` | u32 | the frame rate the program is given (`VICTORY_FRAME_INTERVAL_MS`, `VICTORY_TITLE_FPS`); 0 for no limit |
+| `sim_rate` | u32 | the rate its shortest timer step is made of: `rate`, or 1000 for no limit |
+| `output_width`, `output_height` | u32 | the display mode of a native output |
+| `scanout_bytes` | u32 | the scanout reservation for that mode (two tiled RGBA8 surfaces, rounded to 2 MiB) |
+| `scene_scale` | f32 | the scene's scale of the output |
+| `upscaler_mode` | u8 | the FidelityFX quality mode (0 native AA to 4 ultra performance) |
+| `upscaler_scale` | f32 | that mode's scale |
+
+The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`VICTORY_NATIVE_1440P`, `VICTORY_NATIVE_ULTRAWIDE`, `VICTORY_RENDER_1080P`), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `VICTORY_FSR_PATH`), and `frame_rate` for a frame rate. A group is applied all or nothing: every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group (not the profile); a width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once.
 
 ## Roles
 

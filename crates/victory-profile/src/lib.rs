@@ -78,13 +78,131 @@ pub struct CodePatch {
     pub replace: Vec<u8>,
 }
 
-/// Bytes to write at an offset of the executable's image, and the hash of
-/// the bytes that must be there before.
+/// The values a patch template can ask for, each filled in by the engine
+/// from its own settings (never from the profile), with its width:
+/// `rate` and `sim_rate` (the frame rate the program is given, and the rate
+/// its shortest timer step is made of: the same, or 1000 for no limit),
+/// `output_width` and `output_height` (the display mode), `scanout_bytes`
+/// (the scanout buffers' reservation for that mode), `scene_scale` (the
+/// scene's scale of the output), `upscaler_mode` and `upscaler_scale` (the
+/// FidelityFX quality mode and its scale).
+pub const VALUES: &[(&str, Width)] = &[
+    ("rate", Width::U32),
+    ("sim_rate", Width::U32),
+    ("output_width", Width::U32),
+    ("output_height", Width::U32),
+    ("scanout_bytes", Width::U32),
+    ("scene_scale", Width::F32),
+    ("upscaler_mode", Width::U8),
+    ("upscaler_scale", Width::F32),
+];
+
+/// How a template value is written (little-endian).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    U8,
+    U32,
+    F32,
+}
+
+impl Width {
+    fn len(self) -> usize {
+        match self {
+            Width::U8 => 1,
+            Width::U32 | Width::F32 => 4,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Width::U8 => "u8",
+            Width::U32 => "u32",
+            Width::F32 => "f32",
+        }
+    }
+}
+
+/// One byte of a patch's template: kept as it is, written, or part of a
+/// value the engine fills in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    Keep,
+    Byte(u8),
+    Value(&'static str, Width),
+}
+
+/// What must be at a site before it is patched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stock {
+    /// The BLAKE3 hash of the bytes.
+    Hash([u8; 32]),
+    /// The bytes themselves.
+    Exact(Vec<u8>),
+}
+
+/// A site of a patch group: what must be at `offset` of the executable's
+/// image (`stock_len` bytes) and the template written there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Patch {
     pub offset: u64,
-    pub stock: [u8; 32],
-    pub replace: Vec<u8>,
+    pub stock_len: usize,
+    pub stock: Stock,
+    pub replace: Vec<Piece>,
+}
+
+/// The engine's values for a group's templates ([`VALUES`]).
+#[derive(Clone, Debug, Default)]
+pub struct Values(HashMap<&'static str, Vec<u8>>);
+
+impl Values {
+    fn known(name: &str, width: Width) -> &'static str {
+        let (known, w) = VALUES.iter().find(|(n, _)| *n == name).copied().unwrap_or_else(|| panic!("{name} is not a template value"));
+        assert_eq!(w, width, "{name} is written as {}", w.word());
+        known
+    }
+
+    pub fn u32(mut self, name: &str, v: u32) -> Self {
+        self.0.insert(Self::known(name, Width::U32), v.to_le_bytes().to_vec());
+        self
+    }
+
+    pub fn f32(mut self, name: &str, v: f32) -> Self {
+        self.0.insert(Self::known(name, Width::F32), v.to_le_bytes().to_vec());
+        self
+    }
+
+    pub fn u8(mut self, name: &str, v: u8) -> Self {
+        self.0.insert(Self::known(name, Width::U8), vec![v]);
+        self
+    }
+}
+
+/// Parses a template: hex bytes, `..` for a byte kept, `{name:width}` for a
+/// value of [`VALUES`]; spaces are ignored. `Err` names what is wrong.
+fn template(text: &str) -> Result<Vec<Piece>, String> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut pieces = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("..") {
+            pieces.push(Piece::Keep);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('{') {
+            let end = after.find('}').ok_or("an unclosed {")?;
+            let (name, width) = after[..end].split_once(':').ok_or("a value without its width")?;
+            let (known, w) = VALUES.iter().find(|(n, _)| *n == name).copied().ok_or_else(|| format!("the value {name} is not one the engine fills in"))?;
+            if w.word() != width {
+                return Err(format!("the value {name} is written as {}, not {width}", w.word()));
+            }
+            pieces.extend(std::iter::repeat_n(Piece::Value(known, w), w.len()));
+            rest = &after[end + 1..];
+        } else {
+            let byte = rest.get(..2).and_then(|b| u8::from_str_radix(b, 16).ok()).ok_or("not hex bytes")?;
+            pieces.push(Piece::Byte(byte));
+            rest = &rest[2..];
+        }
+    }
+    if pieces.is_empty() { Err("empty".into()) } else { Ok(pieces) }
 }
 
 /// Why a profile, a group or a table was not used.
@@ -103,6 +221,9 @@ pub enum Refused {
     Stock { group: String, offset: u64 },
     /// No such group, or table.
     Missing(String),
+    /// A group whose template asks for a value the engine did not give: the
+    /// group and the value.
+    Value { group: String, value: String },
     /// A table's file is not there, or its hash differs.
     Table(String),
 }
@@ -120,6 +241,7 @@ impl std::fmt::Display for Refused {
                 write!(f, "the patch group {group} does not match this executable at {offset:#x}: not applied")
             }
             Refused::Missing(what) => write!(f, "the title profile has no {what}"),
+            Refused::Value { group, value } => write!(f, "the patch group {group} needs the value {value}, which this run has not: not applied"),
             Refused::Table(why) => write!(f, "a title profile table was refused: {why}"),
         }
     }
@@ -132,6 +254,9 @@ impl std::fmt::Display for Refused {
 pub struct Profile {
     image: [u8; 32],
     groups: HashMap<String, Vec<Patch>>,
+    /// Groups refused when read, and why.
+    refused: HashMap<String, String>,
+    places: HashMap<String, u64>,
     shaders: HashMap<String, Vec<ShaderId>>,
     code: HashMap<(String, ShaderId), Vec<CodePatch>>,
     tables: HashMap<String, (PathBuf, [u8; 32])>,
@@ -159,6 +284,18 @@ struct File {
     table: Vec<TableEntry>,
     #[serde(default)]
     code_patch: Vec<CodePatchEntry>,
+    #[serde(default)]
+    place: Vec<PlaceEntry>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceEntry {
+    name: String,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    value: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -185,7 +322,12 @@ struct ImageEntry {
 struct PatchEntry {
     group: String,
     offset: u64,
-    stock_blake3: String,
+    #[serde(default)]
+    stock_len: Option<usize>,
+    #[serde(default)]
+    stock_blake3: Option<String>,
+    #[serde(default)]
+    stock: Option<String>,
     replace: String,
 }
 
@@ -272,15 +414,48 @@ impl Profile {
         }
         let mut profile = Profile { image, dir: dir.to_path_buf(), ..Profile::default() };
         for p in file.patch {
-            let stock = hash32(&p.stock_blake3, &format!("patch {} at {:#x}", p.group, p.offset))?;
-            let replace = hex(&p.replace)
-                .filter(|r| !r.is_empty())
-                .ok_or_else(|| Refused::Entry(format!("patch {} at {:#x}: replace is not hex bytes", p.group, p.offset)))?;
-            profile.groups.entry(p.group).or_default().push(Patch { offset: p.offset, stock, replace });
+            let what = format!("patch {} at {:#x}", p.group, p.offset);
+            let replace = match template(&p.replace) {
+                Ok(replace) => replace,
+                // A value the engine does not fill in refuses the group, not
+                // the profile (a newer engine's group in an older one).
+                Err(why) if why.contains("not one the engine fills in") => {
+                    tracing::warn!(group = %p.group, why = %why, "a title profile patch group asks for a value this engine does not fill in: the group is refused");
+                    profile.refused.insert(p.group.clone(), why);
+                    continue;
+                }
+                Err(why) => return Err(Refused::Entry(format!("{what}: replace: {why}"))),
+            };
+            let (stock, stock_len) = match (&p.stock_blake3, &p.stock) {
+                (Some(h), None) => (Stock::Hash(hash32(h, &what)?), p.stock_len.unwrap_or(replace.len())),
+                (None, Some(x)) => {
+                    let bytes = hex(x).filter(|b| !b.is_empty()).ok_or_else(|| Refused::Entry(format!("{what}: stock is not hex bytes")))?;
+                    if p.stock_len.is_some_and(|n| n != bytes.len()) {
+                        return Err(Refused::Entry(format!("{what}: stock_len is not the length of stock")));
+                    }
+                    let n = bytes.len();
+                    (Stock::Exact(bytes), n)
+                }
+                _ => return Err(Refused::Entry(format!("{what}: give stock_blake3 or stock, one of them"))),
+            };
+            if stock_len < replace.len() {
+                return Err(Refused::Entry(format!("{what}: the template is longer than the stock bytes checked")));
+            }
+            profile.groups.entry(p.group).or_default().push(Patch { offset: p.offset, stock_len, stock, replace });
+        }
+        for g in profile.refused.keys() {
+            profile.groups.remove(g);
+        }
+        for pl in file.place {
+            let at = match (pl.offset, pl.value) {
+                (Some(v), None) | (None, Some(v)) => v,
+                _ => return Err(Refused::Entry(format!("place {}: give offset or value, one of them", pl.name))),
+            };
+            profile.places.insert(pl.name, at);
         }
         // No two sites may touch the same bytes, in one group or in two.
         let mut sites: Vec<(u64, u64, &str)> =
-            profile.groups.iter().flat_map(|(g, ps)| ps.iter().map(move |p| (p.offset, p.offset + p.replace.len() as u64, g.as_str()))).collect();
+            profile.groups.iter().flat_map(|(g, ps)| ps.iter().map(move |p| (p.offset, p.offset + p.stock_len as u64, g.as_str()))).collect();
         sites.sort_unstable();
         if let Some(w) = sites.windows(2).find(|w| w[1].0 < w[0].1) {
             return Err(Refused::Entry(format!("patch sites at {:#x} ({}) and {:#x} ({}) overlap", w[0].0, w[0].2, w[1].0, w[1].2)));
@@ -396,18 +571,65 @@ impl Profile {
         self.shaders.iter().filter(move |(role, _)| role.starts_with(family)).map(|(role, ids)| (role.as_str(), ids.as_slice()))
     }
 
-    /// Patch group `group`, if every site's stock bytes are there: `read`
-    /// gives the `len` bytes of the image at an offset (`None` if they cannot
-    /// be read). All or nothing: one site that differs refuses the group.
-    pub fn group(&self, group: &str, read: impl Fn(u64, usize) -> Option<Vec<u8>>) -> Result<&[Patch], Refused> {
-        let sites = self.groups.get(group).ok_or_else(|| Refused::Missing(format!("patch group {group}")))?;
+    /// Patch group `group`'s sites, as read.
+    pub fn group(&self, group: &str) -> Result<&[Patch], Refused> {
+        if let Some(why) = self.refused.get(group) {
+            return Err(Refused::Entry(format!("patch group {group}: {why}")));
+        }
+        self.groups.get(group).map(Vec::as_slice).ok_or_else(|| Refused::Missing(format!("patch group {group}")))
+    }
+
+    /// The bytes to write for patch group `group` with `values`, as runs
+    /// (offset, bytes), if every site's stock bytes are there: `read` gives
+    /// the `len` bytes of the image at an offset (`None` if they cannot be
+    /// read). All or nothing: one site that differs, or one value not
+    /// given, refuses the group, and nothing of it is to be written.
+    pub fn writes(&self, group: &str, values: &Values, read: impl Fn(u64, usize) -> Option<Vec<u8>>) -> Result<Vec<(u64, Vec<u8>)>, Refused> {
+        let sites = self.group(group)?;
         for site in sites {
-            let there = read(site.offset, site.replace.len());
-            if there.is_none_or(|bytes| blake3::hash(&bytes).as_bytes() != &site.stock) {
+            let there = read(site.offset, site.stock_len);
+            let same = there.is_some_and(|bytes| match &site.stock {
+                Stock::Hash(h) => blake3::hash(&bytes).as_bytes() == h,
+                Stock::Exact(x) => &bytes == x,
+            });
+            if !same {
                 return Err(Refused::Stock { group: group.to_string(), offset: site.offset });
             }
         }
-        Ok(sites)
+        let mut runs = Vec::new();
+        for site in sites {
+            let mut run: Option<(u64, Vec<u8>)> = None;
+            let mut i = 0;
+            while i < site.replace.len() {
+                let at = site.offset + i as u64;
+                let bytes: Vec<u8> = match &site.replace[i] {
+                    Piece::Keep => {
+                        runs.extend(run.take());
+                        i += 1;
+                        continue;
+                    }
+                    Piece::Byte(b) => vec![*b],
+                    Piece::Value(name, width) => {
+                        let v = values.0.get(name).ok_or_else(|| Refused::Value { group: group.to_string(), value: (*name).to_string() })?;
+                        debug_assert_eq!(v.len(), width.len());
+                        v.clone()
+                    }
+                };
+                match &mut run {
+                    Some((_, r)) => r.extend_from_slice(&bytes),
+                    None => run = Some((at, bytes.clone())),
+                }
+                i += bytes.len();
+            }
+            runs.extend(run);
+        }
+        Ok(runs)
+    }
+
+    /// Place `name` ([[place]]): an offset of the executable's image, or a
+    /// number, read while running, never written.
+    pub fn place(&self, name: &str) -> Option<u64> {
+        self.places.get(name).copied()
     }
 
     /// Whether the profile has patch group `group` (checked or not).
@@ -565,8 +787,7 @@ blake3 = "{}"
         // A role the engine does not know is left out, not an error.
         assert!(p.shaders("not_a_role").is_empty());
         let read = |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec);
-        let sites = p.group("wide", read).unwrap();
-        assert_eq!(sites, &[Patch { offset: 16, stock: *blake3::hash(&bytes[16..20]).as_bytes(), replace: vec![0x90; 4] }]);
+        assert_eq!(p.writes("wide", &Values::default(), read).unwrap(), vec![(16, vec![0x90; 4])]);
         assert_eq!(p.table("blocks").unwrap(), b"made-up table");
     }
 
@@ -590,10 +811,10 @@ blake3 = "{}"
         let p = Profile::parse(&text, dir.path(), &hash).unwrap();
         bytes[17] ^= 1;
         let read = |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec);
-        assert_eq!(p.group("wide", read).unwrap_err(), Refused::Stock { group: "wide".into(), offset: 16 });
+        assert_eq!(p.writes("wide", &Values::default(), read).unwrap_err(), Refused::Stock { group: "wide".into(), offset: 16 });
         // Bytes that cannot be read are a difference too.
-        assert!(p.group("wide", |_, _| None).is_err());
-        assert!(matches!(p.group("absent", |_, _| None), Err(Refused::Missing(_))));
+        assert!(p.writes("wide", &Values::default(), |_, _| None).is_err());
+        assert!(matches!(p.writes("absent", &Values::default(), |_, _| None), Err(Refused::Missing(_))));
     }
 
     #[test]
@@ -636,6 +857,40 @@ blake3 = "{}"
         // Expect and replace of different lengths refuse the profile.
         let uneven = text.replacen("replace = \"05060708\"", "replace = \"0506\"", 1);
         assert!(matches!(Profile::parse(&uneven, dir.path(), &hash), Err(Refused::Entry(_))));
+    }
+
+    #[test]
+    fn templates_keep_bytes_and_take_the_engines_values() {
+        let (dir, bytes, hash, text) = setup();
+        let stock = hex_of(blake3::hash(&bytes[32..48]).as_bytes());
+        let text = format!(
+            "{text}\n[[patch]]\ngroup = \"out\"\noffset = 32\nstock_len = 16\nstock_blake3 = \"{stock}\"\nreplace = \"b8 {{rate:u32}} .. .. {{scene_scale:f32}} {{upscaler_mode:u8}}\"\n\n[[patch]]\ngroup = \"out\"\noffset = 64\nstock = \"{}\"\nreplace = \"....ff\"\n\n[[place]]\nname = \"frame_time\"\noffset = 0x40\n",
+            hex_of(&bytes[64..68])
+        );
+        let p = Profile::parse(&text, dir.path(), &hash).unwrap();
+        let read = |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec);
+        let values = Values::default().u32("rate", 60).f32("scene_scale", 0.5).u8("upscaler_mode", 3);
+        let mut want = vec![0xb8];
+        want.extend_from_slice(&60u32.to_le_bytes());
+        let mut second = 0.5f32.to_le_bytes().to_vec();
+        second.push(3);
+        assert_eq!(p.writes("out", &values, read).unwrap(), vec![(32, want), (39, second), (66, vec![0xff])]);
+        // A value not given: refused, nothing written.
+        assert!(matches!(p.writes("out", &Values::default().u32("rate", 60), read), Err(Refused::Value { .. })));
+        assert_eq!(p.place("frame_time"), Some(0x40));
+    }
+
+    #[test]
+    fn a_value_the_engine_does_not_fill_in_refuses_the_group_only() {
+        let (dir, _, hash, text) = setup();
+        let stock = "0".repeat(64);
+        let text = format!("{text}\n[[patch]]\ngroup = \"newer\"\noffset = 80\nstock_blake3 = \"{stock}\"\nreplace = \"{{gamma:f32}}\"\n");
+        let p = Profile::parse(&text, dir.path(), &hash).unwrap();
+        assert!(matches!(p.group("newer"), Err(Refused::Entry(_))));
+        assert!(p.group("wide").is_ok());
+        // A width other than the value's own refuses the profile.
+        let bad = text.replace("{gamma:f32}", "{rate:f32}");
+        assert!(matches!(Profile::parse(&bad, dir.path(), &hash), Err(Refused::Entry(_))));
     }
 
     #[test]
