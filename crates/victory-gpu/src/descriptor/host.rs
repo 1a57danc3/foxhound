@@ -628,6 +628,17 @@ fn log_neutral() {
     );
 }
 
+/// Since the start, slots whose upload had run but whose memory was not mapped at that moment:
+/// in the queue again ([`HostHeap::texture_slots_flip`]).
+pub(crate) static FLIP_AWAY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether such a slot is put back into the texture pass's queue (on;
+/// `VICTORY_FLIP_REQUEUE=0`: it is in no queue, as before).
+fn flip_requeue() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FLIP_REQUEUE").is_none_or(|v| v != "0"))
+}
+
 static FLIPS: Mutex<Vec<Flip>> = Mutex::new(Vec::new());
 
 /// Deferred slot flips recorded into an open or not-yet-submitted command
@@ -3571,7 +3582,12 @@ impl HostHeap {
                 LATE[4].fetch_add(u64::from(f.late.is_some()), Relaxed);
                 continue;
             };
-            // Its memory went meanwhile: the texture pass finds that.
+            // Its memory went meanwhile: the texture pass finds that. (The
+            // pass took the slot from its queue when it uploaded it: put
+            // back, or a slot whose memory was away only for that moment,
+            // and came back before the pass looked, would wait for nothing.
+            // After upstream VIctory fe71b8ef; `VICTORY_FLIP_REQUEUE=0`: not
+            // put back, as before.)
             if f.late.is_some()
                 && let View::Placed(_, resource, desc) = &view
             {
@@ -3579,6 +3595,12 @@ impl HostHeap {
                 let len = crate::resource::placed_bytes(resource).unwrap_or(1);
                 if crate::texture::mapped_bytes(address as *const u8, len as usize) == 0 {
                     LATE[4].fetch_add(1, Relaxed);
+                    if flip_requeue() {
+                        FLIP_AWAY.fetch_add(1, Relaxed);
+                        // (The queue takes the slot's lock for some of its paths.)
+                        drop(_made);
+                        self.queue_texture(f.index, true, true, crate::frame::current());
+                    }
                     continue;
                 }
             }
