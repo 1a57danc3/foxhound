@@ -2823,8 +2823,19 @@ const WORDS_KEPT_LARGEST: u64 = 128 << 20;
 
 /// Copies marked by [`Shadow::keep_card_words`] since the start; and since
 /// the last frame-rate line, of the pages taken into them: bytes compared,
-/// and bytes to go up.
-pub(crate) static WORDS_KEPT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// bytes to go up, and parts the title wrote with no dword changed, sent
+/// whole ([`resent_whole`]).
+pub(crate) static WORDS_KEPT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Of a copy marked by [`Shadow::keep_card_words`]: a part the title wrote
+/// in which no dword differs from the CPU's side is the title writing back
+/// the values it had, a reset (a count put back to 0 that a shader counts
+/// up on the card). Such a part goes up whole, as without the mark: the
+/// reset reaches the card, and the shader's words beside it are lost there
+/// as before. Parts with a dword changed go by their dwords alone.
+fn resent_whole(words_kept: bool, whole: bool, changed: usize) -> bool {
+    words_kept && !whole && changed == 0
+}
 
 /// Whether a page taken into a copy in the card's memory goes up whole: one
 /// never taken before, of a copy no shader's write was declared for, that is
@@ -5117,6 +5128,10 @@ impl Shadow {
                         runs.push((0, n));
                     } else {
                         word_runs_into(at, held, title, runs);
+                        if resent_whole(words_kept, whole, runs.len()) {
+                            runs.push((0, n));
+                            WORDS_KEPT[3].fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                     for &(a, len) in runs.iter() {
                         held[a..a + len].copy_from_slice(&title[a..a + len]);

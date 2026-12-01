@@ -11386,9 +11386,10 @@ impl Meter {
         {
             let marked = crate::shadow::WORDS_KEPT[0].load(Ordering::Relaxed);
             let [compared, sent] = [1, 2].map(|i| crate::shadow::WORDS_KEPT[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
+            let resets = crate::shadow::WORDS_KEPT[3].swap(0, Ordering::Relaxed) as f64 / frames;
             if marked > 0 {
                 tracing::info!(
-                    "copies in the card's memory that go up by changed dwords only, as what shaders wrote in them is on the card alone (VICTORY_CARD_WORDS_KEPT=1): {marked} since the start; per frame {compared:.2} MB of pages the title wrote compared, {sent:.2} MB of them sent up"
+                    "copies in the card's memory that go up by changed dwords only, as what shaders wrote in them is on the card alone (VICTORY_CARD_WORDS_KEPT=1): {marked} since the start; per frame {compared:.2} MB of pages the title wrote compared, {sent:.2} MB of them sent up, {resets:.1} parts written with no dword changed (a reset) sent whole"
                 );
             }
         }
@@ -13695,8 +13696,8 @@ mod refresh_tests {
     /// A copy in the card's memory whose shader writes are left on the card
     /// (`VICTORY_CARD_WORDS_KEPT`): of a page the title writes, the dwords it
     /// changed go up and none beside them, so what a shader wrote in the same
-    /// page stays; also of a page never taken before. The same value written
-    /// again does not go up: what the rule cannot know.
+    /// page stays; also of a page never taken before. A part written with the
+    /// values it held (a reset of a count) goes up whole.
     #[test]
     fn a_copy_that_keeps_the_card_s_words_sends_what_the_title_changed() {
         let region = title(4 * PAGE, true);
@@ -13711,7 +13712,11 @@ mod refresh_tests {
         assert_eq!(copy.take_dirty(), [(2 * PAGE + 136, 2 * PAGE + 140)]);
         unsafe { ((region + 2 * PAGE + 136) as *mut u32).write_volatile(9) };
         copy.update(region, 4 * PAGE);
-        assert_eq!(copy.take_dirty(), [], "the value it held");
+        let reset = copy.take_dirty();
+        assert!(
+            reset.iter().any(|&(a, b)| a <= 2 * PAGE + 136 && 2 * PAGE + 140 <= b && b - a >= 4096),
+            "written with the value it held, a reset: the part goes up whole ({reset:?})"
+        );
         assert_eq!(unsafe { data.add(2 * PAGE + 136).cast::<u32>().read() }, 9);
         // Marked before anything of it was taken: its two sides are zeros
         // alike, and the title's one dword is all that differs.
