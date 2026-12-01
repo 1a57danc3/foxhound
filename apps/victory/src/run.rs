@@ -177,12 +177,16 @@ pub fn run(
     // its group: without one, the program's own output, said once. The
     // patched image goes to a folder of its own, beside the stock one.
     let profile = victory_profile::get();
-    let with_group = |group: &str| profile.filter(|p| p.has_group(group));
+    // A choice applies only with all its groups there: a native output its
+    // output and its scene's scale, the upscaler route its path and the
+    // scene's scale. All of a choice's groups are checked before any is
+    // written (`patch_groups::plan_prepared`).
+    let with_groups = |groups: &[&str]| profile.filter(|p| groups.iter().all(|g| p.has_group(g)));
     let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
     let ultrawide = std::env::var("VICTORY_NATIVE_ULTRAWIDE").as_deref() == Ok("1");
     let native_asked =
         render_1080p || ultrawide || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
-    let native = native_asked && with_group("native_output").is_some();
+    let native = native_asked && with_groups(&["native_output", "scene_scale"]).is_some();
     if native_asked && !native {
         println!("display        a 1440p-tall output needs a title profile with it (docs/title-profile-format.md): the program's own output");
     }
@@ -195,38 +199,37 @@ pub fn run(
             _ => e,
         }
     };
-    let upscale = |prepared: &mut victory_loader::PreparedImage, mode: victory_hle::streamline::Mode| -> Result<(), String> {
-        let p = with_group("upscaler_path").ok_or("the upscaler route needs a title profile with it (docs/title-profile-format.md)")?;
-        let values = victory_profile::Values::default().u8("upscaler_mode", mode.ffx_mode()).f32("upscaler_scale", mode.scale());
-        victory_loader::patch_groups::apply_prepared(p, "upscaler_path", &values, prepared).map(|_| ()).map_err(|e| e.to_string())
+    let upscaler_values = |mode: victory_hle::streamline::Mode| {
+        victory_profile::Values::default().u8("upscaler_mode", mode.ffx_mode()).f32("upscaler_scale", mode.scale())
     };
-    let scene_scale = |prepared: &mut victory_loader::PreparedImage, scale: f32| -> Result<(), victory_profile::Refused> {
-        let p = profile.ok_or_else(|| victory_profile::Refused::Missing("title profile".into()))?;
-        victory_loader::patch_groups::apply_prepared(p, "scene_scale", &victory_profile::Values::default().f32("scene_scale", scale), prepared).map(|_| ())
-    };
-    let images = if native {
+    let scale_values = |scale: f32| victory_profile::Values::default().f32("scene_scale", scale);
+    let upscaler_route = with_groups(&["upscaler_path", "scene_scale"]);
+    let no_route = "the upscaler route needs a title profile with it (docs/title-profile-format.md)";
+    let images = if let (true, Some(p)) = (native, profile) {
         anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
         let width = if ultrawide { display::ULTRAWIDE_WIDTH } else { display::WIDTH };
         if upscaler.is_some() && render_1080p && !ultrawide {
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
         }
         let (w, h, render_scale) = display::scene_for(width, render_1080p && upscaler.is_none() && !ultrawide);
-        let values = victory_profile::Values::default()
+        let output = victory_profile::Values::default()
             .u32("output_width", width)
             .u32("output_height", display::HEIGHT)
             .u32("scanout_bytes", display::scanout_bytes(width)?);
-        let output = with_group("native_output").expect("checked above");
-        victory_loader::patch_groups::apply_prepared(output, "native_output", &values, &mut prepared).map_err(refused)?;
-        // SAFETY: nothing else runs yet; the title and the display mode list
-        // read these later.
-        unsafe {
-            std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{}", display::HEIGHT));
-            std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{}", display::HEIGHT));
-            std::env::set_var("VICTORY_NATIVE_1440P", "1");
-        }
-        match upscaler.map(|mode| (mode, upscale(&mut prepared, mode))) {
-            Some((mode, Ok(()))) => {
-                scene_scale(&mut prepared, mode.scale()).map_err(refused)?;
+        // With the upscaler route, all three groups at the mode's scale; if
+        // that cannot be, the output alone at its scene's scale.
+        let with_route = upscaler.map(|mode| {
+            let (up, scale) = (upscaler_values(mode), scale_values(mode.scale()));
+            let planned = match upscaler_route {
+                Some(_) => victory_loader::patch_groups::plan_prepared(p, &[("native_output", &output), ("upscaler_path", &up), ("scene_scale", &scale)], &prepared)
+                    .map_err(|e| e.to_string()),
+                None => Err(no_route.to_string()),
+            };
+            (mode, planned)
+        });
+        let images = match with_route {
+            Some((mode, Ok(runs))) => {
+                victory_loader::patch_groups::write_prepared(&runs, &mut prepared);
                 let [rw, rh] = mode.render_size([width, display::HEIGHT]);
                 println!(
                     "display        {width}x{} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
@@ -240,7 +243,8 @@ pub fn run(
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e}");
                 }
-                scene_scale(&mut prepared, render_scale).map_err(refused)?;
+                let scale = scale_values(render_scale);
+                victory_loader::patch_groups::apply_prepared(p, &[("native_output", &output), ("scene_scale", &scale)], &mut prepared).map_err(refused)?;
                 println!("display        {width}x{} SDR, scene {w}x{h}", display::HEIGHT);
                 cfg.cache_subdir(if ultrawide {
                     "images/native-ultrawide-sdr"
@@ -250,9 +254,24 @@ pub fn run(
                     "images/native-1440p-sdr"
                 })?
             }
+        };
+        // SAFETY: nothing else runs yet; the title and the display mode list
+        // read these later.
+        unsafe {
+            std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{}", display::HEIGHT));
+            std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{}", display::HEIGHT));
+            std::env::set_var("VICTORY_NATIVE_1440P", "1");
         }
+        images
     } else if let Some(mode) = upscaler {
-        match upscale(&mut prepared, mode).and_then(|()| scene_scale(&mut prepared, mode.scale()).map_err(|e| e.to_string())) {
+        let (up, scale) = (upscaler_values(mode), scale_values(mode.scale()));
+        let applied = match upscaler_route {
+            Some(p) => victory_loader::patch_groups::apply_prepared(p, &[("upscaler_path", &up), ("scene_scale", &scale)], &mut prepared)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            None => Err(no_route.to_string()),
+        };
+        match applied {
             Ok(()) => {
                 println!("display        the title's output, scene at {} of it through its FidelityFX path ({})", mode.scale(), mode.name());
                 cfg.cache_subdir(&format!("images/upscaler-{}", mode.name()))?

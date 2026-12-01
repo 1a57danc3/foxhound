@@ -1910,16 +1910,33 @@ namespace Foxhound
                 if (game != null && !quitting) { e.Cancel = true; Hide(); }
             };
             ShowPaths();
-            CheckProfile();
+            Shown += delegate { CheckProfile(); };
             panel.Fill();
         }
 
         // Asks victory.exe whether a title profile is there for the chosen game, and shows it.
+        // (victory.exe hashes the game's executable, 100 MB and more: asked on a thread of its own, and the row
+        // says so meanwhile.)
         void CheckProfile()
         {
             string exe = store.Get("game_exe", "");
-            if (exe.Length == 0 || !File.Exists(exe) || !File.Exists(Victory)) Settings.ProfileState = "not-loaded";
-            else Settings.ProfileState = AskVictory("title-profile status \"" + exe + "\"");
+            if (exe.Length == 0 || !File.Exists(exe) || !File.Exists(Victory)) { ShowProfile("not-loaded"); return; }
+            profileBox.Text = "checking...";
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                string answer = AskVictory("title-profile status \"" + exe + "\"");
+                try { BeginInvoke((Action)delegate { ShowProfile(answer); }); }
+                catch (InvalidOperationException) { }
+            });
+        }
+
+        // Whether the profile's state is known yet (set by ShowProfile).
+        bool profileKnown;
+
+        void ShowProfile(string answer)
+        {
+            profileKnown = true;
+            Settings.ProfileState = answer;
             string state = Settings.ProfileState;
             if (state.StartsWith("loaded ")) profileBox.Text = "loaded";
             else if (state.StartsWith("other-version ")) profileBox.Text = "for another version of the game: not loaded (" + Settings.NeedsProfile + ": 1440p, DLSS, FSR, 40/60 fps)";
@@ -1955,9 +1972,11 @@ namespace Foxhound
                 using (Process p = new Process())
                 {
                     p.StartInfo = Info(Victory, arguments, here, new Dictionary<string, string>());
+                    // (Its errors read as they come, so that a full pipe of them cannot hold up its output.)
+                    p.ErrorDataReceived += delegate { };
                     p.Start();
+                    p.BeginErrorReadLine();
                     string output = p.StandardOutput.ReadToEnd();
-                    p.StandardError.ReadToEnd();
                     if (!p.WaitForExit(60000)) return "victory.exe did not answer";
                     foreach (string line in output.Split('\n'))
                         if (line.Trim().Length > 0) return line.Trim();
@@ -2217,6 +2236,8 @@ namespace Foxhound
             if (!File.Exists(Victory)) { status.Text = "victory.exe is not beside this launcher."; return; }
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
+            // (A start at once, from a shortcut: the profile's state before the switches are made of it.)
+            if (!profileKnown) ShowProfile(AskVictory("title-profile status \"" + exe + "\""));
             string memory = MemoryCheck.Warning();
             if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             string away = D3d12Check.Away(here);
