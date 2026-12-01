@@ -3548,6 +3548,29 @@ fn first_whole_of(first: u32, levels: u32, mapped: u64, bytes_from: impl Fn(u32)
     (first + 1..levels).find(|&level| bytes_from(level).is_some_and(|bytes| bytes <= mapped)).unwrap_or(levels - 1)
 }
 
+/// How the level a partly mapped texture is shown from moves
+/// ([`level_move`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LevelMove {
+    Same,
+    /// Toward fewer levels: safe at once.
+    Fewer,
+    /// Toward more levels: only once their bytes are on the card.
+    More,
+}
+
+/// From `was` to `now`, each the level a texture is shown from, 0 meaning
+/// from where its views say (all of them).
+pub(crate) fn level_move(was: u32, now: u32) -> LevelMove {
+    match (was, now) {
+        _ if was == now => LevelMove::Same,
+        (0, _) => LevelMove::Fewer,
+        (_, 0) => LevelMove::More,
+        _ if now > was => LevelMove::Fewer,
+        _ => LevelMove::More,
+    }
+}
+
 /// Title texture `this` is shown from level `level` on, the most detailed
 /// one all there (0: from where its views say). Whether that changed: its
 /// slots' views are then to be made again.
@@ -3585,6 +3608,21 @@ mod partly_levels {
         // A view that starts later is asked only about its own levels.
         assert_eq!(first_whole_of(1, 5, 21 << 10, bytes), 1);
         assert_eq!(first_whole_of(1, 5, 20 << 10, bytes), 2);
+    }
+
+    /// A texture that arrives in part is clamped at once; it is given more
+    /// levels only by the step that follows the upload (0: all its levels).
+    #[test]
+    fn a_level_moves_toward_fewer_at_once_and_toward_more_after_the_upload() {
+        use super::{LevelMove, level_move};
+        assert_eq!(level_move(0, 0), LevelMove::Same);
+        assert_eq!(level_move(2, 2), LevelMove::Same);
+        // First seen in part, or less of it mapped than before.
+        assert_eq!(level_move(0, 2), LevelMove::Fewer);
+        assert_eq!(level_move(1, 3), LevelMove::Fewer);
+        // More of it mapped, or all of it.
+        assert_eq!(level_move(3, 1), LevelMove::More);
+        assert_eq!(level_move(2, 0), LevelMove::More);
     }
 
     #[test]

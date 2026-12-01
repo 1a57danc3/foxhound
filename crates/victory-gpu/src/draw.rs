@@ -3615,8 +3615,10 @@ impl State {
             let mut partly = None;
             // (The bytes its view reads, for `partly_watch`.)
             let mut partly_of = 0u64;
-            // The level its views begin at changed in this look.
-            let mut shown_changed = false;
+            // The level its views begin at is to move toward more detail once
+            // this look's upload has run: the texture, the level, and where
+            // its memory starts.
+            let mut shown_lower: Option<(usize, u32, u64)> = None;
             let mut there = None;
             // The view the slot holds now, read once for the looks below.
             let held = rest(1, || heap.handle(index).and_then(crate::descriptor::view));
@@ -3668,9 +3670,22 @@ impl State {
                         crate::resource::texture_at_made(address, resource)
                     };
                     if let Some(texture) = texture {
-                        shown_changed = crate::resource::show_whole_from(texture, from);
-                        if shown_changed && from > 0 {
-                            PARTLY_CLAMPED.fetch_add(1, Ordering::Relaxed);
+                        match crate::resource::level_move(crate::resource::shown_whole_from(texture), from) {
+                            // Fewer levels shown: right at once, whatever is
+                            // on the card. Every slot that shows the texture
+                            // is made again from its own record when this
+                            // list has run (a flip of this slot alone is
+                            // dropped while its record is the one it was made
+                            // from, and other slots hold the texture too).
+                            crate::resource::LevelMove::Fewer => {
+                                crate::resource::show_whole_from(texture, from);
+                                PARTLY_CLAMPED.fetch_add(1, Ordering::Relaxed);
+                                list.defer_host(move || crate::descriptor::host::levels_changed_after(address));
+                            }
+                            // More levels shown: only when the upload that
+                            // fills them has run (below).
+                            crate::resource::LevelMove::More => shown_lower = Some((texture as usize, from, address)),
+                            crate::resource::LevelMove::Same => {}
                         }
                     }
                 }
@@ -3992,10 +4007,13 @@ impl State {
                 None if whole => partly_watch::whole(index, frame),
                 None => {}
             }
-            if shown_changed && let Some(handle) = heap.handle(index) {
-                // Made again from its record when this upload has run: until
-                // then the slot shows what it showed.
-                host.texture_slot_flip(list, index, handle);
+            if let Some((texture, from, address)) = shown_lower {
+                // The upload of what was mapped since is in this list: the
+                // texture's views begin at the more detailed level from now
+                // on, and its slots are made again, each from its own record,
+                // when the list has run.
+                crate::resource::show_whole_from(texture as This, from);
+                list.defer_host(move || crate::descriptor::host::levels_changed_after(address));
             }
             if tabled {
                 // Nothing was staged here, so nothing is counted or spent,
