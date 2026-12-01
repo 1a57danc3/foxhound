@@ -2,8 +2,8 @@
 //! code raises STATUS_ILLEGAL_INSTRUCTION on them (the title zeroes memory with a `clzero` loop at
 //! its first frames), and the vectored handler steps over them here.
 //!
-//! The decoder (`console_insn_decode.rs`) and [`emulate`] are written for this project from AMD's
-//! and Intel's manuals and Microsoft's documented CONTEXT layout.
+//! Ported from XCL (github.com/ivall/xcl, GPL-2.0-only): `insn.rs` (decoder, as
+//! `console_insn_decode.rs`, unchanged) and `eh.rs` `emulate_console_only`.
 
 #[path = "console_insn_decode.rs"]
 mod decode;
@@ -350,205 +350,189 @@ fn writable_to(va: usize, end: usize) -> Option<usize> {
     Some(to.min(end))
 }
 
-/// An illegal instruction at `ctx.Rip`: a console-only one ([`decode::decode`]) is emulated and
-/// stepped over (`CONTINUE_EXECUTION`); anything else returns 0 (the crash report and the title's
-/// handlers see it). Written for this project from AMD's and Intel's manuals (what each
-/// instruction does) and Microsoft's documented CONTEXT layout.
+/// An illegal instruction at `ctx.Rip`: a console-only one is emulated and stepped over
+/// (`CONTINUE_EXECUTION`); anything else returns 0 (the crash report and the title's handlers
+/// see it).
 ///
 /// # Safety
 /// `ctx` is the faulting thread's context, from the exception being dispatched.
 pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     let rip = ctx.Rip as usize;
-    // The instruction's bytes: up to 16, as many as can be read there; remembered per thread for
-    // the place ([`remembers`]: Windows is not asked again at every pass of a loop).
-    let known = remembers().then(|| CODE.with(Cell::get).iter().find(|e| e.0 == rip && e.1 > 0).map(|e| e.1)).flatten();
-    let Some(n) = known.or_else(|| {
-        let n = (1..=16).rev().find(|&n| readable(rip, n))?;
-        if remembers() {
-            CODE.with(|c| {
-                let mut places = c.get();
-                places.rotate_right(1);
-                places[0] = (rip, n);
-                c.set(places);
-            });
+    // The same few instructions fault again and again: their bytes are asked about once.
+    let known = if remembers() { CODE.with(Cell::get) } else { [(0, 0); 8] };
+    let n = match known.iter().find(|&&(at, n)| at == rip && n > 0) {
+        Some(&(_, n)) => n,
+        None => {
+            if !readable(rip, 1) {
+                return 0;
+            }
+            let n = (1..=16).rev().find(|&n| readable(rip, n)).unwrap_or(0);
+            if remembers() {
+                let mut known = known;
+                known.rotate_right(1);
+                known[0] = (rip, n);
+                CODE.with(|c| c.set(known));
+            }
+            n
         }
-        Some(n)
-    }) else {
-        return 0;
     };
-    // SAFETY: `n` readable bytes of code at `rip`.
+    // SAFETY: `n` bytes at `rip` are readable.
     let code = unsafe { std::slice::from_raw_parts(rip as *const u8, n) };
     let Some((what, len)) = decode::decode(code) else { return 0 };
-    sites::count(rip, what);
-    let emulated = EMULATED.fetch_add(1, Relaxed) + 1;
-    if emulated.is_power_of_two() && emulated >= 1024 {
-        tracing::info!(
-            emulated,
-            asked = ASKED.load(Relaxed),
-            zeroed_mb = ZEROED.load(Relaxed) >> 20,
-            "console-only instructions emulated since the start (the times Windows was asked about memory for them, the megabytes clzero zeroed)"
-        );
+    static SEEN: std::sync::Mutex<Vec<std::mem::Discriminant<ConsoleOnly>>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(mut seen) = SEEN.lock()
+        && !seen.contains(&std::mem::discriminant(&what))
+    {
+        seen.push(std::mem::discriminant(&what));
+        if what != ConsoleOnly::Ud2 {
+            tracing::warn!(instruction = ?what, at = format_args!("{rip:#x}"), "a console CPU instruction this CPU lacks: emulated (logged once)");
+        }
+    }
+    #[cfg(feature = "diagnostics")]
+    if what != ConsoleOnly::Ud2 {
+        sites::count(rip, what);
     }
     match what {
         ConsoleOnly::Ud2 => return 0,
-        // The PC's memory is coherent: a write-back has nothing to do.
-        ConsoleOnly::Clwb => {}
-        ConsoleOnly::Clzero => {
-            let line = ctx.Rax as usize & !63;
-            if !writable(line, 64) {
-                return 0;
-            }
-            // SAFETY: 64 writable bytes.
-            unsafe { std::ptr::write_bytes(line as *mut u8, 0, 64) };
-            ZEROED.fetch_add(64, Relaxed);
-        }
-        ConsoleOnly::ClzeroLoop { end_reg } => {
-            // do { clzero [rax]; rax += 64 } while (rax < end), unsigned, as the loop runs.
-            let end = register(ctx, end_reg) as usize;
-            let mut rax = ctx.Rax as usize;
-            let mut room = 0usize;
-            loop {
-                let line = rax & !63;
-                if line + 64 > room {
-                    match writable_to(line, (end.max(rax + 1) + 63) & !63) {
-                        Some(to) if to >= line + 64 => room = to,
-                        // Not writable: the first line is a fault of the title's; a later one
-                        // stops the loop there, and it faults at its CLZERO again.
-                        _ if rax == ctx.Rax as usize => return 0,
-                        _ => {
-                            ctx.Rax = rax as u64;
-                            return CONTINUE_EXECUTION;
-                        }
-                    }
-                }
-                // SAFETY: a line inside the writable memory found.
-                unsafe { std::ptr::write_bytes(line as *mut u8, 0, 64) };
-                ZEROED.fetch_add(64, Relaxed);
-                rax = rax.wrapping_add(64);
-                if rax >= end {
-                    break;
+        ConsoleOnly::Clwb => {
+            // nothing to write back on the PC: patched to NOPs, no exception next time
+            use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+            let mut old = 0u32;
+            let _one = PATCHING.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: the instruction's own bytes, made writable for the patch and restored.
+            unsafe {
+                if VirtualProtect(rip as *const _, len, PAGE_EXECUTE_READWRITE, &mut old) != 0 {
+                    std::slice::from_raw_parts_mut(rip as *mut u8, len).fill(0x90);
+                    VirtualProtect(rip as *const _, len, old, &mut old);
                 }
             }
-            ctx.Rax = rax as u64;
-            set_compare_flags(ctx, rax as u64, end as u64);
-            // The 12 bytes replaced by a jump to the same loop with plain stores.
-            if patches_clzero() && n >= 12 && unsafe { patch_clzero(rip, &code[..12]) } {
-                sites::patched();
-            }
-        }
-        ConsoleOnly::Rdpru => {
-            // ECX 0: MPERF, 1: APERF, counters at the processor's base rate; the time stamp
-            // counter stands for both (a title reads their ratio, which is then 1).
-            // SAFETY: reads the time stamp counter.
-            let t = unsafe { core::arch::x86_64::_rdtsc() };
-            let t = if ctx.Rcx as u32 <= 1 { t } else { 0 };
-            ctx.Rax = t & 0xffff_ffff;
-            ctx.Rdx = t >> 32;
         }
         ConsoleOnly::Monitorx | ConsoleOnly::Mwaitx => {
-            // A wait the emulation skips; replaced in the code, so it does not fault again.
-            if patches_waits()
-                && let Some(by) = wait_patch(what)
-                && n >= 3
-                && unsafe { patch(rip, [code[0], code[1], code[2]], by) }
+            // Without a prefix, so 3 bytes: replaced, the next pass does not fault.
+            if len == 3
+                && patches_waits()
+                && let Some(new) = wait_patch(what)
+                // SAFETY: the title's code, where the instruction just faulted; both
+                // replacements are waits that wait for nothing, as the emulation is.
+                && unsafe { patch(rip, [code[0], code[1], code[2]], new) }
             {
+                #[cfg(feature = "diagnostics")]
                 sites::patched();
             }
             std::hint::spin_loop();
         }
-        ConsoleOnly::Rdpid(reg) => {
-            // SAFETY: a plain query.
-            let cpu = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() };
-            set_register(ctx, reg, u64::from(cpu));
+        ConsoleOnly::Clzero => {
+            // with an address-size prefix (0x67) the line is at EAX, zero-extended
+            let a32 = code[..len - 3].contains(&0x67);
+            let line = (if a32 { ctx.Rax & 0xFFFF_FFFF } else { ctx.Rax } as usize) & !63;
+            if !writable(line, 64) {
+                return 0; // the real instruction faults there too
+            }
+            // SAFETY: the 64-byte line is committed and writable.
+            unsafe { std::ptr::write_bytes(line as *mut u8, 0, 64) };
         }
+        ConsoleOnly::ClzeroLoop { end_reg } => {
+            // the whole `clzero; add rax,40h; cmp rax,end; jb` loop at once
+            // (and not again: the next time it is plain stores)
+            if len == 12
+                && patches_clzero()
+                // SAFETY: the title's code, where the loop's first instruction just faulted.
+                && unsafe { patch_clzero(rip, &code[..12]) }
+            {
+                #[cfg(feature = "diagnostics")]
+                sites::patched();
+            }
+            let regs: [u64; 16] = [
+                ctx.Rax, ctx.Rcx, ctx.Rdx, ctx.Rbx, ctx.Rsp, ctx.Rbp, ctx.Rsi, ctx.Rdi, ctx.R8, ctx.R9, ctx.R10, ctx.R11, ctx.R12, ctx.R13, ctx.R14, ctx.R15,
+            ];
+            let end = regs[end_reg as usize & 15] as usize;
+            let start = ctx.Rax as usize;
+            // A pass zeroes the whole line `rax` is in, wherever in it, and the test comes
+            // after it: lines are zeroed past an `end` inside one, and one is for an `end`
+            // not above the start. (The bytes from `start` to `end` were, `rax` came out as
+            // `end`, and the flags stayed what they were.)
+            const MOST: usize = (2 << 30) / 64;
+            let wanted = if end > start { (end - start).div_ceil(64) } else { 1 };
+            let passes = wanted.min(MOST);
+            let first = start & !63;
+            let Some(stop) = first.checked_add(passes * 64) else { return 0 };
+            // Region by region: a block may lie across several (the title's pages are
+            // mapped one view each), and one answer for all of it was a refusal, after
+            // which every 64-byte line took an exception of its own.
+            let mut at = first;
+            while at < stop {
+                let Some(to) = writable_to(at, stop) else { break };
+                // SAFETY: committed and writable from `at` to `to`.
+                unsafe { std::ptr::write_bytes(at as *mut u8, 0, to - at) };
+                at = to;
+            }
+            let done = (at - first) / 64;
+            if done == 0 {
+                return 0;
+            }
+            ZEROED.fetch_add((done * 64) as u64, Relaxed);
+            ctx.Rax = ctx.Rax.wrapping_add((done * 64) as u64);
+            if done < wanted {
+                // What follows is not writable (or the block is huge): the loop goes on
+                // there (the same instruction again), where the real one faults too.
+                return CONTINUE_EXECUTION;
+            }
+            ctx.EFlags = ctx.EFlags & !crate::crash::CMP_FLAGS | crate::crash::cmp_flags(ctx.Rax, end as u64);
+        }
+        ConsoleOnly::Rdpru => {
+            let mut v = 0i64;
+            // SAFETY: a valid out pointer.
+            unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut v) };
+            let v = if ctx.Rcx as u32 <= 1 { v as u64 } else { 0 };
+            ctx.Rax = v & 0xFFFF_FFFF;
+            ctx.Rdx = v >> 32;
+        }
+        ConsoleOnly::Rdpid(r) => {
+            // SAFETY: no preconditions.
+            let cpu = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() } as u64;
+            let regs: [&mut u64; 16] = [
+                &mut ctx.Rax, &mut ctx.Rcx, &mut ctx.Rdx, &mut ctx.Rbx, &mut ctx.Rsp, &mut ctx.Rbp, &mut ctx.Rsi, &mut ctx.Rdi, &mut ctx.R8, &mut ctx.R9, &mut ctx.R10, &mut ctx.R11, &mut ctx.R12, &mut ctx.R13,
+                &mut ctx.R14, &mut ctx.R15,
+            ];
+            *regs[r as usize & 15] = cpu;
+        }
+        // the low quadword changes; the high one is zeroed, as a Zen 5 does
         ConsoleOnly::Extrq { dst, src, len, idx } => {
-            // SAFETY: the context's XMM registers (CONTEXT_FLOATING_POINT is in an exception's).
+            // SAFETY: the context's XMM registers (CONTEXT_FLOATING_POINT is captured for exceptions).
             let x = unsafe { &mut ctx.Anonymous.FltSave.XmmRegisters };
             let (len, idx) = match src {
                 Some(s) => {
-                    let v = x[usize::from(s)].Low;
-                    ((v & 0x3f) as u8, ((v >> 8) & 0x3f) as u8)
+                    let c = x[s as usize & 15].Low;
+                    (c as u8, (c >> 8) as u8)
                 }
                 None => (len, idx),
             };
-            let d = &mut x[usize::from(dst)];
+            let d = &mut x[dst as usize & 15];
             d.Low = decode::extrq(d.Low, len, idx);
             d.High = 0;
         }
         ConsoleOnly::Insertq { dst, src, reg, len, idx } => {
             // SAFETY: as above.
             let x = unsafe { &mut ctx.Anonymous.FltSave.XmmRegisters };
-            let s = x[usize::from(src)];
-            let (len, idx) = if reg { ((s.High as u64 & 0x3f) as u8, (((s.High as u64) >> 8) & 0x3f) as u8) } else { (len, idx) };
-            let d = &mut x[usize::from(dst)];
+            let s = x[src as usize & 15];
+            let (len, idx) = if reg { (s.High as u8, (s.High >> 8) as u8) } else { (len, idx) };
+            let d = &mut x[dst as usize & 15];
             d.Low = decode::insertq(d.Low, s.Low, len, idx);
+            d.High = 0;
         }
     }
     ctx.Rip += len as u64;
+    // How often this runs at all (each one is an exception: a trip into Windows and back).
+    let emulated = EMULATED.fetch_add(1, Relaxed) + 1;
+    if emulated >= 1 << 16 && emulated.is_power_of_two() {
+        tracing::info!(
+            emulated,
+            asked = ASKED.load(Relaxed),
+            zeroed_mb = ZEROED.load(Relaxed) >> 20,
+            "console CPU instructions emulated so far, the times Windows was asked about memory for them, and what clzero loops zeroed"
+        );
+    }
     CONTINUE_EXECUTION
-}
-
-/// General register `n` of `ctx` in CONTEXT's order (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi,
-/// r8..r15).
-fn register(ctx: &CONTEXT, n: u8) -> u64 {
-    [
-        ctx.Rax, ctx.Rcx, ctx.Rdx, ctx.Rbx, ctx.Rsp, ctx.Rbp, ctx.Rsi, ctx.Rdi, ctx.R8, ctx.R9, ctx.R10, ctx.R11, ctx.R12, ctx.R13,
-        ctx.R14, ctx.R15,
-    ][usize::from(n & 15)]
-}
-
-/// Sets general register `n` of `ctx` (as [`register`] numbers them).
-fn set_register(ctx: &mut CONTEXT, n: u8, v: u64) {
-    let r = match n & 15 {
-        0 => &mut ctx.Rax,
-        1 => &mut ctx.Rcx,
-        2 => &mut ctx.Rdx,
-        3 => &mut ctx.Rbx,
-        4 => &mut ctx.Rsp,
-        5 => &mut ctx.Rbp,
-        6 => &mut ctx.Rsi,
-        7 => &mut ctx.Rdi,
-        8 => &mut ctx.R8,
-        9 => &mut ctx.R9,
-        10 => &mut ctx.R10,
-        11 => &mut ctx.R11,
-        12 => &mut ctx.R12,
-        13 => &mut ctx.R13,
-        14 => &mut ctx.R14,
-        _ => &mut ctx.R15,
-    };
-    *r = v;
-}
-
-/// The flags `cmp a, b` (64 bits) leaves: CF, PF, AF, ZF, SF and OF of `a - b`.
-fn set_compare_flags(ctx: &mut CONTEXT, a: u64, b: u64) {
-    const CF: u32 = 1;
-    const PF: u32 = 1 << 2;
-    const AF: u32 = 1 << 4;
-    const ZF: u32 = 1 << 6;
-    const SF: u32 = 1 << 7;
-    const OF: u32 = 1 << 11;
-    let r = a.wrapping_sub(b);
-    let mut f = ctx.EFlags & !(CF | PF | AF | ZF | SF | OF);
-    if a < b {
-        f |= CF;
-    }
-    if (r as u8).count_ones() % 2 == 0 {
-        f |= PF;
-    }
-    if (a ^ b ^ r) & 0x10 != 0 {
-        f |= AF;
-    }
-    if r == 0 {
-        f |= ZF;
-    }
-    if r >> 63 != 0 {
-        f |= SF;
-    }
-    if ((a ^ b) & (a ^ r)) >> 63 != 0 {
-        f |= OF;
-    }
-    ctx.EFlags = f;
 }
 
 #[cfg(test)]
