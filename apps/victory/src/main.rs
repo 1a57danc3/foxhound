@@ -5,6 +5,8 @@
 
 #[cfg(windows)]
 mod agility;
+#[cfg(windows)]
+mod caches;
 mod census;
 mod inspect;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -160,6 +162,15 @@ enum Command {
     /// this program: Windows 10 needs it (see agility.rs).
     #[cfg(windows)]
     GetD3d12,
+    /// The shader translations of other builds in the cache folder: listed with
+    /// their size, and with --delete removed. This build's, the pipelines, the
+    /// patched images and the data folder (saves) are never touched.
+    #[cfg(windows)]
+    Caches {
+        /// Remove them (without it, only list them).
+        #[arg(long)]
+        delete: bool,
+    },
     /// Check NVIDIA Streamline, DLSS and DLSS Frame Generation on this PC
     /// without the title (`VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_MODE`,
     /// `VICTORY_DLSS_PRESET`): what loads and what this GPU supports; with
@@ -270,6 +281,8 @@ fn main() -> Result<()> {
         Command::Config => show_config(),
         #[cfg(windows)]
         Command::GetD3d12 => agility::get_d3d12(),
+        #[cfg(windows)]
+        Command::Caches { delete } => caches::run(delete),
         #[cfg(windows)]
         Command::UpscalerCheck { output, device, present } => {
             let size = output

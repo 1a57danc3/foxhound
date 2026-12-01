@@ -1656,6 +1656,13 @@ Set DLSS to Balanced? (No keeps your choice.)",
             streamlineBox = PathRow("Streamline folder", x, y, w, PickStreamline);
             y += 34;
             cacheBox = PathRow("Cache folder", x, y, w, PickCache);
+            // Translated shaders of other builds (each build translates its own once): asked
+            // before anything goes, and never this build's, the pipelines or the saves.
+            cacheBox.Width -= 112;
+            Button clearOld = Theme.Button("Clear old", false);
+            clearOld.Location = new Point(x + w - 88 - 108, y - 1); clearOld.Size = new Size(100, 28);
+            clearOld.Click += delegate { ClearOldCaches(); };
+            Controls.Add(clearOld);
             y += 42;
             if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
             if (!store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
@@ -1826,6 +1833,55 @@ Set DLSS to Balanced? (No keeps your choice.)",
         }
 
         // The folder of the translated shaders and pipelines (several GB): another drive when C: is full.
+        static string Gb(long bytes)
+        {
+            return bytes >= (1L << 30) ? string.Format("{0:0.0} GB", bytes / (double)(1L << 30)) : string.Format("{0:0} MB", bytes / (double)(1L << 20));
+        }
+
+        // "Clear old": `victory caches` lists the shader translations of other builds in the cache
+        // folder (by the translator's stamp, apps\victory\src\caches.rs); after the player agrees,
+        // `victory caches --delete` removes them. This build's translations, the pipelines, the
+        // patched images and the data folder (the saves) are never touched.
+        void ClearOldCaches()
+        {
+            if (game != null) { status.Text = "Close the game first."; return; }
+            if (!File.Exists(Victory)) { status.Text = "victory.exe is not beside this launcher. Keep the files of the release together."; return; }
+            Directory.CreateDirectory(Store.LogDir);
+            string log = Path.Combine(Store.LogDir, "caches.log");
+            Dictionary<string, string> env = Settings.Environment_(store, card);
+            long[] found = new long[2];
+            long[] freed = new long[2];
+            List<string> kept = new List<string>();
+            Action<string> read = delegate(string line)
+            {
+                string[] parts = line.Split(' ');
+                long a, b;
+                if (parts.Length == 3 && (parts[0] == "total" || parts[0] == "deleted") && long.TryParse(parts[1], out a) && long.TryParse(parts[2], out b))
+                {
+                    long[] into = parts[0] == "total" ? found : freed;
+                    lock (into) { into[0] = a; into[1] = b; }
+                }
+                else if (parts.Length >= 2 && parts[0] == "kept") lock (kept) kept.Add(parts[1]);
+            };
+            Cursor = Cursors.WaitCursor;
+            int code;
+            try { code = RunTool("caches", env, log, read); }
+            finally { Cursor = Cursors.Default; }
+            if (code != 0) { status.Text = "The caches could not be looked at (see caches.log under Logs)."; return; }
+            if (found[1] == 0) { status.Text = "There are no translated shaders of other builds in the cache folder."; return; }
+            string where = Settings.CacheDir(store).Length > 0 ? Settings.CacheDir(store) : Settings.DefaultCacheDir;
+            string ask = string.Format(
+                "Translated shaders of other Foxhound builds take {0} in {1} ({2} folder(s)). This build does not use them.\n\n" +
+                "Remove them? This build's translated shaders, the pipelines and your saves are kept. An older build started again translates its shaders again (a few minutes, once).",
+                Gb(found[0]), Path.Combine(where, "shaders"), found[1]);
+            if (MessageBox.Show(this, ask, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            Cursor = Cursors.WaitCursor;
+            try { code = RunTool("caches --delete", env, log, read); }
+            finally { Cursor = Cursors.Default; }
+            if (code != 0) { status.Text = "The old caches could not be removed (see caches.log under Logs)."; return; }
+            status.Text = "Freed " + Gb(freed[0]) + "." + (kept.Count > 0 ? " " + kept.Count + " item(s) were in use or read only and are kept (see caches.log)." : "");
+        }
+
         void PickCache()
         {
             {

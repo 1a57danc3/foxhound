@@ -22,11 +22,21 @@ static CACHE: OnceLock<Cache> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
 
-/// Keeps translated shaders in `dir` from now on.
+/// The folder of this translator's entries in the shader cache: `t-` and the
+/// first 16 hex digits of its fingerprint (`build.rs`). Each translator keeps
+/// its own, so the entries of other builds can be told apart and let go
+/// (`victory caches`, the launcher's "Clear old caches"); before, all were in
+/// one folder, keyed by a hash no one could tell a build by.
+pub fn translator_stamp() -> String {
+    format!("t-{}", &env!("VICTORY_TRANSLATOR")[..16])
+}
+
+/// Keeps translated shaders in `dir` (in this translator's folder of it,
+/// [`translator_stamp`]) from now on.
 pub fn use_shader_cache(dir: PathBuf) {
     #[cfg(windows)]
     crate::pipeline::samplers::use_folder(dir.with_file_name("pipelines"));
-    match Cache::open(dir) {
+    match Cache::open(dir.join(translator_stamp())) {
         Ok(cache) => {
             let _ = CACHE.set(cache);
         }
