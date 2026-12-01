@@ -475,7 +475,7 @@ pub fn init(asked: &Asked) -> Available {
     let fsr_needs_dlss = asked.fsr_framegen && !asked.series_s && (!available.dlss || asked.mode == Mode::Dlaa);
     if fsr_needs_dlss {
         tracing::warn!(
-            "FSR 3 frame generation stays off: on Series X it needs DLSS upscaling (Quality, Balanced or Performance, not DLAA), which is off or did not start"
+            "FSR 3 frame generation stays off: on Series X it needs DLSS upscaling (Quality, Balanced or Performance, not DLAA), which is off or did not start; on a card without DLSS (AMD, Intel, NVIDIA before RTX) choose the Series S profile, where the title's own upscaling feeds it"
         );
     }
     let fsr_framegen = asked.fsr_framegen && !fsr_needs_dlss && fsr::init(&asked.fidelityfx_dir);
