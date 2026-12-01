@@ -52,6 +52,10 @@ pub(crate) struct Pending {
     screen: bool,
     /// Confirmed first-scene / bake producer prepared early even on a cold cache.
     scene_input: bool,
+    /// A program of the faces' blend-shape map (the title profile's `face_shapes`): the title
+    /// dispatches it once per head, so it is made at its first use, waited for whole, rather
+    /// than let a frame's wait budget run out on it (which lost the face for the scene).
+    face_shapes: bool,
     /// Why this pipeline is intentionally skipped (e.g. RT resolve without BVH).
     left_out: Option<&'static str>,
 }
@@ -144,7 +148,8 @@ impl Pending {
             key.update(s.hash.as_bytes());
         }
         key.update(graphics.as_ref().map(|g| g.describe()).unwrap_or_default().as_bytes());
-        let scene_input = scene_input(&shaders);
+        let face_shapes = face_shapes_first_use() && shaders.iter().any(|s| crate::title::plays(&s.hash, "face_shapes"));
+        let scene_input = face_shapes || scene_input(&shaders);
         let screen = (graphics.as_ref().is_some_and(|g| g.screen_pass())
             && shaders.iter().all(|s| s.stage != "mesh"))
             || scene_input;
@@ -152,6 +157,7 @@ impl Pending {
         Pending {
             screen,
             scene_input,
+            face_shapes,
             left_out,
             shaders,
             graphics,
@@ -344,10 +350,24 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         super::library::note_used(&p.key);
     }
     if p.made.get().is_none() {
-        start(p, REQUESTED);
-        wait(p, crate::frame::current());
+        if p.face_shapes {
+            // Made here (or a worker's making joined), whatever the frame's budget.
+            now(p);
+        } else {
+            start(p, REQUESTED);
+            wait(p, crate::frame::current());
+        }
     }
     p.made.get()?.as_ref()
+}
+
+/// Whether the faces' blend-shape map pipelines are made at their first use, waited for whole
+/// (on; `VICTORY_FACE_SHAPES_FIRST_USE=0`: within the frame's wait budget, as other pipelines).
+/// After pull request 378 (Excaliburcccc; head scheduling after deynesdev/Protonida c9bfaa7e and
+/// kibagami-nc).
+fn face_shapes_first_use() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FACE_SHAPES_FIRST_USE").is_none_or(|v| v != "0"))
 }
 
 /// Makes `p` on this thread if it is not made yet (waiting for a worker

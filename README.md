@@ -250,6 +250,8 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_TEXTURE_AGES`, `VICTORY_QUERY_COUNT` | off | diagnostics only, for measuring: how long view slots show the neutral texture and why; the queries the program begins and resolves. `VICTORY_TEXTURE_AGES=1` costs a great deal of frame rate (measured: about half), so a start with it says nothing about speed |
 | `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the program's own 30 fps setting patched to a higher rate |
 | `VICTORY_BVH_BUILDER` | off (launcher: "Ray tracing", Software) | experimental: the program's own ray tracing, run as translated shaders on any card; costs frame rate, and moving objects can show wrong shadows or light for a moment (a translation change) |
+| `VICTORY_FACE_SHAPES_FIRST_USE` | on | the pipelines of the title profile's `face_shapes` programs are made at their first use, waited for whole; `=0` within the frame's wait budget, as other pipelines |
+| `VICTORY_LDS_UNBOUNDED` | on | the title profile's `lds_unbounded` programs translate without the shared-memory bound; `=0` bounded as every other (a translation change) |
 
 ## Building from source
 

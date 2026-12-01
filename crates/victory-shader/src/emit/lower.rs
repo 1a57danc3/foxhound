@@ -696,7 +696,39 @@ pub(super) fn loop_branches(p: &Program, st: &Structured) -> HashSet<usize> {
 /// Whether accesses outside a program's own shared memory are done as the console does them
 /// (reads give 0, writes are dropped; `VICTORY_LDS_BOUNDS=0`: taken as inside, as before).
 fn lds_bounds() -> bool {
-    !std::env::var("VICTORY_LDS_BOUNDS").is_ok_and(|v| v.trim() == "0")
+    !LDS_UNBOUNDED.get() && !std::env::var("VICTORY_LDS_BOUNDS").is_ok_and(|v| v.trim() == "0")
+}
+
+thread_local! {
+    /// Set for one translation ([`with_lds_unbounded`]).
+    static LDS_UNBOUNDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Translates with `f` taking shared-memory accesses past the program's own size as inside it
+/// (as `VICTORY_LDS_BOUNDS=0` does for every program), for this translation and its retries on
+/// this thread only: for programs that address shared memory past the size their header gives
+/// (the caller picks them, from the run's title profile). Other workers and later programs keep
+/// their bounds.
+pub fn with_lds_unbounded<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LDS_UNBOUNDED.set(self.0);
+        }
+    }
+    let _restore = Restore(LDS_UNBOUNDED.replace(true));
+    f()
+}
+
+#[test]
+fn lds_unbounded_is_one_translation_on_one_worker() {
+    assert!(!LDS_UNBOUNDED.get());
+    with_lds_unbounded(|| {
+        with_lds_unbounded(|| assert!(!lds_bounds()));
+        assert!(LDS_UNBOUNDED.get());
+        assert!(!std::thread::spawn(|| LDS_UNBOUNDED.get()).join().unwrap());
+    });
+    assert!(!LDS_UNBOUNDED.get());
 }
 
 /// Whether a refusal is of code that needs every lane of the wave where it stands (two host

@@ -104,6 +104,7 @@ fn build() -> [u8; 32] {
             "VICTORY_WAVE_WIDE_REFUSED",
             "VICTORY_INT_NATIVE",
             "VICTORY_HEAP_VIEW_ADDRESSES",
+            "VICTORY_LDS_UNBOUNDED",
             "VICTORY_BVH_BUILDER",
             // Whether an image descriptor's synthesized words tell a null view from a bound one.
             "VICTORY_NULL_VIEW",
@@ -183,7 +184,19 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
+    // Programs the run's title profile names as addressing shared memory past their own size
+    // (role `lds_unbounded`, `VICTORY_LDS_UNBOUNDED=0`: bounded as every other) translate
+    // without the bound. (After pull request 378, Excaliburcccc; the finding of
+    // Victorywillbeours222 in VIctory-Neo 9eb44fa6.)
+    let unbounded = lds_unbounded() && {
+        let hash = blake3::hash(container);
+        let id = u64::from_be_bytes(hash.as_bytes()[..8].try_into().expect("eight bytes"));
+        crate::title::plays(&format!("{id:016x}"), "lds_unbounded")
+    };
+    let translate = |c: &[u8]| {
+        let emit = || victory_shader::emit::translate(c).map_err(|e| e.to_string());
+        if unbounded { victory_shader::emit::with_lds_unbounded(emit) } else { emit() }
+    };
     let shader = match CACHE.get() {
         Some(cache) => cached(cache, &build(), container, translate),
         None => translate(container),
@@ -192,6 +205,13 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     #[cfg(windows)]
     crate::pipeline::samplers::know(&shader.static_samplers);
     Ok(shader)
+}
+
+/// Whether the title profile's `lds_unbounded` programs translate without the shared-memory
+/// bound (on; `VICTORY_LDS_UNBOUNDED=0`: bounded as every other). Part of the translation.
+fn lds_unbounded() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LDS_UNBOUNDED").is_none_or(|v| v != "0"))
 }
 
 /// The cache entry's converter: the build and the container in, the

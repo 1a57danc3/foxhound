@@ -26,6 +26,7 @@ pub const FILE: &str = "profile.toml";
 /// does with the shader, never what the title calls it. Families end in `.`:
 /// any role under them is accepted (`ambient.depth`, `water.light`, `pass.3`).
 pub const ROLES: &[&str] = &[
+    "lds_unbounded",
     "bake",
     "bake_geometry",
     "interface_composite",
@@ -51,7 +52,7 @@ pub const ROLES: &[&str] = &[
 /// The roles that decide how a shader is translated: they, and the code
 /// patches, make the profile's [`Profile::translation_key`].
 pub const TRANSLATOR_ROLES: &[&str] =
-    &["scene_kernel_64", "wave_wide", "wave_wide_refused", "tile_list_append", "tiled_light_writers", "tile_list_local_plain", "shadow_rays"];
+    &["scene_kernel_64", "wave_wide", "wave_wide_refused", "tile_list_append", "tiled_light_writers", "tile_list_local_plain", "shadow_rays", "lds_unbounded"];
 
 /// Whether `role` is one the engine knows ([`ROLES`]).
 pub fn known_role(role: &str) -> bool {
