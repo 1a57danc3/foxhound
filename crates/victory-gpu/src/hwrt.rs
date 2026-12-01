@@ -235,6 +235,16 @@ impl Registry {
         Some(names)
     }
 
+    /// The top level built last (by build order) of those built or bound at or after `frame` and
+    /// not stale: what a lifted query is bound to ([`bind_latest`]).
+    pub fn latest_top(&self, frame: u64) -> Option<u64> {
+        self.entries
+            .iter()
+            .filter(|(&a, e)| e.kind == Kind::Top && e.named >= frame && !self.stale(a))
+            .max_by_key(|(_, e)| e.seq)
+            .map(|(&a, _)| a)
+    }
+
     /// The top levels built or bound at or after `frame` (what eviction counts as live).
     pub fn tops_built_since(&self, frame: u64) -> Vec<u64> {
         self.entries.iter().filter(|(_, e)| e.kind == Kind::Top && e.named >= frame).map(|(&a, _)| a).collect()
@@ -530,7 +540,6 @@ pub(crate) fn released(start: u64, len: u64) {
 /// after the building one, which holds where the title orders its own build and trace (queue
 /// order or a fence) and our lists follow the title's.
 #[cfg(windows)]
-#[allow(dead_code)] // its caller comes with P2 (ray queries)
 pub(crate) fn bind_top(list: &crate::host::HostList, console: u64) -> Option<u64> {
     if !enabled() {
         return None;
@@ -542,6 +551,22 @@ pub(crate) fn bind_top(list: &crate::host::HostList, console: u64) -> Option<u64
     let gpu = rec::keep_named(list, console, &names);
     drop(registry);
     gpu
+}
+
+/// For a dispatch of a program with a lifted query, in host list `list`: the top level built last
+/// within [`LIVE_FRAMES`] ([`Registry::latest_top`]), bound as [`bind_top`] binds: its console address
+/// and its host structure's GPU address. The program compares the console address with the
+/// structure its own walk names and traces only where they are the same, so one binding a dispatch
+/// serves every program whatever structure it walks.
+#[cfg(windows)]
+pub(crate) fn bind_latest(list: &crate::host::HostList) -> Option<(u64, u64)> {
+    if !enabled() {
+        return None;
+    }
+    let since = crate::frame::current().saturating_sub(LIVE_FRAMES);
+    let console = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).latest_top(since)?;
+    // (Bound under the lock again: a top level gone stale in between is not bound.)
+    bind_top(list, console).map(|gpu| (console, gpu))
 }
 
 /// Bottom levels evicted since the start (for the five-second line).
@@ -609,7 +634,6 @@ mod rec {
 
     /// Keeps the host structures of `top` and its bottom levels `names` alive with `list`; the top
     /// level's GPU address, if all of them are there.
-    #[allow(dead_code)] // for bind_top (P2)
     pub(super) fn keep_named(list: &crate::host::HostList, top: u64, names: &[u64]) -> Option<u64> {
         let hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
         for b in names {
@@ -1415,6 +1439,29 @@ mod tests {
         assert!(!r.stale(0x9000));
         r.gone(0x1000);
         assert!(r.stale(0x9000));
+    }
+
+    #[test]
+    fn the_latest_top_level_is_the_last_built_live_one_not_stale() {
+        let mut r = Registry::default();
+        assert_eq!(r.latest_top(0), None);
+        r.built(0x1000, Kind::Bottom, 100, 1, 1, BTreeSet::new());
+        r.built(0x9000, Kind::Top, 10, 1, 2, BTreeSet::from([0x1000]));
+        r.built(0xa000, Kind::Top, 10, 2, 3, BTreeSet::from([0x1000]));
+        // By build order, not address.
+        assert_eq!(r.latest_top(0), Some(0xa000));
+        // Built before the frame asked from: not live.
+        assert_eq!(r.latest_top(3), None);
+        // Bound since: live again, but the other was built later.
+        assert_eq!(r.bind(0x9000, 5), Some(vec![0x1000]));
+        assert_eq!(r.latest_top(3), Some(0x9000));
+        assert_eq!(r.latest_top(0), Some(0xa000));
+        // A bottom level rebuilt after both: both stale, none.
+        r.moved(0x1000, 4);
+        assert_eq!(r.latest_top(0), None);
+        // One built again after it: that one.
+        r.built(0x9000, Kind::Top, 10, 6, 5, BTreeSet::from([0x1000]));
+        assert_eq!(r.latest_top(0), Some(0x9000));
     }
 
     #[test]

@@ -121,6 +121,11 @@ pub const USER_ROOT_ADDRESS: u32 = 0x104;
 /// the group's width. Asked for by the structure builder's programs
 /// ([`crate::spill::is_spilled`]).
 pub const USER_DISPATCH_THREADS_X: u32 = 0x106;
+/// `RootType::Other` code of a user-data dword the host computes: the low 32 bits of the console
+/// address of the top level the host bound at [`SLOT_RT_STRUCTURE`] for this dispatch (0: none);
+/// [`USER_RT_TOP`] + 1: its bits from 32 up. A lifted query runs only where the structure its walk
+/// names is that one (else the walk's own way), so a binding that is not the walk's is never traced.
+pub const USER_RT_TOP: u32 = 0x107;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {

@@ -2200,10 +2200,15 @@ impl State {
         slot: u8,
         dword: u32,
         memory: Option<&crate::memory::Ready>,
+        rt_top: Option<(u64, u64)>,
     ) -> u32 {
-        use victory_shader::emit::{USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS};
+        use victory_shader::emit::{USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_RT_TOP, USER_VIEW_ADDRESS, USER_VIEW_BIAS};
         if kind == USER_MEMORY_BASE {
             return memory.map_or(0, |m| m.base);
+        }
+        if kind == USER_RT_TOP || kind == USER_RT_TOP + 1 {
+            let console = rt_top.map_or(0, |(console, _)| console);
+            return if kind == USER_RT_TOP { console as u32 } else { (console >> 32) as u32 };
         }
         // All of every group, unless the dispatch says otherwise.
         if kind == victory_shader::emit::USER_DISPATCH_THREADS_X {
@@ -2543,6 +2548,13 @@ impl State {
             } else {
                 None
             };
+            // A lifted inline query's top level: chosen and bound once for the dispatch, so the host
+            // value the program compares with (`USER_RT_TOP`) and the structure at its slot agree.
+            let rt_top = if t.host.root_srvs.contains(&victory_shader::emit::SLOT_RT_STRUCTURE) {
+                crate::hwrt::bind_latest(list)
+            } else {
+                None
+            };
             if let Some((param, dwords)) = stage.user_data {
                 // (A root signature holds 64 dwords.)
                 let mut room = [0u32; 64];
@@ -2557,7 +2569,7 @@ impl State {
                 for u in &t.host.user_data {
                     if let RootType::Other(kind) = u.root {
                         values[u.index as usize] =
-                            self.host_word(compute, kind, u.slot, u.dword, memory.as_ref());
+                            self.host_word(compute, kind, u.slot, u.dword, memory.as_ref(), rt_top);
                         continue;
                     }
                     let fresh = made
@@ -2617,11 +2629,20 @@ impl State {
                         continue;
                     }
                     if srv && slot == victory_shader::emit::SLOT_RT_STRUCTURE {
-                        // A lifted inline query's top level: bound per dispatch from where its
-                        // program finds the structure (`crate::hwrt::bind_top`). That binding is
-                        // not wired yet, so a program that has it does not run: never a query
-                        // over an unbound structure.
-                        return false;
+                        // A lifted inline query's top level (`rt_top`, above). Without one the
+                        // slot holds no structure and the host value is 0: the program then walks
+                        // its own way and traces nothing (the view is never read).
+                        let gpu = rt_top.map_or(0, |(_, gpu)| gpu);
+                        // SAFETY: an open list; a host structure kept alive with the list
+                        // (`hwrt::bind_top`), or 0, which the program does not trace.
+                        unsafe {
+                            if compute {
+                                l.SetComputeRootShaderResourceView(param, gpu);
+                            } else {
+                                l.SetGraphicsRootShaderResourceView(param, gpu);
+                            }
+                        }
+                        continue;
                     }
                     if srv && slot == victory_shader::emit::SLOT_TABLE_STRIDES {
                         // Ours: the shader inspects typed view kinds for its
@@ -2672,6 +2693,7 @@ impl State {
                             victory_shader::emit::USER_VIEW_BIAS,
                             slot,
                             0,
+                            None,
                             None,
                         ));
                     }
@@ -5124,7 +5146,7 @@ impl State {
             let _ = write!(text, " | {}:", stage.shader.hash);
             for u in &t.host.user_data {
                 let v = match u.root {
-                    RootType::Other(kind) => self.host_word(compute, kind, u.slot, u.dword, None),
+                    RootType::Other(kind) => self.host_word(compute, kind, u.slot, u.dword, None, None),
                     _ => self.user_value(compute, u.slot, u.root, u.dword),
                 };
                 let _ = write!(text, " u{}={v:#x}", u.index);
