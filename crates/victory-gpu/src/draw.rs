@@ -206,6 +206,21 @@ fn recheck_soon() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_RECHECK_SOON").is_none_or(|v| v != "0"))
 }
 
+/// Slots found changed after their upload with nothing to tell of it, each
+/// named once in the log ([`changed_first_time`]).
+static CHANGED_SLOTS: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
+
+/// The most slots [`CHANGED_SLOTS`] names; past it no slot is named again.
+const CHANGED_SLOTS_MOST: usize = 4096;
+
+/// Whether slot `index` is found changed with nothing to tell of it for the
+/// first time: it is then named in the log, and not again.
+fn changed_first_time(index: u32) -> bool {
+    let mut slots = CHANGED_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let slots = slots.get_or_insert_with(Default::default);
+    slots.len() < CHANGED_SLOTS_MOST && slots.insert(index)
+}
+
 /// Frames ahead the pass before a bake takes slots from that are due only
 /// then ([`bake_exact`]): those of notices (1 and 2), and the first looks
 /// again ([`RECHECK_FRAMES`]), these at the frame's first bake alone (a
@@ -3635,7 +3650,19 @@ impl State {
                     again_in = 1;
                 }
                 let n = HEAP_TEXTURES_RECHECKED[1].fetch_add(1, Ordering::Relaxed);
-                if n < 200 || n.is_multiple_of(1000) {
+                // Said once per slot, and a sum now and then: a texture the title
+                // paints all the time is found changed at every look for the whole
+                // session, and took every warning of a run (#234: 181 of 200 for
+                // one slot), so that no other texture was named after it.
+                let first_of_slot = changed_first_time(index);
+                if n.is_multiple_of(1000) && n > 0 {
+                    tracing::info!(
+                        "textures picked by index found changed after their upload with nothing to tell of it, since the start: {} uploads again, {} slots",
+                        n + 1,
+                        CHANGED_SLOTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |s| s.len())
+                    );
+                }
+                if first_of_slot {
                     // Whether its pages are the title's at other addresses
                     // too: what is written there is told of there alone.
                     let elsewhere = crate::inplace::shown_elsewhere(at as usize & !0xffff, (at + len) as usize);
