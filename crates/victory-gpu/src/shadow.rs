@@ -2924,6 +2924,31 @@ pub(crate) static WORDS_KEPT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// the first and last pages of a copy that begins or ends inside a page
 /// stay at every refresh) is not known to be written at all, and sent
 /// whole it would put title memory over the card's words at every refresh.
+/// Of a run to take into a copy: never held by the copy; held, and written
+/// since as far as whole 64 KiB pages tell (memory the layer guards itself,
+/// or pages the kernel's journal noted whole); or held, and written since in
+/// the 4 KiB parts the kernel named, which the run is cut to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taken {
+    Never,
+    Pages,
+    Parts,
+}
+
+impl Taken {
+    fn known(self) -> bool {
+        self != Taken::Never
+    }
+
+    /// The unit a reset is decided over ([`resent_whole`]): a written part
+    /// with no dword changed goes up whole. Only where the kernel named the
+    /// parts written is that a 4 KiB part; elsewhere the parts of a page
+    /// not written read as unchanged too, and the page decides.
+    fn reset_unit(self) -> usize {
+        if self == Taken::Parts { KERNEL_PAGE } else { PAGE }
+    }
+}
+
 fn resent_whole(words_kept: bool, whole: bool, known: bool, changed: usize) -> bool {
     words_kept && !whole && known && changed == 0
 }
@@ -3606,27 +3631,30 @@ fn stale_pages_in(base: usize, copied: &[u64], a: usize, e: usize, written: &[(u
 /// `runs` (from, to, whether the copy held it before), cut in those of pages
 /// held before (`pages`: page number and asking, in order) to the parts of
 /// each page that were written since (`parts`: a bit for each 4 KiB).
-fn by_parts(runs: Vec<(usize, usize, bool)>, pages: &[(usize, u64)], parts: &[u16]) -> Vec<(usize, usize, bool)> {
+fn by_parts(runs: Vec<(usize, usize, Taken)>, pages: &[(usize, u64)], parts: &[u16]) -> Vec<(usize, usize, Taken)> {
     const PART: usize = PAGE / 16;
     if parts.iter().all(|&p| p == u16::MAX) {
         return runs;
     }
-    let mut out: Vec<(usize, usize, bool)> = Vec::with_capacity(runs.len() + pages.len());
+    let mut out: Vec<(usize, usize, Taken)> = Vec::with_capacity(runs.len() + pages.len());
     let mut pages = pages.iter().zip(parts).peekable();
-    for (from, to, known) in runs {
-        if !known {
-            out.push((from, to, known));
+    for (from, to, taken) in runs {
+        if !taken.known() {
+            out.push((from, to, taken));
             continue;
         }
         while let Some((&(page, _), &parts)) = pages.next_if(|((page, _), _)| page * PAGE < to) {
+            // A page the journal knows only whole stays whole, and decides
+            // a reset as a page.
+            let kind = if parts == u16::MAX { Taken::Pages } else { Taken::Parts };
             for k in (0..16).filter(|k| parts >> k & 1 != 0) {
                 let (a, b) = ((page * PAGE + k * PART).max(from), (page * PAGE + (k + 1) * PART).min(to));
                 if a >= b {
                     continue;
                 }
                 match out.last_mut() {
-                    Some((_, end, true)) if *end == a => *end = b,
-                    _ => out.push((a, b, true)),
+                    Some((_, end, last)) if *end == a && *last == kind => *end = b,
+                    _ => out.push((a, b, kind)),
                 }
             }
         }
@@ -3679,7 +3707,7 @@ mod landing_tests {
 
 #[cfg(test)]
 mod parts_tests {
-    use super::{PAGE, by_parts};
+    use super::{PAGE, Taken, by_parts};
 
     #[test]
     fn runs_are_cut_to_the_parts_written() {
@@ -3688,19 +3716,30 @@ mod parts_tests {
         // Pages 10 and 11 again (from the middle of 10's part 1 on), 12
         // never taken, 14 again.
         let runs = vec![
-            (at(10, 1) + 100, at(12, 0), true),
-            (at(12, 0), at(13, 0), false),
-            (at(14, 0), at(14, 9) + 7, true),
+            (at(10, 1) + 100, at(12, 0), Taken::Pages),
+            (at(12, 0), at(13, 0), Taken::Never),
+            (at(14, 0), at(14, 9) + 7, Taken::Pages),
         ];
         let pages = [(10, 5), (11, 5), (14, 6)];
         assert_eq!(by_parts(runs.clone(), &pages, &[u16::MAX; 3]), runs);
         assert_eq!(
-            by_parts(runs, &pages, &[0b1000_0000_0000_0011, 0b11, 0b10_0000_0000]),
+            by_parts(runs.clone(), &pages, &[0b1000_0000_0000_0011, 0b11, 0b10_0000_0000]),
             [
-                (at(10, 1) + 100, at(10, 2), true),
-                (at(10, 15), at(11, 2), true),
-                (at(12, 0), at(13, 0), false),
-                (at(14, 9), at(14, 9) + 7, true),
+                (at(10, 1) + 100, at(10, 2), Taken::Parts),
+                (at(10, 15), at(11, 2), Taken::Parts),
+                (at(12, 0), at(13, 0), Taken::Never),
+                (at(14, 9), at(14, 9) + 7, Taken::Parts),
+            ]
+        );
+        // A page known only whole beside one with parts: it stays whole and
+        // decides as a page.
+        assert_eq!(
+            by_parts(runs, &pages, &[u16::MAX, 0b11, u16::MAX]),
+            [
+                (at(10, 1) + 100, at(11, 0), Taken::Pages),
+                (at(11, 0), at(11, 2), Taken::Parts),
+                (at(12, 0), at(13, 0), Taken::Never),
+                (at(14, 0), at(14, 9) + 7, Taken::Pages),
             ]
         );
     }
@@ -5030,7 +5069,8 @@ impl Shadow {
     /// (`written`: last writes by page, in page order; `now`: this asking) and
     /// marks whole taken pages up to date. Runs are returned so `WRITTEN` and
     /// `PARTS` borrows are dropped before [`Self::take_all`].
-    fn plan_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)]) -> Vec<(usize, usize, bool)> {
+    fn plan_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)]) -> Vec<(usize, usize, Taken)> {
+        let taken_of = |again: bool| if again { Taken::Pages } else { Taken::Never };
         thread_local! {
             static PARTS: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
         }
@@ -5072,17 +5112,17 @@ impl Shadow {
                 if let Some((first, known)) = run
                     && known != again
                 {
-                    runs.push(((first * PAGE).max(from), (page * PAGE).min(to), known));
+                    runs.push(((first * PAGE).max(from), (page * PAGE).min(to), taken_of(known)));
                     run = None;
                 }
                 run.get_or_insert((page, again));
             } else if let Some((first, known)) = run.take() {
-                runs.push(((first * PAGE).max(from), (page * PAGE).min(to), known));
+                runs.push(((first * PAGE).max(from), (page * PAGE).min(to), taken_of(known)));
             }
         }
         // Cut to the range: next to it shaders may be writing the copy.
         if let Some((first, known)) = run {
-            runs.push(((first * PAGE).max(from), ((last + 1) * PAGE).min(to), known));
+            runs.push(((first * PAGE).max(from), ((last + 1) * PAGE).min(to), taken_of(known)));
         }
         if crate::watch::light() {
             // All of the range is in the copy as of this asking.
@@ -5106,7 +5146,7 @@ impl Shadow {
     /// [`Shadow::take`] of `runs` (from, to, known), on several threads if
     /// they are long: the big heap's copy has some 4 MB of them in each of
     /// 14 refreshes a frame, on one thread while the others had nothing.
-    fn take_all(&self, runs: Vec<(usize, usize, bool)>) -> usize {
+    fn take_all(&self, runs: Vec<(usize, usize, Taken)>) -> usize {
         const LONG: usize = 1 << 20;
         const PART: usize = 256 << 10;
         let bytes = runs.iter().map(|r| r.1 - r.0).sum();
@@ -5216,7 +5256,8 @@ impl Shadow {
 
     /// Copies title memory `[from, to)` (inside the buffer) into the copy;
     /// `known`: the copy held it before ([`send_changed`]).
-    fn take(&self, from: usize, to: usize, known: bool) -> usize {
+    fn take(&self, from: usize, to: usize, taken: Taken) -> usize {
+        let known = taken.known();
         thread_local! {
             /// A page of title memory, as read.
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -5255,14 +5296,16 @@ impl Shadow {
                         runs.push((0, n));
                     } else {
                         word_runs_into(at, held, title, runs);
-                        // Kernel page by kernel page (the runs of a refresh
-                        // are the 4 KiB parts written, where the kernel says):
-                        // one written with no dword changed goes up whole.
+                        // Part by part where the kernel named the 4 KiB parts
+                        // written (the run is cut to them), else page by page
+                        // ([`Taken::reset_unit`]): one written with no dword
+                        // changed goes up whole.
                         if words_kept && known {
+                            let unit = taken.reset_unit();
                             let mut whole_parts: Vec<(usize, usize)> = Vec::new();
                             let mut p = at;
                             while p < at + n {
-                                let q = ((p / KERNEL_PAGE + 1) * KERNEL_PAGE).min(at + n);
+                                let q = ((p / unit + 1) * unit).min(at + n);
                                 let (a, b) = (p - at, q - at);
                                 let changed = runs.iter().filter(|&&(r, len)| r < b && a < r + len).count();
                                 if resent_whole(words_kept, whole, known, changed) {
