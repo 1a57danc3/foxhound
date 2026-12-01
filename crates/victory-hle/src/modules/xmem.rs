@@ -3029,7 +3029,7 @@ pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
 /// above the total is the total), and the load in percent to match.
 fn status_told(limit: u64, available: u64) -> (u64, u64, u32) {
     let available = available.min(limit);
-    let load = if limit == 0 { 0 } else { 100 - (available * 100 / limit) as u32 };
+    let load = (available * 100).checked_div(limit).map_or(0, |p| 100 - p as u32);
     (limit, available, load)
 }
 
