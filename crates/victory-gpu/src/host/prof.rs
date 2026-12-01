@@ -224,11 +224,12 @@ pub(crate) fn mark(list: &HostList, kind: u8, key: usize, name: impl FnOnce() ->
     let mut s = list.prof.lock().unwrap_or_else(|e| e.into_inner());
     if !s.decided {
         s.decided = true;
-        // (Copy lists take timestamps of another heap type: not timed.)
+        // (Copy lists take timestamps of another heap type, and a compute
+        // queue counts its ticks at its own frequency, which the line does
+        // not know: only lists of the drawing queue are timed.)
         // SAFETY: a plain query of an open list.
         let kind_of_list = unsafe { list.list.GetType() };
-        s.timed = crate::frame::current() % every() == 0
-            && (kind_of_list == D3D12_COMMAND_LIST_TYPE_DIRECT || kind_of_list == D3D12_COMMAND_LIST_TYPE_COMPUTE);
+        s.timed = crate::frame::current() % every() == 0 && kind_of_list == D3D12_COMMAND_LIST_TYPE_DIRECT;
     }
     if !s.timed {
         return;
@@ -347,7 +348,8 @@ pub(crate) fn own_begin(list: &ID3D12GraphicsCommandList, kind: u8) {
     }
     // SAFETY: a plain query of an open list.
     let type_ = unsafe { list.GetType() };
-    if type_ != D3D12_COMMAND_LIST_TYPE_DIRECT && type_ != D3D12_COMMAND_LIST_TYPE_COMPUTE {
+    // (Only lists of the drawing queue, whose tick frequency the line uses.)
+    if type_ != D3D12_COMMAND_LIST_TYPE_DIRECT {
         return;
     }
     use windows::core::Interface;
