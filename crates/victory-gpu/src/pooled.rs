@@ -354,6 +354,11 @@ fn note_pool_progress() {
     }
 }
 
+/// A slot is given back when its buffer's last reference goes, and used again after
+/// [`REST_MS`] by the clock, not by a fence: as everywhere in this layer, a buffer is
+/// let go only when no list the card has yet to run holds it (lists keep what they use
+/// until their submission has run), so the rest is a margin, not the guarantee.
+///
 /// Sub-allocates a CPU-visible `WRITE_BACK` `L0` buffer of `size` bytes inside a 16 MiB
 /// pooled `ID3D12Heap`, returning `None` to fall back to a committed buffer when outside cap
 /// or disabled (`VICTORY_BUFFER_POOL=0`).
@@ -513,6 +518,9 @@ pub(crate) fn alloc_pooled_card(host: &crate::host::Host, size: u64) -> Option<I
             };
             let heap = heap?;
             POOL_STATS[STAT_CARD_HEAPS].fetch_add(1, Ordering::Relaxed);
+            // (Its buffers are placed, and only a heap can be marked:
+            // `VICTORY_RESIDENCY_PRIORITY`.)
+            crate::host::keep_high(&host.device, &heap);
             CARD_POOL.lock().unwrap_or_else(|e| e.into_inner()).install(heap.clone(), slots);
             (heap, 0)
         }
