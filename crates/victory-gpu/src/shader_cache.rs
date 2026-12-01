@@ -85,6 +85,8 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_BUILDER",
             // Whether an image descriptor's synthesized words tell a null view from a bound one.
             "VICTORY_NULL_VIEW",
+            // Whether NaN and infinity are taken out of colour exports and typed image stores.
+            "VICTORY_NAN_GUARD",
             "VICTORY_LDS_LOOP_ATOMICS",
             "VICTORY_LDS_BOUNDS",
             // The water's two switches pick the form too: a cache made with
