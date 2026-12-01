@@ -2616,6 +2616,13 @@ impl State {
                         }
                         continue;
                     }
+                    if srv && slot == victory_shader::emit::SLOT_RT_STRUCTURE {
+                        // A lifted inline query's top level: bound per dispatch from where its
+                        // program finds the structure (`crate::hwrt::bind_top`). That binding is
+                        // not wired yet, so a program that has it does not run: never a query
+                        // over an unbound structure.
+                        return false;
+                    }
                     if srv && slot == victory_shader::emit::SLOT_TABLE_STRIDES {
                         // Ours: the shader inspects typed view kinds for its
                         // descriptor tables only (already mirrored by `tables`),
