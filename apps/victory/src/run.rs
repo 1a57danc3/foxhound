@@ -119,6 +119,8 @@ pub fn run(
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
+    // `VICTORY_DPI_AWARE=1`: before any window or monitor is asked about.
+    victory_hle::modules::lifecycle::dpi_aware();
     let cfg = victory_core::Config::load()?;
     // DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`): Streamline
     // is loaded before anything of the title or the host GPU, and fails soft;
