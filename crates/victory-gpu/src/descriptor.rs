@@ -1718,6 +1718,11 @@ pub(crate) fn make_waiting() {
             };
             let same = match view(handle) {
                 Some(View::Shader(r, _) | View::Unordered(r, _, _)) => r == resource,
+                // A placed view (most streamed textures): of the texture object at its place.
+                Some(placed @ View::Placed(..)) => matches!(
+                    host::placed_texture(&placed),
+                    Some(View::Shader(r, _)) if r == resource
+                ),
                 _ => false,
             };
             if same && let Some(Some(host)) = heap.host.get() {
