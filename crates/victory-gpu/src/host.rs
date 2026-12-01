@@ -1710,7 +1710,10 @@ pub(crate) struct HostList {
     /// The card's time by pass: this recording's timestamps ([`prof`],
     /// `VICTORY_PROFILE=1`).
     prof: Mutex<prof::ListStamps>,
-    allocator: ID3D12CommandAllocator,
+    /// Its command allocator and when it was made ([`now_ms`]): with
+    /// [`allocator_trim`] a reset now and then takes a new one, and the old
+    /// one, which keeps the most memory its list ever recorded into it, goes.
+    allocator: Mutex<(ID3D12CommandAllocator, u64)>,
     pub(crate) list: ID3D12GraphicsCommandList,
     pub(crate) list6: Option<ID3D12GraphicsCommandList6>,
     /// Work for submission time, in recorded order.
@@ -1812,6 +1815,69 @@ impl Drop for HostList {
 
 /// The most preludes [`PRELUDES`] keeps.
 const PRELUDES_KEPT: usize = 256;
+
+// Allocator trim: after VIctory-NVIDIA 64d4931b3 (trustno1-coder), itself from skornuta's memory
+// stack (skornuta/victory-memory-stack 57fb136, patches 13 and 17), GPL-3.0. Host lists only here.
+
+/// Whether host lists' command allocators are taken anew now and then
+/// (`VICTORY_ALLOCATOR_TRIM=1`; off by default), and after how many
+/// seconds. A D3D12 command allocator never gives back the memory of the
+/// most its list ever recorded into it: a list that once took a loading
+/// frame's commands keeps that for the run, and upstream 1,600 allocators
+/// (host lists and their preludes) held about 2.3 GB of the PC's memory.
+/// With the switch a host list's reset (the moment its allocator holds
+/// nothing that runs) takes a new allocator when the one it has is
+/// `VICTORY_ALLOCATOR_TRIM_S` seconds old (30; 5 to 3600), and the old one
+/// goes behind the submissions still running ([`retire`]).
+pub(crate) fn allocator_trim() -> Option<u64> {
+    static S: OnceLock<Option<u64>> = OnceLock::new();
+    *S.get_or_init(|| {
+        std::env::var_os("VICTORY_ALLOCATOR_TRIM").is_some_and(|v| v == "1").then(|| {
+            std::env::var("VICTORY_ALLOCATOR_TRIM_S")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(30u64)
+                .clamp(5, 3600)
+        })
+    })
+}
+
+/// Since the start: host list allocators taken anew ([`allocator_trim`]);
+/// the second for preludes, not trimmed yet.
+pub(crate) static ALLOCATOR_TRIMS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// With [`allocator_trim`]: `allocator`, made at `made`, is replaced by a
+/// new one if it is old enough, and the old one is retired. Whether it was
+/// (the new one needs no reset). To be called only where the allocator's
+/// last commands have run. Without the switch: nothing, false.
+fn allocator_refresh(allocator: &mut ID3D12CommandAllocator, made: &mut u64, count: &std::sync::atomic::AtomicU64) -> bool {
+    let Some(secs) = allocator_trim() else {
+        return false;
+    };
+    let now = now_ms();
+    if now.saturating_sub(*made) < secs * 1000 {
+        return false;
+    }
+    let Some(host) = host() else {
+        return false;
+    };
+    // SAFETY: plain object creation.
+    let fresh: windows::core::Result<ID3D12CommandAllocator> =
+        unsafe { host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) };
+    match fresh {
+        Ok(fresh) => {
+            retire(std::mem::replace(allocator, fresh));
+            *made = now;
+            count.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        Err(_) => {
+            // No new one now: the old one serves on, and is asked again later.
+            *made = now;
+            false
+        }
+    }
+}
 
 /// A list's prelude as decided at submission ([`HostList::prelude_work`]), to be recorded.
 struct PreludeWork {
@@ -5618,7 +5684,7 @@ impl Host {
                 );
             }
             Ok(HostList {
-                allocator,
+                allocator: Mutex::new((allocator, now_ms())),
                 list,
                 list6,
                 deferred: Mutex::default(),
@@ -8541,11 +8607,13 @@ impl HostList {
         if left_open {
             FRESH_OPEN[1].fetch_add(1, Ordering::Relaxed);
         } else {
+            let mut held = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
+            let (allocator, made) = &mut *held;
+            // (A new allocator holds nothing: no reset of its own.)
+            let fresh = allocator_refresh(allocator, made, &ALLOCATOR_TRIMS[0]);
             // SAFETY: the list is not executing.
             let reset = unsafe {
-                self.allocator
-                    .Reset()
-                    .and_then(|()| self.list.Reset(&self.allocator, None))
+                (if fresh { Ok(()) } else { allocator.Reset() }).and_then(|()| self.list.Reset(&*allocator, None))
             };
             if let Err(e) = reset {
                 fail(format_args!("a host command list did not reset ({e})"));
