@@ -1676,7 +1676,7 @@ pub(crate) fn make_small(this: This) -> bool {
     if !r.host.placed.load(Relaxed) {
         return why(2);
     }
-    if alias_of(this).is_some() {
+    if is_aliased(this) {
         return why(3);
     }
     let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
@@ -1879,8 +1879,61 @@ static TARGETS_AT: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
 /// all zeros from a first stage that held light (run 88).
 /// `VICTORY_ALIAS_COPY=0`: none is found, as before; `=1`: only textures
 /// of one level and one layer, as at first.
+///
+/// The texture is pinned under the table's lock and handed back held: once
+/// the lock is let go the title can drop its last reference while the
+/// caller's alias copy still reads it (a use after free, or a copy from the
+/// next texture made at that address). One already being released is not
+/// returned. `VICTORY_ALIAS_PIN=0`: not pinned, as before. After
+/// VIctory-NVIDIA 74d6f24 / MiniVI e447cc180 (fxceless fork PR #1336).
 #[cfg(windows)]
-pub(crate) fn alias_of(this: This) -> Option<This> {
+pub(crate) fn alias_of(this: This) -> Option<Held> {
+    static PIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let pin = *PIN.get_or_init(|| std::env::var_os("VICTORY_ALIAS_PIN").is_none_or(|v| v != "0"));
+    alias_with(this, |other| {
+        if !pin {
+            return Some(Held(other, false));
+        }
+        crate::object::add_ref_alive(other).then_some(Held(other, true))
+    })
+    .flatten()
+}
+
+/// Whether [`alias_of`] would find a texture for `this`, for callers that
+/// only ask: nothing is pinned, so none of them can drop a texture's last
+/// reference.
+#[cfg(windows)]
+pub(crate) fn is_aliased(this: This) -> bool {
+    alias_with(this, |_| ()).is_some()
+}
+
+/// A title texture [`alias_of`] found, kept alive by a reference of ours
+/// (when pinned) that goes when this is dropped.
+#[cfg(windows)]
+pub(crate) struct Held(This, bool);
+
+#[cfg(windows)]
+impl Held {
+    /// The texture.
+    pub(crate) fn get(&self) -> This {
+        self.0
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        if self.1 {
+            crate::object::release_boxed::<Resource>(self.0);
+        }
+    }
+}
+
+/// The lookup behind [`alias_of`]: `found` runs on the texture while the
+/// table's lock is still held (a texture leaves the table before it is
+/// freed).
+#[cfg(windows)]
+fn alias_with<R>(this: This, found: impl FnOnce(This) -> R) -> Option<R> {
     use std::sync::atomic::Ordering::Relaxed;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if this.is_null()
@@ -1941,7 +1994,8 @@ pub(crate) fn alias_of(this: This) -> Option<This> {
             );
         }
     }
-    same.then_some(other)
+    // (Still under `targets`.)
+    same.then(|| found(other))
 }
 
 /// Says (once per kind of pair, at most 64 lines) that the texture the
@@ -2166,7 +2220,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         // The levels views show ([`held_only`]), those of the slots shaders
         // pick by index among them.
         let mut base = 0;
-        if shape_fits && r.host.placed.load(Relaxed) && held_only() && alias_of(this).is_none() {
+        if shape_fits && r.host.placed.load(Relaxed) && held_only() && !is_aliased(this) {
             let wanted = r.host.wanted.load(Relaxed);
             let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
             let first = wanted.min(viewed);
