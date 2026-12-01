@@ -3677,7 +3677,7 @@ fn host_texture_as(
     {
         // (Out of memory, as a rule: uploads hold back for it as for a failed allocation, and the
         // texture pass leaves its slot for a later turn.)
-        crate::residency::allocation_error(e);
+        crate::residency::allocation_error(&e);
         tracing::warn!(error = %e, desc = ?d, "a host texture is not resident");
         NOT_RESIDENT.set(true);
         texture = None;
