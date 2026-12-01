@@ -662,13 +662,14 @@ mod rec {
     /// 32 bits) and written as 32 bits; a triangle naming a vertex at or past the vertex count
     /// becomes 0, 0, 0 (degenerate: no hit), so no build reads past the vertices.
     const CLAMP_SOURCE: &str = r#"
-#define ROOT "RootConstants(num32BitConstants=5, b0), SRV(t0), UAV(u0)"
+#define ROOT "RootConstants(num32BitConstants=6, b0), SRV(t0), UAV(u0)"
 cbuffer Sizes : register(b0) {
     uint triangles;
     uint vertices;
     uint offset;
     uint wide;
     uint limit;
+    uint base;
 };
 ByteAddressBuffer source : register(t0);
 RWByteAddressBuffer clamped : register(u0);
@@ -693,7 +694,7 @@ void clamp(uint3 id : SV_DispatchThreadID) {
     if (t >= triangles) return;
     uint a = index_at(t * 3), b = index_at(t * 3 + 1), c = index_at(t * 3 + 2);
     if (a >= vertices || b >= vertices || c >= vertices) { a = 0; b = 0; c = 0; }
-    clamped.Store3(t * 12, uint3(a, b, c));
+    clamped.Store3(base + t * 12, uint3(a, b, c));
 }
 "#;
 
@@ -732,8 +733,15 @@ void clamp(uint3 id : SV_DispatchThreadID) {
     /// vertices, clamped into a buffer of 32-bit indices kept by the list, ready to be read by a
     /// build: its GPU address. Recorded at this place of `list` (the title's state is set again
     /// after, as for every external work).
-    fn clamped_indices(list: &crate::host::HostList, source: u64, left: u64, count: u32, bytes: u64, vertices: u32) -> Option<u64> {
-        let host = crate::host::host()?;
+    fn clamped_indices(
+        list: &crate::host::HostList,
+        out: &Clamped,
+        source: u64,
+        left: u64,
+        count: u32,
+        bytes: u64,
+        vertices: u32,
+    ) -> Option<u64> {
         let pass = clamp_pass()?;
         let triangles = count / 3;
         // No vertices: every triangle would name one that is not there.
@@ -751,46 +759,74 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         let end = (u64::from(offset) + u64::from(count) * bytes).next_multiple_of(4);
         let readable = u64::from(offset) + left;
         let Ok(limit) = u32::try_from(end.min(readable)) else { return None };
-        let out = buffer(&host.device, u64::from(triangles) * 12, false)?;
-        // SAFETY: a live buffer.
-        let out_gpu = unsafe { out.GetGPUVirtualAddress() };
-        let words = [triangles, vertices, offset, u32::from(bytes == 4), limit];
+        let at = out.next.get();
+        let Ok(base_word) = u32::try_from(at) else { return None };
+        if at + u64::from(triangles) * 12 > out.size {
+            return None;
+        }
+        out.next.set((at + u64::from(triangles) * 12).next_multiple_of(16));
+        let words = [triangles, vertices, offset, u32::from(bytes == 4), limit, base_word];
         // SAFETY: an open list; the pass's objects live as long as the process; the source is a
         // copy brought up to date before the list runs; the output a buffer of ours in unordered
         // access, then made readable by the build.
         unsafe {
             list.list.SetComputeRootSignature(&pass.root);
             list.list.SetPipelineState(&pass.pipeline);
-            list.list.SetComputeRoot32BitConstants(0, 5, words.as_ptr().cast(), 0);
+            list.list.SetComputeRoot32BitConstants(0, 6, words.as_ptr().cast(), 0);
             list.list.SetComputeRootShaderResourceView(1, base);
-            list.list.SetComputeRootUnorderedAccessView(2, out_gpu);
+            list.list.SetComputeRootUnorderedAccessView(2, out.gpu);
             list.list.Dispatch(triangles.div_ceil(64), 1, 1);
-            let to_read = D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-                Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                    Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
-                        pResource: std::mem::transmute_copy(&out),
-                        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                        StateBefore: D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                        StateAfter: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                    }),
-                },
-                ..Default::default()
-            };
-            list.list.ResourceBarrier(&[to_read]);
         }
-        list.keep(&out);
-        Some(out_gpu)
+        Some(out.gpu + at)
     }
 
-    fn geometry(list: &crate::host::HostList, g: &Geometry) -> Option<D3D12_RAYTRACING_GEOMETRY_DESC> {
+    /// One build's clamped indices: a buffer of ours, filled geometry by geometry, then made
+    /// readable once for the build.
+    struct Clamped {
+        buffer: ID3D12Resource,
+        gpu: u64,
+        size: u64,
+        next: std::cell::Cell<u64>,
+    }
+
+    impl Clamped {
+        fn new(device: &ID3D12Device, size: u64) -> Option<Clamped> {
+            let buffer = buffer(device, size, false)?;
+            // SAFETY: a live buffer.
+            let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+            Some(Clamped { buffer, gpu, size, next: std::cell::Cell::new(0) })
+        }
+
+        /// After the passes: the buffer readable by the build, and kept by the list.
+        fn ready(&self, list: &crate::host::HostList) {
+            // SAFETY: an open list; the buffer is ours, written by the passes just recorded.
+            unsafe {
+                let to_read = D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                            pResource: std::mem::transmute_copy(&self.buffer),
+                            Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                            StateBefore: D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                            StateAfter: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        }),
+                    },
+                    ..Default::default()
+                };
+                list.list.ResourceBarrier(&[to_read]);
+            }
+            list.keep(&self.buffer);
+        }
+    }
+
+    fn geometry(list: &crate::host::HostList, out: Option<&Clamped>, g: &Geometry) -> Option<D3D12_RAYTRACING_GEOMETRY_DESC> {
         let vertex_format = vertex_format(g.vertex_format)?;
         let (index_format, index_bytes) = index_format(g.index_format, g.index_count)?;
         let vertices = title_bytes(list, g.vertex_buffer, u64::from(g.vertex_count) * g.vertex_stride)?;
         // Indices through the index pass (rule c): 32 bits, every triangle within the vertices.
         let (index_format, index_count, indices) = if g.index_count > 0 {
             let (source, left) = title_bytes_left(list, g.index_buffer, u64::from(g.index_count) * index_bytes)?;
-            let clamped = clamped_indices(list, source, left, g.index_count, index_bytes, g.vertex_count)?;
+            let clamped = clamped_indices(list, out?, source, left, g.index_count, index_bytes, g.vertex_count)?;
             (DXGI_FORMAT_R32_UINT, g.index_count / 3 * 3, clamped)
         } else {
             (index_format, 0, 0)
@@ -887,7 +923,18 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         let geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>;
         let (kind, flags, names, build_inputs) = match inputs {
             Inputs::Bottom { geometries: gs, flags } => {
-                let Some(gs) = gs.iter().map(|g| geometry(list, g)).collect::<Option<Vec<_>>>() else {
+                // One buffer for all of this build's clamped indices (16-byte aligned per geometry).
+                let indexed: u64 = gs.iter().filter(|g| g.index_count > 0).map(|g| (u64::from(g.index_count / 3) * 12).next_multiple_of(16)).sum();
+                let out = if indexed > 0 { Clamped::new(&host.device, indexed) } else { None };
+                if indexed > 0 && out.is_none() {
+                    super::dropped();
+                    return false;
+                }
+                let made = gs.iter().map(|g| geometry(list, out.as_ref(), g)).collect::<Option<Vec<_>>>();
+                if let Some(out) = &out {
+                    out.ready(list);
+                }
+                let Some(gs) = made else {
                     super::dropped();
                     return false;
                 };
