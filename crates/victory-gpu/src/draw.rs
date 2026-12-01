@@ -1082,11 +1082,14 @@ pub(crate) mod partly_watch {
         tracing::info!(
             "textures uploaded while only part of their memory was mapped, since the last line: {uploads} such uploads; {} made whole, \
              {} frames after their first upload in part at the median and {} at the longest; {} are in part for more than {LONG} \
-             frames now{longest}, the least mapped of them {least} %",
+             frames now{longest}, the least mapped of them {least} %; {} shown from their first whole level \
+             (VICTORY_PARTLY_CLAMP={})",
             done.len(),
             done.get(done.len() / 2).copied().unwrap_or(0),
             done.last().copied().unwrap_or(0),
             staying.len(),
+            super::PARTLY_CLAMPED.swap(0, std::sync::atomic::Ordering::Relaxed),
+            u8::from(crate::resource::partly_clamp()),
         );
     }
 }
@@ -1096,6 +1099,9 @@ pub(crate) mod partly_watch {
 /// the ones whose first page was not there (asked by the first page alone,
 /// as before, they counted as not there at all).
 pub(crate) static HEAP_TEXTURES_PARTLY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// Since the last line: textures uploaded in part whose views were made to
+/// begin at their first whole level (`crate::resource::partly_clamp`).
+pub(crate) static PARTLY_CLAMPED: AtomicU64 = AtomicU64::new(0);
 
 /// Microseconds the pass over textures picked by index spent, since the
 /// last 5-second line, on: looks again at slots uploaded whole (a
@@ -3609,6 +3615,8 @@ impl State {
             let mut partly = None;
             // (The bytes its view reads, for `partly_watch`.)
             let mut partly_of = 0u64;
+            // The level its views begin at changed in this look.
+            let mut shown_changed = false;
             let mut there = None;
             // The view the slot holds now, read once for the looks below.
             let held = rest(1, || heap.handle(index).and_then(crate::descriptor::view));
@@ -3640,6 +3648,31 @@ impl State {
                     }
                     partly = Some(mapped);
                     partly_of = len;
+                }
+                // Shown from its first whole level while it is partly mapped,
+                // and from where its view says once it is whole
+                // (`crate::resource::partly_clamp`). Said before the slot's
+                // view is made; a change makes the view again below, when the
+                // upload has run.
+                if crate::resource::partly_clamp() {
+                    let from = match partly {
+                        Some(mapped) => {
+                            let level = crate::resource::first_whole_level(resource, first, mapped);
+                            if level > first { level } else { 0 }
+                        }
+                        None => 0,
+                    };
+                    let texture = if from > 0 {
+                        crate::resource::texture_at(address, resource)
+                    } else {
+                        crate::resource::texture_at_made(address, resource)
+                    };
+                    if let Some(texture) = texture {
+                        shown_changed = crate::resource::show_whole_from(texture, from);
+                        if shown_changed && from > 0 {
+                            PARTLY_CLAMPED.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                 }
             }
             // A texture object the host renders to or writes holds the
@@ -3958,6 +3991,11 @@ impl State {
                 Some(mapped) => partly_watch::uploaded(index, frame, mapped, partly_of),
                 None if whole => partly_watch::whole(index, frame),
                 None => {}
+            }
+            if shown_changed && let Some(handle) = heap.handle(index) {
+                // Made again from its record when this upload has run: until
+                // then the slot shows what it showed.
+                host.texture_slot_flip(list, index, handle);
             }
             if tabled {
                 // Nothing was staged here, so nothing is counted or spent,

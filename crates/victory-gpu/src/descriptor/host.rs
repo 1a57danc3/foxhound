@@ -5647,9 +5647,10 @@ fn make_twinned(
                 // and has memory, if the title's view starts before it (a
                 // level without memory reads zeros: a black texture). The
                 // title's own view mostly starts there already.
-                if let Some(first) = crate::resource::first_shown(resource)
-                    && first > 0
-                {
+                // And a texture not all mapped yet is shown from its first
+                // whole level (`crate::resource::show_whole_from`).
+                let first = crate::resource::first_shown(resource).unwrap_or(0).max(crate::resource::shown_whole_from(resource));
+                if first > 0 {
                     // SAFETY: a live resource.
                     let own = unsafe { texture.GetDesc() };
                     // The texture's own view (the title gave none): all of it.
@@ -5666,7 +5667,9 @@ fn make_twinned(
                             },
                         },
                     };
-                    crate::tiles::show_from(desc.get_or_insert(whole), first, u32::from(own.MipLevels));
+                    // (In the title's levels: a host copy that begins at a later
+                    // level has that many fewer, and is counted from below.)
+                    crate::tiles::show_from(desc.get_or_insert(whole), first, u32::from(own.MipLevels) + copy.base);
                 }
                 if copy.base > 0
                     && let Some(desc) = &mut desc
