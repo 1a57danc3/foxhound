@@ -468,10 +468,6 @@ impl CardBumpPool {
         None
     }
 
-    fn has_room(&self, slots: u16) -> bool {
-        self.active.iter().any(|(_, next)| *next + slots <= CARD_SLOTS as u16)
-    }
-
     fn install(&mut self, heap: ID3D12Heap, taken_slots: u16) {
         if self.active.len() >= CARD_MAX_ACTIVE
             && let Some((idx, _)) = self.active.iter().enumerate().max_by_key(|(_, (_, next))| *next)

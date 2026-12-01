@@ -2,7 +2,7 @@
 //! cannot execute. Each of them stops the title with STATUS_ILLEGAL_INSTRUCTION; the vectored
 //! handler passes that fault to [`emulate`], which does the instruction's work on the saved
 //! context and resumes after it, and, where it can, rewrites the busiest ones in place (CLWB,
-//! MONITORX and MWAITX, the `clzero` zeroing loops the title runs from its first frames on) so
+//! MONITORX and MWAITX, the `clzero` zeroing loops, which run from a title's first frames) so
 //! that they stop faulting.
 //!
 //! The decoder (`console_insn_decode.rs`) and [`emulate`] are written for this project from AMD's
@@ -650,7 +650,7 @@ fn set_compare_flags(ctx: &mut CONTEXT, a: u64, b: u64) {
     if a < b {
         f |= CF;
     }
-    if (r as u8).count_ones() % 2 == 0 {
+    if (r as u8).count_ones().is_multiple_of(2) {
         f |= PF;
     }
     if (a ^ b ^ r) & 0x10 != 0 {

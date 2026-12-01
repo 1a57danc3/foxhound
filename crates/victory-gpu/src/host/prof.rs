@@ -59,7 +59,9 @@ pub(crate) const INDIRECT_DRAW: u8 = 4;
 pub(crate) const INDIRECT_DISPATCH: u8 = 5;
 pub(crate) const DISPATCH: u8 = 6;
 pub(crate) const COPY: u8 = 7;
+#[allow(dead_code)] // kinds of the profile's table not timed now (only the drawing queue's lists are)
 pub(crate) const RESOLVE: u8 = 8;
+#[allow(dead_code)]
 pub(crate) const CLEAR: u8 = 9;
 pub(crate) const WAIT: u8 = 10;
 /// Ours: a pass that clamps indirect arguments.
@@ -229,7 +231,7 @@ pub(crate) fn mark(list: &HostList, kind: u8, key: usize, name: impl FnOnce() ->
         // not know: only lists of the drawing queue are timed.)
         // SAFETY: a plain query of an open list.
         let kind_of_list = unsafe { list.list.GetType() };
-        s.timed = crate::frame::current() % every() == 0 && kind_of_list == D3D12_COMMAND_LIST_TYPE_DIRECT;
+        s.timed = crate::frame::current().is_multiple_of(every()) && kind_of_list == D3D12_COMMAND_LIST_TYPE_DIRECT;
     }
     if !s.timed {
         return;

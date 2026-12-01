@@ -99,7 +99,6 @@ pub fn run(delete: bool) -> Result<()> {
         }
     }
     println!("deleted {freed} {gone}");
-    tracing::info!(freed, gone, "shader translations of other builds removed (victory caches --delete)");
     Ok(())
 }
 

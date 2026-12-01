@@ -146,6 +146,7 @@ impl Composer {
     /// Each presenter command-list slot owns its own pair of SRVs. The swap
     /// chain may have several outstanding presents; the slot is selected by
     /// the completion fence, and its descriptors are only overwritten on reuse.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
         host: &Host,
@@ -229,41 +230,6 @@ impl Composer {
             list.DrawInstanced(3, 1, 0, 0);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod fit_tests {
-    use super::{compile, fit_span};
-    use windows::core::s;
-
-    #[test]
-    fn fits_content_inside_the_output_without_distortion() {
-        let close = |actual: [f32; 2], expected: [f32; 2]| {
-            assert!((actual[0] - expected[0]).abs() < 1e-6);
-            assert!((actual[1] - expected[1]).abs() < 1e-6);
-        };
-        close(fit_span((3840, 2160), (3440, 1440)), [2560.0 / 3440.0, 1.0]);
-        close(fit_span((3840, 2160), (2560, 1600)), [1.0, 0.9]);
-        close(fit_span((3440, 1440), (3840, 2160)), [1.0, 32.0 / 43.0]);
-        assert_eq!(fit_span((3840, 2160), (2560, 1440)), [1.0, 1.0]);
-    }
-
-    #[test]
-    fn the_pictures_rectangle_in_the_output() {
-        use super::fit_rect;
-        // 16:9 at 1440 rows on a 3440x1440 monitor: bars of 440 at the sides.
-        assert_eq!(fit_rect(fit_span((2560, 1440), (3440, 1440)), (3440, 1440)), [0, 440, 2560, 1440]);
-        // On 2560x1600: bars of 80 at the top and bottom.
-        assert_eq!(fit_rect(fit_span((2560, 1440), (2560, 1600)), (2560, 1600)), [80, 0, 2560, 1440]);
-        // No bars: the whole output.
-        assert_eq!(fit_rect([1.0, 1.0], (2560, 1440)), [0, 0, 2560, 1440]);
-    }
-
-    #[test]
-    fn presentation_shaders_compile() {
-        compile(s!("vs"), s!("vs_5_1")).unwrap();
-        compile(s!("ps"), s!("ps_5_1")).unwrap();
     }
 }
 
@@ -399,5 +365,40 @@ mod tests {
             }
             eprintln!("D3D12 display-plane readback RGBA: {pixels:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{compile, fit_span};
+    use windows::core::s;
+
+    #[test]
+    fn fits_content_inside_the_output_without_distortion() {
+        let close = |actual: [f32; 2], expected: [f32; 2]| {
+            assert!((actual[0] - expected[0]).abs() < 1e-6);
+            assert!((actual[1] - expected[1]).abs() < 1e-6);
+        };
+        close(fit_span((3840, 2160), (3440, 1440)), [2560.0 / 3440.0, 1.0]);
+        close(fit_span((3840, 2160), (2560, 1600)), [1.0, 0.9]);
+        close(fit_span((3440, 1440), (3840, 2160)), [1.0, 32.0 / 43.0]);
+        assert_eq!(fit_span((3840, 2160), (2560, 1440)), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn the_pictures_rectangle_in_the_output() {
+        use super::fit_rect;
+        // 16:9 at 1440 rows on a 3440x1440 monitor: bars of 440 at the sides.
+        assert_eq!(fit_rect(fit_span((2560, 1440), (3440, 1440)), (3440, 1440)), [0, 440, 2560, 1440]);
+        // On 2560x1600: bars of 80 at the top and bottom.
+        assert_eq!(fit_rect(fit_span((2560, 1440), (2560, 1600)), (2560, 1600)), [80, 0, 2560, 1440]);
+        // No bars: the whole output.
+        assert_eq!(fit_rect([1.0, 1.0], (2560, 1440)), [0, 0, 2560, 1440]);
+    }
+
+    #[test]
+    fn presentation_shaders_compile() {
+        compile(s!("vs"), s!("vs_5_1")).unwrap();
+        compile(s!("ps"), s!("ps_5_1")).unwrap();
     }
 }
