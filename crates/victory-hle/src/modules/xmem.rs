@@ -68,6 +68,98 @@ const ADDRESS_32BIT: u64 = 4;
 /// The host's write watching (not in windows-sys' memory module).
 const MEM_WRITE_WATCH: u32 = 0x20_0000;
 
+/// Address space kept free for the title above 4 GiB from the start
+/// (`VICTORY_TITLE_SPARE_MB`, 8,192 unless set, 0: none). On some PCs the
+/// window is full by the time the title asks for its 6.5 GB heap
+/// (`XMemVirtualAlloc refused size=6538919936 ... os error 8`, then a stop
+/// in the title): reservations made after ours take it. The spare is given
+/// back and the title's request is tried again. Port of VIctory-NVIDIA
+/// f72cec77 (trustno1-coder), GPL-3.0.
+static TITLE_SPARE: Mutex<usize> = Mutex::new(0);
+
+/// Reserves [`TITLE_SPARE`] (address space only); call it first thing.
+pub fn reserve_title_spare() {
+    const MEM_TOP_DOWN: u32 = 0x10_0000;
+    let mb = std::env::var("VICTORY_TITLE_SPARE_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(8192);
+    if mb == 0 {
+        return;
+    }
+    let (lowest, highest) = address_range(0);
+    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
+        LowestStartingAddress: lowest as *mut c_void,
+        HighestEndingAddress: highest as *mut c_void,
+        Alignment: 0,
+    };
+    let mut parameter = MEM_EXTENDED_PARAMETER::default();
+    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
+    parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+    // SAFETY: a fresh reservation; the parameter points at `requirements`,
+    // which outlives the call.
+    let at = unsafe {
+        VirtualAlloc2(GetCurrentProcess(), std::ptr::null(), mb << 20, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS, &mut parameter, 1)
+    };
+    if at.is_null() {
+        tracing::warn!(mb, error = %std::io::Error::last_os_error(), "title spare not reserved");
+        return;
+    }
+    *TITLE_SPARE.lock().unwrap_or_else(|e| e.into_inner()) = at as usize;
+    tracing::info!(mb, at = format_args!("{at:p}"), "address space kept for the title (VICTORY_TITLE_SPARE_MB)");
+}
+
+/// Gives [`TITLE_SPARE`] back: whether there was one.
+fn release_title_spare() -> bool {
+    let mut spare = TITLE_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+    if *spare == 0 {
+        return false;
+    }
+    // SAFETY: our own reservation, nothing in it.
+    let freed = unsafe { VirtualFree(*spare as *mut c_void, 0, MEM_RELEASE) } != 0;
+    *spare = 0;
+    freed
+}
+
+/// The largest free run of addresses in [`lowest`, `highest`], and how many
+/// free runs there are: said when a reservation there is refused.
+fn largest_free_gap(lowest: usize, highest: usize) -> (usize, usize) {
+    const MEM_FREE: u32 = 0x1_0000;
+    let (mut at, mut best, mut runs) = (lowest, 0usize, 0usize);
+    while at < highest {
+        // SAFETY: plain data, filled by the call.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is an out-parameter of the right size.
+        let n = unsafe {
+            VirtualQueryEx(GetCurrentProcess(), at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>())
+        };
+        if n == 0 || info.RegionSize == 0 {
+            break;
+        }
+        let end = (info.BaseAddress as usize).saturating_add(info.RegionSize).min(highest);
+        if info.State == MEM_FREE {
+            runs += 1;
+            best = best.max(end - at);
+        }
+        at = end;
+    }
+    (best, runs)
+}
+
+/// For tests: `VICTORY_TEST_REFUSE_MB=<n>` acts as if Windows refused the
+/// title's first reservation of `n` MiB (rounded down) at an address of our
+/// choice: 6236 for its 6.5 GB heap.
+fn refuse_for_test(size: usize) -> bool {
+    static AT_LEAST: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(at_least) = *AT_LEAST.get_or_init(|| {
+        std::env::var("VICTORY_TEST_REFUSE_MB").ok()?.trim().parse::<usize>().ok().map(|mb| mb << 20)
+    }) else {
+        return false;
+    };
+    size >> 20 == at_least >> 20 && !DONE.swap(true, Ordering::Relaxed)
+}
+
 /// The addresses XMem `flags` allow, first and last: the low 4 GiB for
 /// 32-bit memory; else from 4 GiB (kept for 32-bit requests, which the
 /// title's big pools would otherwise crowd out) up to 46 down to 40 bits
@@ -141,23 +233,47 @@ pub extern "system" fn XMemVirtualAlloc(
             kind |= MEM_WRITE_WATCH;
         }
     }
-    // SAFETY: the title's own arguments, cleaned of console bits; the
-    // parameter points at `requirements`, which outlives the call.
-    let at = unsafe {
-        VirtualAlloc2(
-            GetCurrentProcess(),
-            base,
-            size,
-            kind,
-            protect,
-            if constrained {
-                &mut parameter
-            } else {
-                std::ptr::null_mut()
-            },
-            constrained.into(),
-        )
+    let mut allocate = || {
+        // SAFETY: the title's own arguments, cleaned of console bits; the
+        // parameter points at `requirements`, which outlives the call.
+        unsafe {
+            VirtualAlloc2(
+                GetCurrentProcess(),
+                base,
+                size,
+                kind,
+                protect,
+                if constrained {
+                    &mut parameter
+                } else {
+                    std::ptr::null_mut()
+                },
+                constrained.into(),
+            )
+        }
     };
+    let mut at = if constrained && refuse_for_test(size) { std::ptr::null_mut() } else { allocate() };
+    if at.is_null() && constrained {
+        // No room in the title's window: the spare kept for it goes, and the
+        // request is tried again.
+        let error = std::io::Error::last_os_error();
+        let (gap, runs) = largest_free_gap(lowest, highest);
+        let spare = release_title_spare();
+        if spare {
+            at = allocate();
+        }
+        tracing::warn!(
+            size,
+            kind = format_args!("{kind:#x}"),
+            flags = format_args!("{flags:#x}"),
+            %error,
+            largest_free_mb = gap >> 20,
+            free_runs = runs,
+            spare_given_back = spare,
+            at = format_args!("{at:p}"),
+            "XMemVirtualAlloc: no room at first in the title's window"
+        );
+    }
     if at.is_null() {
         let error = std::io::Error::last_os_error();
         if kind & MEM_COMMIT != 0 {
@@ -751,7 +867,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
 }
 
 /// Page numbers count 4 KiB frames, so a 64 KiB page's is a multiple of
-/// 16: the title keeps them as 21-bit `number >> 4` and rebuilds
+/// 16: a title may keep them as 21-bit `number >> 4` and rebuild
 /// them with `<< 4` (128 GiB of pages at most).
 const FRAMES: usize = PAGE >> 12;
 
@@ -1616,9 +1732,9 @@ const GROUP: usize = 64;
 /// mapping takes little of the time, [`WIDE`] while the title streams as fast
 /// as its pages are mapped, [`Busy`]).
 ///
-/// shortcut: `auto` is not the default. The intro's diner was there in time
-/// with it (one run, textures-d3), but in an interior scene, where each call takes 0.3
-/// ms of something that only one at a time gets (until a step of the mission,
+/// shortcut: `auto` is not the default. Textures were there in time
+/// with it (one run), but where each call takes 0.3
+/// ms of something that only one at a time gets (until some point in play,
 /// after which it takes 0.01), 16 threads map no more pages than one, and the
 /// groups hold the mapping lock: 260 ms a frame against 125 (textures-d4, -d2).
 ///
@@ -2172,7 +2288,7 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
 /// GPU side's page-mapping copies read what the pool shows from our books
 /// alone. Each such view was a map (45 us) and later an unmap (110 us, the
 /// TLB shootdown), and a heavy scene's streaming thread spent 846 ms of 1.7 s
-/// in them (timeline tl.120), on the frame's critical path.
+/// in them (one timeline), on the frame's critical path.
 ///
 /// Page-mapping copies (`map_alias`) map as before: the GPU side reads the
 /// textures there. Mapping side by side (`VICTORY_MAP_THREADS` over 1)
@@ -2207,7 +2323,7 @@ const SOFT_COPIES: u8 = 2;
 /// guards' protection changes take too. In 143 s of run stream2: 445,503
 /// maps (20.1 s) and 349,175 unmaps (32.6 s); the title's 359,969 mapping
 /// calls took 23.8 s and its 3,294 page-mapping copies 33.7 s, one of them
-/// 467 ms of a frame of 608 (timeline tl.120). A view kept in the books is
+/// 467 ms of a frame of 608 (one timeline). A view kept in the books is
 /// one split of a placeholder the first time its addresses are used and no
 /// call after that.
 ///
