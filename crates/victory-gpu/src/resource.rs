@@ -4184,6 +4184,29 @@ pub(crate) fn at_title_address(this: This) -> bool {
     !this.is_null() && matches!(resource(this).backing, Backing::Address(_))
 }
 
+/// The heap a buffer lies in, as its type and CPU page property
+/// (`D3D12_HEAP_TYPE`, `D3D12_CPU_PAGE_PROPERTY`); `None` for a texture, a
+/// null resource, or a buffer over title memory by address (for
+/// `crate::list::query_count`).
+pub(crate) fn buffer_heap(this: This) -> Option<(u32, u32)> {
+    if this.is_null() {
+        return None;
+    }
+    let r = resource(this);
+    if r.desc.dimension != BUFFER {
+        return None;
+    }
+    match r.backing {
+        Backing::Committed(_) => Some((r.heap.kind, r.heap.cpu_pages)),
+        // SAFETY: a placed resource's heap outlives it.
+        Backing::Placed { heap, .. } => {
+            let p = unsafe { &(*heap.cast::<Heap>()).desc.properties };
+            Some((p.kind, p.cpu_pages))
+        }
+        Backing::Address(_) => None,
+    }
+}
+
 /// A buffer's host memory and size; `None` for textures.
 pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     if this.is_null() {
