@@ -16,6 +16,7 @@ victory-formats.workspace = true
 victory-profile.workspace = true
 victory-pipeline.workspace = true
 victory-shader = { workspace = true, features = ["host"] }
+victory-profile.workspace = true
 
 [build-dependencies]
 blake3.workspace = true

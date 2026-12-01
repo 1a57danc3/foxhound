@@ -140,6 +140,15 @@ fn build() -> [u8; 32] {
         }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
+        // And the title profile's roles and code patches for the translator (installed before
+        // any translation in every process that translates): none and some kept apart.
+        match victory_profile::translation_key() {
+            None => bytes.push(0),
+            Some(key) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&key);
+            }
+        }
         bytes
     });
     let mut hash = blake3::Hasher::new();
