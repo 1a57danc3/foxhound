@@ -50,6 +50,14 @@ pub(crate) fn fit_span(source: (u32, u32), output: (u32, u32)) -> [f32; 2] {
     }
 }
 
+/// Where a picture fitted by `span` lies in an output of `size`: top,
+/// left, width, height in pixels, as the pixel shader places it.
+pub(crate) fn fit_rect(span: [f32; 2], (width, height): (u32, u32)) -> [u32; 4] {
+    let w = ((span[0] * width as f32).round() as u32).min(width);
+    let h = ((span[1] * height as f32).round() as u32).min(height);
+    [(height - h) / 2, (width - w) / 2, w, h]
+}
+
 pub(crate) struct Composer {
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
@@ -231,6 +239,17 @@ mod fit_tests {
         close(fit_span((3840, 2160), (2560, 1600)), [1.0, 0.9]);
         close(fit_span((3440, 1440), (3840, 2160)), [1.0, 32.0 / 43.0]);
         assert_eq!(fit_span((3840, 2160), (2560, 1440)), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn the_pictures_rectangle_in_the_output() {
+        use super::fit_rect;
+        // 16:9 at 1440 rows on a 3440x1440 monitor: bars of 440 at the sides.
+        assert_eq!(fit_rect(fit_span((2560, 1440), (3440, 1440)), (3440, 1440)), [0, 440, 2560, 1440]);
+        // On 2560x1600: bars of 80 at the top and bottom.
+        assert_eq!(fit_rect(fit_span((2560, 1440), (2560, 1600)), (2560, 1600)), [80, 0, 2560, 1440]);
+        // No bars: the whole output.
+        assert_eq!(fit_rect([1.0, 1.0], (2560, 1440)), [0, 0, 2560, 1440]);
     }
 
     #[test]

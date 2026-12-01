@@ -72,6 +72,9 @@ pub const BUFFER_SCALING_INPUT_COLOR: u32 = 3;
 pub const BUFFER_SCALING_OUTPUT_COLOR: u32 = 4;
 pub const BUFFER_EXPOSURE: u32 = 13;
 pub const BUFFER_UI_COLOR_AND_ALPHA: u32 = 23;
+/// `sl::kBufferTypeBackbuffer`: tagged (with a null resource) only to say
+/// which part of the back buffer frame generation works on.
+pub const BUFFER_BACKBUFFER: u32 = 53;
 pub const BUFFER_BIAS_CURRENT_COLOR_HINT: u32 = 29;
 
 // `sl::ResourceType` (a char).

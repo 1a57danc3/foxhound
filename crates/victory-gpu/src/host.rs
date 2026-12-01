@@ -11996,7 +11996,7 @@ impl Host {
                     format = desc.Format.0,
                     "cannot letterbox this display format"
                 );
-                return None;
+                return bars_failed();
             };
             Some((texture, D3D12_RESOURCE_STATES(state as i32), view, view))
         } else {
@@ -12049,7 +12049,7 @@ impl Host {
                 Err(e) => {
                     tracing::warn!(error = %e, "display composer not made");
                     if letterbox {
-                        return None;
+                        return bars_failed();
                     }
                     drop(presenter);
                     return self.present_planes(texture, state_u32, None, frame);
@@ -12101,7 +12101,7 @@ impl Host {
                 Err(e) => {
                     tracing::warn!(error = %e, "display composer not made after resize");
                     if letterbox {
-                        return None;
+                        return bars_failed();
                     }
                     drop(presenter);
                     return self.present_planes(texture, state_u32, None, frame);
@@ -12181,7 +12181,7 @@ impl Host {
                         drop(presenter);
                         if letterbox {
                             tracing::warn!(%err, "could not record fullscreen aspect-ratio fit");
-                            return None;
+                            return bars_failed();
                         }
                         tracing::warn!(%err, "could not record display composite; presenting the base plane");
                         return self.present_planes(texture, state_u32, None, frame);
@@ -12341,6 +12341,7 @@ impl Host {
                         overlay: overlay.filter(|_| composed),
                         size: [width, height],
                         source_size: [source_size.0, source_size.1],
+                        picture: letterbox.then(|| crate::compose::fit_rect(fit, (width, height))),
                     },
                 );
                 let called = crate::streamline::present_called(&presenting);
@@ -12485,18 +12486,48 @@ fn title_window() -> Option<HWND> {
     found
 }
 
+/// Drawing the bars failed: none from now on (the next present goes out
+/// without them, its back buffer made again at the picture's size), and
+/// this present is skipped. Without this a failure showed nothing at all,
+/// every frame.
+static BARS_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn bars_failed<T>() -> Option<T> {
+    if !BARS_FAILED.swap(true, Ordering::Relaxed) {
+        tracing::warn!("black bars could not be drawn: the picture is shown without them from now on");
+    }
+    None
+}
+
 /// A monitor-sized target only when the fullscreen picture needs bars. The
 /// explicitly selected ultrawide profile keeps its existing fill behavior.
+///
+/// `VICTORY_FIT_BARS=0`: no bars (stretched, as before). `VICTORY_FIT_AS=<W>x<H>`
+/// (a test): the monitor is taken to be that size, so the bars and frame
+/// generation with them can be seen on a 16:9 monitor (Windows then squeezes
+/// the result into the window). After a failure to draw the bars
+/// ([`bars_failed`]), none for the rest of the session.
 fn fullscreen_output_size(source: (u32, u32)) -> Option<(u32, u32)> {
     static MONITOR: OnceLock<(u32, u32)> = OnceLock::new();
     static ENABLED: OnceLock<bool> = OnceLock::new();
+    static AS: OnceLock<Option<(u32, u32)>> = OnceLock::new();
     if !*ENABLED.get_or_init(|| {
         std::env::var("VICTORY_DISPLAY").as_deref() == Ok("fullscreen")
             && std::env::var("VICTORY_NATIVE_ULTRAWIDE").as_deref() != Ok("1")
-    }) {
+            && std::env::var_os("VICTORY_FIT_BARS").is_none_or(|v| v != "0")
+    }) || BARS_FAILED.load(Ordering::Relaxed)
+    {
         return None;
     }
-    let monitor = if let Some(&size) = MONITOR.get() {
+    let pretend = *AS.get_or_init(|| {
+        let text = std::env::var("VICTORY_FIT_AS").ok()?;
+        let (w, h) = text.trim().split_once(['x', 'X'])?;
+        let size = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+        (size.0 > 0 && size.1 > 0).then_some(size)
+    });
+    let monitor = if let Some(size) = pretend {
+        size
+    } else if let Some(&size) = MONITOR.get() {
         size
     } else {
         let hwnd = title_window()?;

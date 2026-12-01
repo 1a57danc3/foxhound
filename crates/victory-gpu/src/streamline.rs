@@ -1570,6 +1570,10 @@ pub(crate) struct Planes<'a> {
     pub overlay: Option<(&'a ID3D12Resource, u32)>,
     pub size: [u32; 2],
     pub source_size: [u32; 2],
+    /// With black bars: where the picture lies in the back buffer (top,
+    /// left, width, height). Frame generation then works on that part
+    /// only, and the bars are copied as they are.
+    pub picture: Option<[u32; 4]>,
 }
 
 /// What [`present_begins`] began, for [`present_ends`].
@@ -1652,7 +1656,20 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         // Two planes: the scene is the colour without the interface, the
         // interface plane its colour and alpha (premultiplied, as `compose`
         // blends it).
-        if let Some((over, over_state)) = planes.overlay {
+        // With bars the interface-free and interface planes must be the size
+        // of the picture's part of the back buffer (Streamline's DLSS-G guide,
+        // "Final Color Subrect"); a picture scaled into the bars' frame is not,
+        // and goes without them (frame generation still runs; the interface
+        // interpolates less well).
+        let planes_fit = planes.picture.is_none_or(|[_, _, w, h]| [w, h] == planes.source_size);
+        if !planes_fit {
+            once!(
+                info,
+                "frame generation with black bars: the picture is scaled into them, so the interface-free and interface planes are not tagged"
+            );
+        }
+        if !planes_fit {
+        } else if let Some((over, over_state)) = planes.overlay {
             resources.push((abi::Resource::texture(planes.base.0.as_raw(), planes.base.1), abi::BUFFER_HUDLESS_COLOR, planes.source_size));
             resources.push((abi::Resource::texture(over.as_raw(), over_state), abi::BUFFER_UI_COLOR_AND_ALPHA, planes.source_size));
         } else if let Some(copy) = &hudless {
@@ -1665,10 +1682,15 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         } else if hudless_wanted() {
             HUD_COUNTS[HUD_MISSING].fetch_add(1, Relaxed);
         }
-        let tags: Vec<abi::ResourceTag> = resources
+        let mut tags: Vec<abi::ResourceTag> = resources
             .iter_mut()
             .map(|(r, kind, size)| abi::ResourceTag::new(r, *kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(*size)))
             .collect();
+        // With bars: the back buffer, with no resource, for its part that
+        // holds the picture.
+        if let Some([top, left, width, height]) = planes.picture {
+            tags.push(abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, abi::Extent { top, left, width, height }));
+        }
         // SAFETY: tags of live textures in the states they are in at the
         // present (the line of submissions sends the present after them).
         let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
