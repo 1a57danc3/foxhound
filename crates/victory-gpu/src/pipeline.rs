@@ -313,6 +313,41 @@ pub(crate) fn is_builder(this: This) -> bool {
     !this.is_null() && pipeline(this).builder
 }
 
+/// `VICTORY_BVH_BARRIER=1`: a UAV barrier before each dispatch of the structure builder and before
+/// the first dispatch after them in the same list. A stage of the builder reads what the stage
+/// before it stored (offsets in a header, counters in scratch memory), and the console's own code
+/// between them is no call the host sees: without a barrier the card may run two stages at once.
+/// Off unless set. After El1xr d12657b20 (Kyle Pelham), from Zmeurica af0b2a50, from Whiplash AMD
+/// #66 (GPL-3.0); there, with two companions not ported here, a lit interior with ray tracing went
+/// from 87-100 ms a frame to 64 ms and its dark speckled walls went.
+#[cfg(windows)]
+pub(crate) fn builder_barrier(this: This, list: &crate::host::HostList) {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        D3D12_RESOURCE_UAV_BARRIER,
+    };
+    static ON: OnceLock<bool> = OnceLock::new();
+    static AFTER_BUILDER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_BVH_BARRIER").is_some_and(|v| v == "1")) {
+        return;
+    }
+    let builder = is_builder(this);
+    let key = std::ptr::from_ref(list) as usize;
+    if !builder && AFTER_BUILDER.load(std::sync::atomic::Ordering::Relaxed) != key {
+        return;
+    }
+    let barrier = D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
+        },
+    };
+    // SAFETY: an open list; a barrier that names no resource.
+    unsafe { list.list.ResourceBarrier(&[barrier]) };
+    AFTER_BUILDER.store(if builder { key } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A stage of the builder was dropped after all: none runs for the rest of
 /// this frame and the next (what it fed is not there).
 #[cfg(windows)]

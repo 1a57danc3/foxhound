@@ -4732,6 +4732,7 @@ impl State {
                 unsafe { list.list.SetComputeRoot32BitConstant(param, threads[0], word) };
             }
         }
+        crate::pipeline::builder_barrier(self.pipeline as This, list);
         self.prof_mark(list, crate::host::prof::DISPATCH);
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
@@ -6392,6 +6393,9 @@ impl State {
                 ));
                 list.hold_indirect();
             } else {
+                if kind == DISPATCH {
+                    crate::pipeline::builder_barrier(self.pipeline as This, list);
+                }
                 if kind == MESH {
                     self.mesh_scissor(list, true);
                 }
