@@ -1212,9 +1212,7 @@ namespace Foxhound
             bool upscalerOn = (store.Get("dlss", "balanced") != "off" && store.Get("dlss", "balanced") != "dlaa" && Settings.DlssUsable(store, card)) || fsrNow != "off";
             if ((o.Key == "framegen" && store.Get("framegen", "0") == "fsr" || (o.Key == "fsr" || o.Key == "dlss") && store.Get("framegen", "0") == "fsr") && !upscalerOn
                 && MessageBox.Show(c.FindForm(),
-                    "AMD FSR frame generation needs DLSS or FSR upscaling: without one the game can stop on its own check, and frame generation stays off.
-
-Turn FSR upscaling on? (No keeps your choice.)",
+                    "AMD FSR frame generation needs DLSS or FSR upscaling: without one the game can stop on its own check, and frame generation stays off.\n\nTurn FSR upscaling on? (No keeps your choice.)",
                     "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) == DialogResult.Yes)
                 store.Set("fsr", "auto");
             store.Save();
