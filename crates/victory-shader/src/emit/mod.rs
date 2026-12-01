@@ -529,7 +529,7 @@ pub struct UserData {
 /// the sake of 9 that did not translate.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     // (whether its rays are shadow rays: occluded while the structures are not built)
-    lower::intersect::note_program(container);
+    let _noted = noted(container);
     match translate_plain(container) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| translate_plain(container))
@@ -741,6 +741,26 @@ struct EmitInput<'a> {
     res: &'a resource::Resources,
 }
 
+
+/// What is known of a container by its bytes alone, for as long as this is held: whether its
+/// rays are shadow rays (`lower::intersect`). [`translate`] holds one; a caller of [`emit`]
+/// that has the container's bytes holds one around it, so that what it emits is what a run
+/// makes. Without one a program is lowered as any other: a linked pair (`translate_linked`) is
+/// a mesh and a pixel program, which trace no shadow rays.
+pub struct Noted(());
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        lower::intersect::forget_program();
+    }
+}
+
+/// [`Noted`] of `container`.
+#[must_use = "the note lasts while this is held"]
+pub fn noted(container: &[u8]) -> Noted {
+    lower::intersect::note_program(container);
+    Noted(())
+}
 
 /// Emits a program whose earlier stages already ran.
 pub fn emit(

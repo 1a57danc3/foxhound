@@ -41,7 +41,9 @@ thread_local! {
 
 thread_local! {
     /// Whether the program being translated traces shadow rays while no structures are built
-    /// ([`occlusion_program`]); set by [`crate::emit::translate`] for each container.
+    /// ([`occlusion_program`]); set for the length of one container's translation
+    /// ([`crate::emit::noted`]) and clear outside it, so that no program takes what the one
+    /// before it on its thread left.
     pub(in crate::emit) static OCCLUSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -49,6 +51,12 @@ thread_local! {
 /// translated.
 pub(in crate::emit) fn note_program(container: &[u8]) {
     OCCLUSION.set(occlusion_program(container));
+}
+
+/// Takes the note of [`note_program`] back: the next program lowered on this thread is no
+/// shadow-ray program unless it is noted as one.
+pub(in crate::emit) fn forget_program() {
+    OCCLUSION.set(false);
 }
 
 /// The start of the shadow-ray programs' name in the title's shader container, as its length and
