@@ -1,0 +1,482 @@
+//! A title profile: what the engine knows of one title, read at start from a
+//! file kept outside the repository (`docs/title-profile-format.md`).
+//!
+//! The engine is generic; everything that knows one title lives in a profile:
+//! patch sites in its executable (each guarded by a hash of the stock bytes,
+//! applied group by group, all or nothing), its shaders by identity with the
+//! role each plays for the engine, and named data tables. Without a profile
+//! the engine runs the title as generically as it can.
+//!
+//! A profile is for one executable, named by the BLAKE3 hash of its file.
+//! One for another executable is refused whole; a group whose stock bytes
+//! differ is skipped whole; a table whose hash differs is refused. Each
+//! refusal is said once, with file names and hashes, never title words.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// The format number this engine reads.
+pub const FORMAT: u32 = 1;
+
+/// The name of a profile file.
+pub const FILE: &str = "profile.toml";
+
+/// The roles a shader can play for the engine. A role names what the engine
+/// does with the shader, never what the title calls it. Families end in `.`:
+/// any role under them is accepted (`ambient.depth`, `water.light`, `pass.3`).
+pub const ROLES: &[&str] = &[
+    "bake",
+    "bake_geometry",
+    "interface_composite",
+    "scene_kernel_64",
+    "leave_out",
+    "early_pipeline",
+    "face_shapes",
+    "ambient.",
+    "water.",
+    "pass.",
+];
+
+/// Whether `role` is one the engine knows ([`ROLES`]).
+pub fn known_role(role: &str) -> bool {
+    ROLES.iter().any(|&known| if let Some(family) = known.strip_suffix('.') { role.len() > family.len() + 1 && role.starts_with(known) } else { role == known })
+}
+
+/// How a shader is told: the engine's 16-hex hash of its program, or the
+/// length and FNV-1a hash of its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShaderId {
+    Hash(u64),
+    Name { len: u32, fnv: u64 },
+}
+
+/// Bytes to write at an offset of the executable's image, and the hash of
+/// the bytes that must be there before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patch {
+    pub offset: u64,
+    pub stock: [u8; 32],
+    pub replace: Vec<u8>,
+}
+
+/// Why a profile, a group or a table was not used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The file could not be read or parsed.
+    Unreadable(String),
+    /// A format this engine does not read.
+    Format(u32),
+    /// For another executable: the profile's hash and the executable's.
+    Image { profile: String, executable: String },
+    /// An entry is malformed: which, and why.
+    Entry(String),
+    /// A group's site whose stock bytes differ (or cannot be read): the
+    /// group and the site's offset.
+    Stock { group: String, offset: u64 },
+    /// No such group, or table.
+    Missing(String),
+    /// A table's file is not there, or its hash differs.
+    Table(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Unreadable(why) => write!(f, "the title profile could not be read: {why}"),
+            Refused::Format(n) => write!(f, "the title profile is of format {n}; this engine reads {FORMAT}"),
+            Refused::Image { profile, executable } => {
+                write!(f, "the title profile is for the executable {profile}, not for this one ({executable})")
+            }
+            Refused::Entry(why) => write!(f, "a title profile entry is malformed: {why}"),
+            Refused::Stock { group, offset } => {
+                write!(f, "the patch group {group} does not match this executable at {offset:#x}: not applied")
+            }
+            Refused::Missing(what) => write!(f, "the title profile has no {what}"),
+            Refused::Table(why) => write!(f, "a title profile table was refused: {why}"),
+        }
+    }
+}
+
+/// A profile as read: the executable it is for, its patch groups, its
+/// shaders by role, and its tables (name, file, hash), with the directory it
+/// was read from.
+#[derive(Debug, Default)]
+pub struct Profile {
+    image: [u8; 32],
+    groups: HashMap<String, Vec<Patch>>,
+    shaders: HashMap<String, Vec<ShaderId>>,
+    tables: HashMap<String, (PathBuf, [u8; 32])>,
+    dir: PathBuf,
+}
+
+// The file as written (`docs/title-profile-format.md`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    format: u32,
+    image: ImageEntry,
+    #[serde(default)]
+    patch: Vec<PatchEntry>,
+    #[serde(default)]
+    shader: Vec<ShaderEntry>,
+    #[serde(default)]
+    table: Vec<TableEntry>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageEntry {
+    blake3: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchEntry {
+    group: String,
+    offset: u64,
+    stock_blake3: String,
+    replace: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShaderEntry {
+    role: String,
+    #[serde(default)]
+    hash: Option<String>,
+    #[serde(default)]
+    name_len: Option<u32>,
+    #[serde(default)]
+    name_fnv: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TableEntry {
+    name: String,
+    file: String,
+    blake3: String,
+}
+
+/// Hex digits to bytes; `None` for an odd length or a non-hex digit.
+fn hex(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// A 32-byte hash written in hex.
+fn hash32(text: &str, what: &str) -> Result<[u8; 32], Refused> {
+    hex(text).and_then(|b| <[u8; 32]>::try_from(b).ok()).ok_or_else(|| Refused::Entry(format!("{what}: not 64 hex digits")))
+}
+
+/// A hash written in hex, for the lines.
+pub fn hex_of(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Profile {
+    /// Reads a profile from `text`, for the executable whose file hashes to
+    /// `executable`; its tables are looked for in `dir`.
+    pub fn parse(text: &str, dir: &Path, executable: &[u8; 32]) -> Result<Profile, Refused> {
+        let file: File = toml::from_str(text).map_err(|e| Refused::Unreadable(e.to_string()))?;
+        if file.format != FORMAT {
+            return Err(Refused::Format(file.format));
+        }
+        let image = hash32(&file.image.blake3, "image")?;
+        if &image != executable {
+            return Err(Refused::Image { profile: hex_of(&image), executable: hex_of(executable) });
+        }
+        let mut profile = Profile { image, dir: dir.to_path_buf(), ..Profile::default() };
+        for p in file.patch {
+            let stock = hash32(&p.stock_blake3, &format!("patch {} at {:#x}", p.group, p.offset))?;
+            let replace = hex(&p.replace)
+                .filter(|r| !r.is_empty())
+                .ok_or_else(|| Refused::Entry(format!("patch {} at {:#x}: replace is not hex bytes", p.group, p.offset)))?;
+            profile.groups.entry(p.group).or_default().push(Patch { offset: p.offset, stock, replace });
+        }
+        for s in file.shader {
+            if !known_role(&s.role) {
+                tracing::warn!(role = %s.role, "a title profile shader's role is not one this engine knows: left out");
+                continue;
+            }
+            let id = match (s.hash, s.name_len, s.name_fnv) {
+                (Some(h), None, None) => {
+                    let h = h.trim();
+                    if h.len() != 16 {
+                        return Err(Refused::Entry(format!("shader of role {}: hash is not 16 hex digits", s.role)));
+                    }
+                    ShaderId::Hash(u64::from_str_radix(h, 16).map_err(|_| Refused::Entry(format!("shader of role {}: hash", s.role)))?)
+                }
+                (None, Some(len), Some(fnv)) => ShaderId::Name {
+                    len,
+                    fnv: u64::from_str_radix(fnv.trim(), 16).map_err(|_| Refused::Entry(format!("shader of role {}: name_fnv", s.role)))?,
+                },
+                _ => return Err(Refused::Entry(format!("shader of role {}: give hash, or name_len and name_fnv", s.role))),
+            };
+            profile.shaders.entry(s.role).or_default().push(id);
+        }
+        for t in file.table {
+            if t.file.contains(['/', '\\']) || t.file.contains("..") {
+                return Err(Refused::Entry(format!("table {}: its file must lie beside the profile", t.name)));
+            }
+            let hash = hash32(&t.blake3, &format!("table {}", t.name))?;
+            profile.tables.insert(t.name, (dir.join(t.file), hash));
+        }
+        Ok(profile)
+    }
+
+    /// The executable this profile is for.
+    pub fn image(&self) -> &[u8; 32] {
+        &self.image
+    }
+
+    /// The shaders that play `role` (none if the profile names none).
+    pub fn shaders(&self, role: &str) -> &[ShaderId] {
+        self.shaders.get(role).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether shader `id` plays `role`.
+    pub fn plays(&self, id: ShaderId, role: &str) -> bool {
+        self.shaders(role).contains(&id)
+    }
+
+    /// The roles under family `family` (`"pass."`) and their shaders.
+    pub fn family<'a>(&'a self, family: &'a str) -> impl Iterator<Item = (&'a str, &'a [ShaderId])> + 'a {
+        self.shaders.iter().filter(move |(role, _)| role.starts_with(family)).map(|(role, ids)| (role.as_str(), ids.as_slice()))
+    }
+
+    /// Patch group `group`, if every site's stock bytes are there: `read`
+    /// gives the `len` bytes of the image at an offset (`None` if they cannot
+    /// be read). All or nothing: one site that differs refuses the group.
+    pub fn group(&self, group: &str, read: impl Fn(u64, usize) -> Option<Vec<u8>>) -> Result<&[Patch], Refused> {
+        let sites = self.groups.get(group).ok_or_else(|| Refused::Missing(format!("patch group {group}")))?;
+        for site in sites {
+            let there = read(site.offset, site.replace.len());
+            if there.is_none_or(|bytes| blake3::hash(&bytes).as_bytes() != &site.stock) {
+                return Err(Refused::Stock { group: group.to_string(), offset: site.offset });
+            }
+        }
+        Ok(sites)
+    }
+
+    /// Whether the profile has patch group `group` (checked or not).
+    pub fn has_group(&self, group: &str) -> bool {
+        self.groups.contains_key(group)
+    }
+
+    /// Table `name`'s bytes, if its file is there and hashes as the profile
+    /// says.
+    pub fn table(&self, name: &str) -> Result<Vec<u8>, Refused> {
+        let (path, hash) = self.tables.get(name).ok_or_else(|| Refused::Missing(format!("table {name}")))?;
+        let bytes = std::fs::read(path).map_err(|e| Refused::Table(format!("{name}: {} ({e})", path.display())))?;
+        if blake3::hash(&bytes).as_bytes() != hash {
+            return Err(Refused::Table(format!("{name}: {} does not hash as the profile says", path.display())));
+        }
+        Ok(bytes)
+    }
+}
+
+/// Where a profile for the executable hashing to `executable` is looked for,
+/// in order: `VICTORY_TITLE_PROFILE_DIR`; the executable's folder `exe_dir`; the
+/// player's data folder (`%LOCALAPPDATA%\foxhound\profiles\<hash>`).
+pub fn places(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = std::env::var_os("VICTORY_TITLE_PROFILE_DIR") {
+        out.push(PathBuf::from(dir));
+    }
+    if let Some(dir) = exe_dir {
+        out.push(dir.to_path_buf());
+    }
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        out.push(PathBuf::from(base).join("foxhound").join("profiles").join(hex_of(executable)));
+    }
+    out
+}
+
+/// The first profile among [`places`] that is for `executable`. A profile
+/// found for another executable, or unreadable, is said and passed by.
+pub fn find(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Option<Profile> {
+    for dir in places(exe_dir, executable) {
+        let path = dir.join(FILE);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match Profile::parse(&text, &dir, executable) {
+            Ok(profile) => {
+                tracing::info!(
+                    path = %path.display(),
+                    groups = profile.groups.len(),
+                    shaders = profile.shaders.values().map(Vec::len).sum::<usize>(),
+                    tables = profile.tables.len(),
+                    "a title profile is read"
+                );
+                return Some(profile);
+            }
+            Err(why) => tracing::warn!(path = %path.display(), "{why}"),
+        }
+    }
+    tracing::info!("no title profile for this executable: the engine runs without one");
+    None
+}
+
+static PROFILE: OnceLock<Option<Profile>> = OnceLock::new();
+
+/// Sets the run's profile (once, at start, before the title runs).
+pub fn install(profile: Option<Profile>) {
+    let _ = PROFILE.set(profile);
+}
+
+/// The run's profile, if one was found.
+pub fn get() -> Option<&'static Profile> {
+    PROFILE.get().and_then(Option::as_ref)
+}
+
+/// The shaders of `role` in the run's profile (none without one).
+pub fn shaders(role: &str) -> &'static [ShaderId] {
+    get().map_or(&[], |p| p.shaders(role))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A made-up executable: some bytes the tests write themselves.
+    fn image() -> (Vec<u8>, [u8; 32]) {
+        let bytes: Vec<u8> = (0..4096u32).map(|i| (i * 7 + 3) as u8).collect();
+        let hash = *blake3::hash(&bytes).as_bytes();
+        (bytes, hash)
+    }
+
+    fn profile_text(image: &[u8; 32], stock_at_16: &[u8; 32], table_hash: &[u8; 32]) -> String {
+        format!(
+            r#"
+format = 1
+[image]
+blake3 = "{}"
+[[patch]]
+group = "wide"
+offset = 16
+stock_blake3 = "{}"
+replace = "90909090"
+[[shader]]
+role = "bake"
+hash = "0123456789abcdef"
+[[shader]]
+role = "ambient.depth"
+name_len = 12
+name_fnv = "cbf29ce484222325"
+[[shader]]
+role = "pass.4"
+hash = "00000000000000ff"
+[[shader]]
+role = "not_a_role"
+hash = "1111111111111111"
+[[table]]
+name = "blocks"
+file = "blocks.bin"
+blake3 = "{}"
+"#,
+            hex_of(image),
+            hex_of(stock_at_16),
+            hex_of(table_hash)
+        )
+    }
+
+    fn setup() -> (tempfile::TempDir, Vec<u8>, [u8; 32], String) {
+        let dir = tempfile::tempdir().unwrap();
+        let (bytes, hash) = image();
+        let stock = *blake3::hash(&bytes[16..20]).as_bytes();
+        let table = b"made-up table";
+        std::fs::write(dir.path().join("blocks.bin"), table).unwrap();
+        let text = profile_text(&hash, &stock, blake3::hash(table).as_bytes());
+        (dir, bytes, hash, text)
+    }
+
+    #[test]
+    fn a_profile_is_read_with_its_shaders_groups_and_tables() {
+        let (dir, bytes, hash, text) = setup();
+        let p = Profile::parse(&text, dir.path(), &hash).unwrap();
+        assert!(p.plays(ShaderId::Hash(0x0123_4567_89ab_cdef), "bake"));
+        assert_eq!(p.shaders("ambient.depth"), &[ShaderId::Name { len: 12, fnv: 0xcbf2_9ce4_8422_2325 }]);
+        assert_eq!(p.family("pass.").count(), 1);
+        // A role the engine does not know is left out, not an error.
+        assert!(p.shaders("not_a_role").is_empty());
+        let read = |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec);
+        let sites = p.group("wide", read).unwrap();
+        assert_eq!(sites, &[Patch { offset: 16, stock: *blake3::hash(&bytes[16..20]).as_bytes(), replace: vec![0x90; 4] }]);
+        assert_eq!(p.table("blocks").unwrap(), b"made-up table");
+    }
+
+    #[test]
+    fn a_profile_for_another_executable_is_refused_whole() {
+        let (dir, _, _, text) = setup();
+        let other = [7u8; 32];
+        assert!(matches!(Profile::parse(&text, dir.path(), &other), Err(Refused::Image { .. })));
+    }
+
+    #[test]
+    fn another_format_is_refused() {
+        let (dir, _, hash, text) = setup();
+        let text = text.replacen("format = 1", "format = 2", 1);
+        assert_eq!(Profile::parse(&text, dir.path(), &hash).unwrap_err(), Refused::Format(2));
+    }
+
+    #[test]
+    fn a_group_whose_stock_bytes_differ_is_refused_whole() {
+        let (dir, mut bytes, hash, text) = setup();
+        let p = Profile::parse(&text, dir.path(), &hash).unwrap();
+        bytes[17] ^= 1;
+        let read = |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec);
+        assert_eq!(p.group("wide", read).unwrap_err(), Refused::Stock { group: "wide".into(), offset: 16 });
+        // Bytes that cannot be read are a difference too.
+        assert!(p.group("wide", |_, _| None).is_err());
+        assert!(matches!(p.group("absent", |_, _| None), Err(Refused::Missing(_))));
+    }
+
+    #[test]
+    fn a_table_that_does_not_hash_as_said_is_refused() {
+        let (dir, _, hash, text) = setup();
+        let p = Profile::parse(&text, dir.path(), &hash).unwrap();
+        std::fs::write(dir.path().join("blocks.bin"), b"other bytes").unwrap();
+        assert!(matches!(p.table("blocks"), Err(Refused::Table(_))));
+        std::fs::remove_file(dir.path().join("blocks.bin")).unwrap();
+        assert!(matches!(p.table("blocks"), Err(Refused::Table(_))));
+        assert!(matches!(p.table("absent"), Err(Refused::Missing(_))));
+    }
+
+    #[test]
+    fn malformed_entries_are_refused() {
+        let (dir, _, hash, text) = setup();
+        let short = text.replacen("0123456789abcdef", "0123", 1);
+        assert!(matches!(Profile::parse(&short, dir.path(), &hash), Err(Refused::Entry(_))));
+        let outside = text.replacen("blocks.bin", "../blocks.bin", 1);
+        assert!(matches!(Profile::parse(&outside, dir.path(), &hash), Err(Refused::Entry(_))));
+        let unknown_key = text.replacen("format = 1", "format = 1\nsurprise = 3", 1);
+        assert!(matches!(Profile::parse(&unknown_key, dir.path(), &hash), Err(Refused::Unreadable(_))));
+    }
+
+    #[test]
+    fn roles_are_known_by_name_or_family() {
+        assert!(known_role("bake"));
+        assert!(known_role("water.light"));
+        assert!(!known_role("water."));
+        assert!(!known_role("bakery"));
+        assert!(!known_role("ambient"));
+    }
+
+    #[test]
+    fn a_profile_is_found_in_the_first_place_that_has_one_for_this_executable() {
+        let (dir, _, hash, text) = setup();
+        std::fs::write(dir.path().join(FILE), &text).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        // One for another executable in the first place is passed by.
+        std::fs::write(other.path().join(FILE), text.replace(&hex_of(&hash), &hex_of(&[9u8; 32]))).unwrap();
+        // (The environment's place is not used here: only the folder given.)
+        assert!(find(Some(other.path()), &hash).is_none() || std::env::var_os("VICTORY_TITLE_PROFILE_DIR").is_some());
+        assert!(find(Some(dir.path()), &hash).is_some());
+    }
+}

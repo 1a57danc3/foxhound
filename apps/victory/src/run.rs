@@ -119,6 +119,18 @@ pub fn run(
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
+    // The title profile for this executable, if one is there
+    // (docs/title-profile-format.md): read before anything asks it.
+    match std::fs::read(exe) {
+        Ok(bytes) => {
+            let hash = *blake3::hash(&bytes).as_bytes();
+            victory_profile::install(victory_profile::find(exe.parent(), &hash));
+        }
+        Err(e) => {
+            eprintln!("the executable could not be read for its title profile ({e}): none");
+            victory_profile::install(None);
+        }
+    }
     // `VICTORY_DPI_AWARE=1`: before any window or monitor is asked about.
     victory_hle::modules::lifecycle::dpi_aware();
     let cfg = victory_core::Config::load()?;
