@@ -439,7 +439,7 @@ pub fn record_at(list: *const std::ffi::c_void) {
             // (The title's state is set again whenever anything was taken: the index pass may have
             // run for a build dropped after it.)
             let any = !take.is_empty();
-            let full = || REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() > budget_bytes();
+            let full = || REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() > structures_room();
             for (req, inputs) in take {
                 let refit = req.refit;
                 // Past the budget with nothing evictable: refused (counted), never past it; a
@@ -477,7 +477,7 @@ fn evict(frame: u64) {
     }
     let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     let live: Vec<u64> = registry.tops_built_since(frame.saturating_sub(LIVE_FRAMES));
-    let gone = registry.to_evict(budget_bytes(), &live, 512);
+    let gone = registry.to_evict(structures_room(), &live, 512);
     for console in &gone {
         registry.gone(*console);
         #[cfg(windows)]
@@ -1044,7 +1044,7 @@ void clamp(uint3 id : SV_DispatchThreadID) {
             None => {
                 // A new buffer is more of the budget: refused when it is full (a refit that grew
                 // too, rare).
-                let full = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() > super::budget_bytes();
+                let full = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() > super::structures_room();
                 if full {
                     super::dropped();
                     return false;
@@ -1192,8 +1192,15 @@ void clamp(uint3 id : SV_DispatchThreadID) {
 /// The host structures' registry (bytes against the budget, what may be evicted).
 static REGISTRY: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry { entries: BTreeMap::new(), bytes: 0 });
 
-/// Build scratch held by the host lists, in bytes (outside the structures' budget).
+/// Build scratch held by the host lists, in bytes (inside the budget, [`budget`]: the structures
+/// get what it leaves, [`structures_room`]).
 static SCRATCH_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the budget leaves the structures: the budget less the build scratch held now (the
+/// budget counts structures and scratch together, as its table was made).
+pub(crate) fn structures_room() -> u64 {
+    budget_bytes().saturating_sub(SCRATCH_BYTES.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// A host list's scratch of `size` bytes went (the list dropped, or it grew).
 pub(crate) fn scratch_gone(size: u64) {
