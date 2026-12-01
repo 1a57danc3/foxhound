@@ -227,6 +227,8 @@ pub fn run(
             };
             (mode, planned)
         });
+        // (`None`: nothing of the native output could be written; the
+        // program's own output, said once.)
         let images = match with_route {
             Some((mode, Ok(runs))) => {
                 victory_loader::patch_groups::write_prepared(&runs, &mut prepared);
@@ -237,32 +239,44 @@ pub fn run(
                     mode.name()
                 );
                 let profile = if ultrawide { "ultrawide" } else { "1440p" };
-                cfg.cache_subdir(&format!("images/native-{profile}-upscaler-{}-sdr", mode.name()))?
+                Some(cfg.cache_subdir(&format!("images/native-{profile}-upscaler-{}-sdr", mode.name()))?)
             }
             other => {
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e}");
                 }
                 let scale = scale_values(render_scale);
-                victory_loader::patch_groups::apply_prepared(p, &[("native_output", &output), ("scene_scale", &scale)], &mut prepared).map_err(refused)?;
-                println!("display        {width}x{} SDR, scene {w}x{h}", display::HEIGHT);
-                cfg.cache_subdir(if ultrawide {
-                    "images/native-ultrawide-sdr"
-                } else if render_1080p {
-                    "images/1080p-to-1440p-sdr"
-                } else {
-                    "images/native-1440p-sdr"
-                })?
+                match victory_loader::patch_groups::apply_prepared(p, &[("native_output", &output), ("scene_scale", &scale)], &mut prepared) {
+                    Ok(_) => {
+                        println!("display        {width}x{} SDR, scene {w}x{h}", display::HEIGHT);
+                        Some(cfg.cache_subdir(if ultrawide {
+                            "images/native-ultrawide-sdr"
+                        } else if render_1080p {
+                            "images/1080p-to-1440p-sdr"
+                        } else {
+                            "images/native-1440p-sdr"
+                        })?)
+                    }
+                    Err(e) => {
+                        println!("display        the 1440p-tall output was not patched in, the program's own output instead: {:#}", refused(e));
+                        None
+                    }
+                }
             }
         };
-        // SAFETY: nothing else runs yet; the title and the display mode list
-        // read these later.
-        unsafe {
-            std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{}", display::HEIGHT));
-            std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{}", display::HEIGHT));
-            std::env::set_var("VICTORY_NATIVE_1440P", "1");
+        match images {
+            Some(images) => {
+                // SAFETY: nothing else runs yet; the title and the display
+                // mode list read these later.
+                unsafe {
+                    std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{}", display::HEIGHT));
+                    std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{}", display::HEIGHT));
+                    std::env::set_var("VICTORY_NATIVE_1440P", "1");
+                }
+                images
+            }
+            None => cfg.cache_subdir("images")?,
         }
-        images
     } else if let Some(mode) = upscaler {
         let (up, scale) = (upscaler_values(mode), scale_values(mode.scale()));
         let applied = match upscaler_route {
