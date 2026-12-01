@@ -47,7 +47,8 @@ pub(crate) fn enabled() -> bool {
 pub(super) fn candidate_size(bytes: u64) -> bool {
     const SMALL: u64 = 16 << 20;
     const LARGE: u64 = 64 << 20;
-    (SMALL..=LARGE).contains(&bytes)
+    // Whole chunks only: the walk copies and compares a whole chunk at each step.
+    (SMALL..=LARGE).contains(&bytes) && bytes % CHUNK as u64 == 0
 }
 
 impl Shadow {

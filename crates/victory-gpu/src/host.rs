@@ -6194,10 +6194,12 @@ impl Host {
             if let Err(e) = recorded {
                 fail(format_args!("host copies in the card's memory could not be brought up to date ({e})"));
             }
-            // Noted only for an upload that went to the card in a list of our own.
-            if crate::shadow::unwatched_diff_enabled() && sent && own.is_some() {
+            // Kept as the copy's baseline only for an upload that went to the card in a list of
+            // our own; one that did not reach it loses the baseline.
+            if crate::shadow::unwatched_diff_enabled() {
+                let reached = sent && own.is_some();
                 for (shadow, ranges) in &dirty {
-                    shadow.note_unwatched_upload(ranges, true);
+                    shadow.note_unwatched_upload(ranges, reached);
                 }
             }
             used.push((false, sync));
