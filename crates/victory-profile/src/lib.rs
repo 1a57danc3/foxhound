@@ -704,6 +704,61 @@ pub fn install(profile: Option<Profile>) {
     let _ = PROFILE.set(profile);
 }
 
+/// Whether a title profile is there for an executable (the launcher's line).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// One for it, in this folder.
+    Loaded(PathBuf),
+    /// Only one for another version of the executable (another hash), in this folder.
+    OtherVersion(PathBuf),
+    /// One there that could not be read or was refused otherwise: where, and why.
+    Refused(PathBuf, String),
+    /// None.
+    NotLoaded,
+}
+
+/// [`Status`] of the profiles among [`places`] for `executable`, as [`find`]
+/// would take them: the first for it wins; else the first refused one says why.
+pub fn status(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Status {
+    let mut other = None;
+    for dir in places(exe_dir, executable) {
+        let Ok(text) = std::fs::read_to_string(dir.join(FILE)) else {
+            continue;
+        };
+        match Profile::parse(&text, &dir, executable) {
+            Ok(_) => return Status::Loaded(dir),
+            Err(Refused::Image { .. }) => {
+                other.get_or_insert(Status::OtherVersion(dir));
+            }
+            Err(e) => {
+                other.get_or_insert(Status::Refused(dir, e.to_string()));
+            }
+        }
+    }
+    other.unwrap_or(Status::NotLoaded)
+}
+
+/// Installs the profile at `chosen` (a `profile.toml`) for `executable`: it
+/// is read and checked against the executable first (another version, or a
+/// malformed profile, is refused and nothing is copied), then it and its
+/// table files are copied into `into` (the third of [`places`]). The folder
+/// it went to.
+pub fn install_file(chosen: &Path, executable: &[u8; 32], into: &Path) -> Result<PathBuf, Refused> {
+    let text = std::fs::read_to_string(chosen).map_err(|e| Refused::Unreadable(format!("{}: {e}", chosen.display())))?;
+    let from = chosen.parent().unwrap_or(Path::new("."));
+    let profile = Profile::parse(&text, from, executable)?;
+    for name in profile.tables.keys() {
+        profile.table(name)?;
+    }
+    std::fs::create_dir_all(into).map_err(|e| Refused::Unreadable(format!("{}: {e}", into.display())))?;
+    for (path, _) in profile.tables.values() {
+        let name = path.file_name().ok_or_else(|| Refused::Table(path.display().to_string()))?;
+        std::fs::copy(path, into.join(name)).map_err(|e| Refused::Table(format!("{}: {e}", path.display())))?;
+    }
+    std::fs::write(into.join(FILE), text).map_err(|e| Refused::Unreadable(format!("{}: {e}", into.display())))?;
+    Ok(into.to_path_buf())
+}
+
 /// The run's profile, if one was found.
 pub fn get() -> Option<&'static Profile> {
     PROFILE.get().and_then(Option::as_ref)
@@ -891,6 +946,28 @@ blake3 = "{}"
         // A width other than the value's own refuses the profile.
         let bad = text.replace("{gamma:f32}", "{rate:f32}");
         assert!(matches!(Profile::parse(&bad, dir.path(), &hash), Err(Refused::Entry(_))));
+    }
+
+    #[test]
+    fn a_profile_is_installed_only_for_its_executable() {
+        let (dir, _, hash, text) = setup();
+        let chosen = dir.path().join(FILE);
+        std::fs::write(&chosen, &text).unwrap();
+        let into = tempfile::tempdir().unwrap();
+        let target = into.path().join("profiles");
+        // Another version: refused, nothing copied.
+        let other = [7u8; 32];
+        assert!(matches!(install_file(&chosen, &other, &target), Err(Refused::Image { .. })));
+        assert!(!target.exists());
+        // Its own: the profile and its table go over, and it is then found there.
+        assert_eq!(install_file(&chosen, &hash, &target).unwrap(), target);
+        assert!(target.join(FILE).exists() && target.join("blocks.bin").exists());
+        assert_eq!(status(Some(&target), &hash), Status::Loaded(target.clone()));
+        assert_eq!(status(Some(&target), &other), Status::OtherVersion(target.clone()));
+        let empty = tempfile::tempdir().unwrap();
+        if std::env::var_os("VICTORY_TITLE_PROFILE_DIR").is_none() {
+            assert!(matches!(status(Some(empty.path()), &[9u8; 32]), Status::NotLoaded | Status::OtherVersion(_) | Status::Refused(..)));
+        }
     }
 
     #[test]

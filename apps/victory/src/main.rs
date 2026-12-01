@@ -35,6 +35,14 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum ProfileAction {
+    /// Whether a profile is there for the executable.
+    Status { exe: PathBuf },
+    /// Install a chosen profile for the executable.
+    Install { profile: PathBuf, exe: PathBuf },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Summarise one PE image: headers, sections, imports, TLS, build id.
     Inspect {
@@ -162,6 +170,15 @@ enum Command {
     Replay(Box<replay::Replay>),
     /// Show the resolved configuration and check it.
     Config,
+    /// The title profile for an executable (or its folder): `status` prints
+    /// one line, `loaded <folder>`, `other-version <folder>`, `refused
+    /// <folder>: <why>` or `not-loaded`; `install <profile.toml>` checks the
+    /// chosen profile against the executable and copies it and its tables to
+    /// %LOCALAPPDATA%\foxhound\profiles\<hash> (docs/title-profile-format.md).
+    TitleProfile {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
     /// Fetch Microsoft's D3D12 Agility SDK runtime (`D3D12Core.dll`, from
     /// nuget.org, kept only when Microsoft signed it) into `D3D12` beside
     /// this program: Windows 10 needs it (see agility.rs).
@@ -286,6 +303,7 @@ fn main() -> Result<()> {
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(*options),
         Command::Config => show_config(),
+        Command::TitleProfile { action } => title_profile::command(action),
         #[cfg(windows)]
         Command::GetD3d12 => agility::get_d3d12(),
         #[cfg(windows)]

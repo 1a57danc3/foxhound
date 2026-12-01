@@ -12,7 +12,7 @@ In order, the first that has a `profile.toml` for this executable:
 2. the folder of the title's executable;
 3. `%LOCALAPPDATA%\foxhound\profiles\<hash>`, where `<hash>` is the BLAKE3 hash of the executable's file in hex.
 
-A profile found for another executable is passed by, with a line. The launcher will get a **Load title profile…** button that copies a chosen `profile.toml` and the table files beside it into the third place, so a player does not have to find the folder.
+A profile found for another executable is passed by, with a line. The launcher's **Load title profile…** button runs `victory title-profile install <profile.toml> <executable>`: the chosen profile is checked against the executable (another version, or a malformed profile, is refused and nothing is copied), then it and the table files beside it are copied into the third place. `victory title-profile status <executable>` prints one line (`loaded`, `other-version`, `refused`, `not-loaded`), which the launcher shows; without a profile loaded it greys the options that need one. The shader commands take the executable from `VICTORY_TITLE_EXE` (the launcher sets it), else the folder they are given.
 
 ## The file
 

@@ -44,14 +44,51 @@ pub(crate) fn load(given: &Path) {
     victory_profile::install(profile_for(given));
 }
 
-/// [`load`] for the configured title folder (the shader commands, which are
-/// given the folders to search, or none). Without one configured, none.
+/// [`load`] for the shader commands: `VICTORY_TITLE_EXE`, else the first
+/// folder they are given to search, else the configured title folder.
+/// Without any, none.
 pub(crate) fn load_configured(paths: &[PathBuf]) {
-    let given = paths.first().cloned().or_else(|| victory_core::Config::load().ok().and_then(|cfg| cfg.game_dir));
+    // `VICTORY_TITLE_EXE` (the launcher sets it): the executable itself, so
+    // that a folder of several needs no guess.
+    let given = std::env::var_os("VICTORY_TITLE_EXE")
+        .map(PathBuf::from)
+        .or_else(|| paths.first().cloned())
+        .or_else(|| victory_core::Config::load().ok().and_then(|cfg| cfg.game_dir));
     match given {
         Some(given) => load(&given),
         None => victory_profile::install(None),
     }
+}
+
+/// `victory title-profile status|install`, for the launcher: one line each.
+pub(crate) fn command(action: crate::ProfileAction) -> anyhow::Result<()> {
+    let hashed = |given: &Path| -> anyhow::Result<(PathBuf, [u8; 32])> {
+        let exe = executable(given)?;
+        let hash = hash_file(&exe).map_err(|e| anyhow::anyhow!("{}: {e}", exe.display()))?;
+        Ok((exe, hash))
+    };
+    match action {
+        crate::ProfileAction::Status { exe } => {
+            let (exe, hash) = hashed(&exe)?;
+            match victory_profile::status(exe.parent(), &hash) {
+                victory_profile::Status::Loaded(dir) => println!("loaded {}", dir.display()),
+                victory_profile::Status::OtherVersion(dir) => println!("other-version {}", dir.display()),
+                victory_profile::Status::Refused(dir, why) => println!("refused {}: {why}", dir.display()),
+                victory_profile::Status::NotLoaded => println!("not-loaded"),
+            }
+        }
+        crate::ProfileAction::Install { profile, exe } => {
+            let (_, hash) = hashed(&exe)?;
+            let base = std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
+            let into = PathBuf::from(base).join("foxhound").join("profiles").join(victory_profile::hex_of(&hash));
+            match victory_profile::install_file(&profile, &hash, &into) {
+                Ok(dir) => println!("loaded {}", dir.display()),
+                Err(victory_profile::Refused::Image { .. }) => println!("other-version {}", profile.display()),
+                Err(e) => println!("refused {}: {e}", profile.display()),
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

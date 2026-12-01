@@ -650,7 +650,7 @@ namespace Foxhound
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_DLSS_PRESET", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_FIDELITYFX_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
-            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_MAP_ONCE", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR", "VICTORY_BCPACK_SAMPLES", "VICTORY_WATER_LEAVE_OUT",
+            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_MAP_ONCE", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR", "VICTORY_BCPACK_SAMPLES", "VICTORY_WATER_LEAVE_OUT", "VICTORY_TITLE_EXE",
             "VICTORY_COMMIT_GROWTH",
             "VICTORY_MESH_ONE_DIM",
             "VICTORY_HID_PADS", "VICTORY_FRAMEGEN_RESERVE_MB", "VICTORY_PANEL", "VICTORY_MEMORY_MAP", "VICTORY_DLSS_SHED",
@@ -734,18 +734,26 @@ namespace Foxhound
             return StreamlineDir(s).Length > 0 && (card.Nvidia || card.Gb == 0);
         }
 
+        // The title profile for the chosen game (victory.exe title-profile status): "loaded <folder>",
+        // "other-version <folder>", "refused <folder>: <why>", "not-loaded", or why it could not be asked.
+        // Without one loaded, the options that need it (1440p and ultrawide output, DLSS and FSR upscaling,
+        // frame generation that needs them, frame rates above the title's own) are greyed and not passed.
+        public static string ProfileState = "not-loaded";
+        public static bool ProfileLoaded { get { return ProfileState.StartsWith("loaded "); } }
+        public const string NeedsProfile = "needs the title profile";
+
         public static Dictionary<string, string> Environment_(Store s, Card card)
         {
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string kv in Base) { int eq = kv.IndexOf('='); env[kv.Substring(0, eq)] = kv.Substring(eq + 1); }
             string res = s.Get("resolution", "1440");
-            if (res == "3440") env["VICTORY_NATIVE_ULTRAWIDE"] = "1";
-            else if (res == "1440") env["VICTORY_NATIVE_1440P"] = "1";
-            string dlss = s.Get("dlss", "balanced");
+            if (res == "3440" && ProfileLoaded) env["VICTORY_NATIVE_ULTRAWIDE"] = "1";
+            else if (res == "1440" && ProfileLoaded) env["VICTORY_NATIVE_1440P"] = "1";
+            string dlss = ProfileLoaded ? s.Get("dlss", "balanced") : "off";
             // Frame generation held off under 30 fps only when the player asks for it.
             if (s.Get("fg_min", "on") == "30") env["VICTORY_FRAMEGEN_MIN_FPS"] = "30";
             // FSR on the PC: the title's upscaling, when DLSS is not on (the layer takes one or the other).
-            string fsr = s.Get("fsr", "off");
+            string fsr = ProfileLoaded ? s.Get("fsr", "off") : "off";
             string ffx = FidelityFxDir(s);
             if (ffx.Length > 0) env["VICTORY_FIDELITYFX_DIR"] = ffx;
             if (fsr != "off" && ffx.Length > 0 && !(dlss != "off" && DlssUsable(s, card)))
@@ -796,7 +804,7 @@ namespace Foxhound
             // for 1, 3 and 4), borderless full screen, and frames shown at the next refresh, so its capture of the
             // window gets whole frames.
             // AMD FSR 3 frame generation (the layer checks AMD's signatures; without the files it stays off and says so).
-            if (s.Get("framegen", "0") == "fsr" && ffx.Length > 0)
+            if (s.Get("framegen", "0") == "fsr" && ffx.Length > 0 && ProfileLoaded)
             {
                 env["VICTORY_FSR_FRAMEGEN"] = "1";
                 // Generation kept inside the picture, the letterbox bars cleared (VIctory-NVIDIA 12e9a1c9).
@@ -817,7 +825,7 @@ namespace Foxhound
             if (!File.Exists(ControlSet.FilePath)) new ControlSet().Save();
             env["VICTORY_CONTROLS_FILE"] = ControlSet.FilePath;
             if (CacheDir(s).Length > 0) env["VICTORY_CACHE_DIR"] = CacheDir(s);
-            string fps = s.Get("fps", "title");
+            string fps = ProfileLoaded ? s.Get("fps", "title") : "title";
             if (fps == "40") env["VICTORY_FRAME_INTERVAL_MS"] = "25";
             else if (fps == "60") env["VICTORY_FRAME_INTERVAL_MS"] = "16.667";
             // Profiles 2-4: saves and settings in a data folder of their own (issue #11).
@@ -1276,8 +1284,11 @@ namespace Foxhound
                 int at = Array.IndexOf(o.Values, store.Get(o.Key, o.Otherwise));
                 c.SelectedIndex = at < 0 ? Array.IndexOf(o.Values, o.Otherwise) : at;
             }
-            bool dlss = Settings.DlssUsable(store, card);
+            bool profile = Settings.ProfileLoaded;
+            bool dlss = Settings.DlssUsable(store, card) && profile;
             boxes["dlss"].Enabled = dlss;
+            boxes["fsr"].Enabled = profile;
+            boxes["fps"].Enabled = profile;
             // (Lossless Scaling needs no DLSS: the choice stays open on every card.)
             boxes["framegen"].Enabled = true;
             boxes["build"].Enabled = Settings.DiagThere();
@@ -1752,6 +1763,7 @@ namespace Foxhound
         readonly Card card = Card.Detect();
         readonly string here = Path.GetDirectoryName(Application.ExecutablePath);
         readonly TextBox gameBox, streamlineBox, fidelityfxBox, cacheBox, extraBox;
+        TextBox profileBox;
         readonly Label status;
         readonly OptionsPanel panel;
         readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
@@ -1827,6 +1839,19 @@ namespace Foxhound
             clearOld.Location = new Point(x + w - 88 - 108, y - 1); clearOld.Size = new Size(100, 28);
             clearOld.Click += delegate { ClearOldCaches(); };
             Controls.Add(clearOld);
+            y += 34;
+            // The title profile (docs/title-profile-format.md in the source): what the engine knows of the title,
+            // kept outside this release; loaded once from a file the player has, checked against the game.
+            Label profileLabel = Theme.Label("Title profile", Theme.Body, Theme.Text);
+            profileLabel.Location = new Point(x, y + 5);
+            profileBox = new TextBox();
+            profileBox.ReadOnly = true; profileBox.BackColor = Theme.Panel; profileBox.ForeColor = Theme.Text; profileBox.BorderStyle = BorderStyle.FixedSingle;
+            profileBox.Font = Theme.Body;
+            profileBox.Location = new Point(x + 130, y + 1); profileBox.Width = w - 130 - 160;
+            Button loadProfile = Theme.Button("Load title profile...", false);
+            loadProfile.Location = new Point(x + w - 152, y - 1); loadProfile.Size = new Size(152, 28);
+            loadProfile.Click += delegate { LoadProfile(); };
+            Controls.AddRange(new Control[] { profileLabel, profileBox, loadProfile });
             y += 42;
             if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
             if (!store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
@@ -1885,7 +1910,61 @@ namespace Foxhound
                 if (game != null && !quitting) { e.Cancel = true; Hide(); }
             };
             ShowPaths();
+            CheckProfile();
             panel.Fill();
+        }
+
+        // Asks victory.exe whether a title profile is there for the chosen game, and shows it.
+        void CheckProfile()
+        {
+            string exe = store.Get("game_exe", "");
+            if (exe.Length == 0 || !File.Exists(exe) || !File.Exists(Victory)) Settings.ProfileState = "not-loaded";
+            else Settings.ProfileState = AskVictory("title-profile status \"" + exe + "\"");
+            string state = Settings.ProfileState;
+            if (state.StartsWith("loaded ")) profileBox.Text = "loaded";
+            else if (state.StartsWith("other-version ")) profileBox.Text = "for another version of the game: not loaded (" + Settings.NeedsProfile + ": 1440p, DLSS, FSR, 40/60 fps)";
+            else if (state.StartsWith("refused ")) profileBox.Text = "not loaded: " + state.Substring(8);
+            else profileBox.Text = "not loaded (" + Settings.NeedsProfile + ": 1440p and ultrawide output, DLSS, FSR, 40/60 fps)";
+            if (panel != null) panel.Fill();
+        }
+
+        // Lets the player choose a profile.toml (its tables beside it); victory.exe checks it against the game
+        // and copies it to %LOCALAPPDATA%\foxhound\profiles\<the game's hash>.
+        void LoadProfile()
+        {
+            string exe = store.Get("game_exe", "");
+            if (exe.Length == 0 || !File.Exists(exe)) { status.Text = "Choose the game folder first."; return; }
+            using (OpenFileDialog d = new OpenFileDialog())
+            {
+                d.Title = "Title profile (profile.toml, with its table files beside it)";
+                d.Filter = "Title profile|profile.toml|TOML files|*.toml";
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                string answer = AskVictory("title-profile install \"" + d.FileName + "\" \"" + exe + "\"");
+                if (answer.StartsWith("loaded ")) status.Text = "Title profile: loaded.";
+                else if (answer.StartsWith("other-version ")) status.Text = "Title profile: for another version of the game, not loaded.";
+                else status.Text = "Title profile: not loaded (" + answer + ").";
+            }
+            CheckProfile();
+        }
+
+        // One line from victory.exe (title-profile commands), or why there is none.
+        string AskVictory(string arguments)
+        {
+            try
+            {
+                using (Process p = new Process())
+                {
+                    p.StartInfo = Info(Victory, arguments, here, new Dictionary<string, string>());
+                    p.Start();
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.StandardError.ReadToEnd();
+                    if (!p.WaitForExit(60000)) return "victory.exe did not answer";
+                    foreach (string line in output.Split('\n'))
+                        if (line.Trim().Length > 0) return line.Trim();
+                    return "victory.exe gave no answer";
+                }
+            }
+            catch (Exception e) { return e.Message; }
         }
 
         TextBox PathRow(string label, int x, int y, int w, Action pick)
@@ -1959,6 +2038,7 @@ namespace Foxhound
                     store.Set("game_exe", exe);
                     store.Save();
                     ShowPaths();
+                    CheckProfile();
                     status.Text = "";
                     return;
                 }
@@ -2199,12 +2279,18 @@ namespace Foxhound
                 // The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of
                 // 32 lanes, AMD cards the console's 64.
                 if (!card.Amd) toolEnv["VICTORY_HOST_WAVE"] = "32";
+                // The shader tools load the same title profile as the run, from this executable.
+                toolEnv["VICTORY_TITLE_EXE"] = exe;
                 FileInfo layer = new FileInfo(Victory);
                 List<string> parts = new List<string>();
                 foreach (KeyValuePair<string, string> p in toolEnv)
                     if (Array.IndexOf(Settings.NotOfShaders, p.Key.ToUpperInvariant()) < 0) parts.Add(p.Key + "=" + p.Value);
                 parts.Sort(StringComparer.Ordinal);
-                string stamp = layer.Length + " " + layer.LastWriteTimeUtc.Ticks + " " + Path.GetDirectoryName(exe) + " " + string.Join(" ", parts.ToArray());
+                // The title profile decides translations too (its key is in the shader cache's): loading one
+                // or another makes the shaders translate ahead again.
+                string profileFile = Settings.ProfileLoaded ? Path.Combine(Settings.ProfileState.Substring(7), "profile.toml") : "";
+                string profileStamp = profileFile.Length > 0 && File.Exists(profileFile) ? Settings.ProfileState + " " + File.GetLastWriteTimeUtc(profileFile).Ticks : "no-profile";
+                string stamp = layer.Length + " " + layer.LastWriteTimeUtc.Ticks + " " + Path.GetDirectoryName(exe) + " " + profileStamp + " " + string.Join(" ", parts.ToArray());
                 string stampFile = Path.Combine(Store.Dir, "prepared.txt");
                 string before = File.Exists(stampFile) ? File.ReadAllText(stampFile) : "";
                 string prepLog = Path.Combine(Store.LogDir, "prepare.log");
