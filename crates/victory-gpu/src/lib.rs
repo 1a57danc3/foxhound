@@ -129,6 +129,13 @@ pub fn frame_phase() -> u32 {
 pub fn frames_begun() -> u64 {
     frame::current()
 }
+/// How many slots that shaders pick by index hold a view of a placed
+/// texture with bytes in title memory `[at, at + len)` now (for the runtime's
+/// streaming lines; takes the locks of the heaps' spans, nothing else).
+#[cfg(windows)]
+pub fn texture_slots_holding(at: usize, len: usize) -> usize {
+    descriptor::host::slots_holding(at as u64, at.saturating_add(len) as u64)
+}
 #[cfg(windows)]
 pub use inplace::{title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view};
 #[cfg(windows)]

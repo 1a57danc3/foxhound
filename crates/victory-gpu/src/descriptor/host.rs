@@ -283,6 +283,19 @@ pub(crate) fn next_start(start: u64, end: u64) -> Option<u64> {
         .min()
 }
 
+/// How many slots shaders pick by index hold a view of a placed texture
+/// with bytes in title memory `[start, end)` now, over every view heap
+/// ([`Spans::slots_holding`]): for the runtime's streaming lines, which ask
+/// whether what a read put into pages lies under a texture's view.
+pub(crate) fn slots_holding(start: u64, end: u64) -> usize {
+    let heaps = PLACED_SPANS.lock().unwrap_or_else(|e| e.into_inner());
+    heaps
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .map(|spans| spans.lock().unwrap_or_else(|e| e.into_inner()).slots_holding(start, end).len())
+        .sum()
+}
+
 /// The lowest level that a view of the placed texture at `start` shows,
 /// over the slots shaders pick by index that hold one now. The title
 /// views a texture from the first level it holds. `None`: no such slot.
