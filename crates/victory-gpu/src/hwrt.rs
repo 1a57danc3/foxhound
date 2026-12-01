@@ -642,9 +642,14 @@ mod rec {
     /// The host address of `len` bytes of title memory at `address`, brought up to date when the
     /// list is submitted and kept alive until it is reset.
     fn title_bytes(list: &crate::host::HostList, address: u64, len: u64) -> Option<u64> {
+        title_bytes_left(list, address, len).map(|(gpu, _)| gpu)
+    }
+
+    /// As [`title_bytes`], with the bytes the copy holds from there to its end.
+    fn title_bytes_left(list: &crate::host::HostList, address: u64, len: u64) -> Option<(u64, u64)> {
         let copy = crate::shadow::find(address, len)?;
         copy.refresh(list, address, len);
-        Some(copy.gpu(address))
+        Some((copy.gpu(address), copy.left(address)))
     }
 
     /// The index pass (rule c): each triangle's three indices read from the title's buffer (16 or
@@ -721,7 +726,7 @@ void clamp(uint3 id : SV_DispatchThreadID) {
     /// vertices, clamped into a buffer of 32-bit indices kept by the list, ready to be read by a
     /// build: its GPU address. Recorded at this place of `list` (the title's state is set again
     /// after, as for every external work).
-    fn clamped_indices(list: &crate::host::HostList, source: u64, count: u32, bytes: u64, vertices: u32) -> Option<u64> {
+    fn clamped_indices(list: &crate::host::HostList, source: u64, left: u64, count: u32, bytes: u64, vertices: u32) -> Option<u64> {
         let host = crate::host::host()?;
         let pass = clamp_pass()?;
         let triangles = count / 3;
@@ -735,9 +740,11 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         if bytes == 4 && offset != 0 {
             return None;
         }
-        // The last byte the pass may read: the indices' own end (rounded down to whole dwords
-        // there, so no load passes it).
-        let limit = (offset as u64 + u64::from(count) * bytes) as u32;
+        // How far the pass may read from the aligned base: the indices' end rounded up to a whole
+        // dword (the dword holding the last 16-bit index), but never past what the copy holds.
+        let end = (u64::from(offset) + u64::from(count) * bytes).next_multiple_of(4);
+        let readable = u64::from(offset) + left;
+        let Ok(limit) = u32::try_from(end.min(readable)) else { return None };
         let out = buffer(&host.device, u64::from(triangles) * 12, false)?;
         // SAFETY: a live buffer.
         let out_gpu = unsafe { out.GetGPUVirtualAddress() };
@@ -776,8 +783,8 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         let vertices = title_bytes(list, g.vertex_buffer, u64::from(g.vertex_count) * g.vertex_stride)?;
         // Indices through the index pass (rule c): 32 bits, every triangle within the vertices.
         let (index_format, index_count, indices) = if g.index_count > 0 {
-            let source = title_bytes(list, g.index_buffer, u64::from(g.index_count) * index_bytes)?;
-            let clamped = clamped_indices(list, source, g.index_count, index_bytes, g.vertex_count)?;
+            let (source, left) = title_bytes_left(list, g.index_buffer, u64::from(g.index_count) * index_bytes)?;
+            let clamped = clamped_indices(list, source, left, g.index_count, index_bytes, g.vertex_count)?;
             (DXGI_FORMAT_R32_UINT, g.index_count / 3 * 3, clamped)
         } else {
             (index_format, 0, 0)
