@@ -1537,15 +1537,16 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
 }
 
 /// The longest wait, in milliseconds, between two looks at a texture slot whose memory is not
-/// there yet (`VICTORY_TEXTURE_LOOK_MS`; unset: 350; `0`: counted in passes as before, about
-/// four seconds' worth and often 256 frames). After VIctory-Belobug-AMD (eikkapine).
+/// there yet (`VICTORY_TEXTURE_LOOK_MS=<ms>`, 350 a fair value; unset or `0`: counted in passes
+/// as before, about four seconds' worth and often 256 frames). After VIctory-Belobug-AMD
+/// (eikkapine). Off unless set: to be turned on only where slots are seen waiting longer than
+/// that with their memory there.
 fn look_ms() -> Option<u64> {
     static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *MS.get_or_init(|| {
         let ms = match std::env::var("VICTORY_TEXTURE_LOOK_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
-            Some(0) => return None,
+            Some(0) | None => return None,
             Some(ms) => ms,
-            None => 350,
         };
         tracing::info!(ms, "texture slots waiting for their memory are looked at at least this often (VICTORY_TEXTURE_LOOK_MS)");
         Some(ms)
