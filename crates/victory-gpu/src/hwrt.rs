@@ -218,6 +218,23 @@ impl Registry {
         self.entries.range(start..end).map(|(&a, _)| a).collect()
     }
 
+    /// A top level bound to a query in `frame`: live from then on (eviction spares what it names,
+    /// [`LIVE_FRAMES`]), and its bottom levels' names; `None` if it is not registered or stale.
+    pub fn bind(&mut self, console: u64, frame: u64) -> Option<Vec<u64>> {
+        if self.stale(console) {
+            return None;
+        }
+        let top = self.entries.get_mut(&console).filter(|e| e.kind == Kind::Top)?;
+        top.named = frame;
+        let names: Vec<u64> = top.names.iter().copied().collect();
+        for b in &names {
+            if let Some(e) = self.entries.get_mut(b) {
+                e.named = frame;
+            }
+        }
+        Some(names)
+    }
+
     /// The top levels built at or after `frame`.
     pub fn tops_built_since(&self, frame: u64) -> Vec<u64> {
         self.entries.iter().filter(|(_, e)| e.kind == Kind::Top && e.named >= frame).map(|(&a, _)| a).collect()
@@ -503,6 +520,19 @@ pub(crate) fn released(start: u64, len: u64) {
     }
 }
 
+/// For a query that traces through the top level at console address `console` in host list
+/// `list`: its host structure's GPU address, if built and not stale. Binding makes it live (bound
+/// counts like built, so a structure built once and traced for many frames is not evicted) and
+/// keeps every bottom level it names alive with `list` until the list is reset.
+#[cfg(windows)]
+pub(crate) fn bind_top(list: &crate::host::HostList, console: u64) -> Option<u64> {
+    if !enabled() {
+        return None;
+    }
+    let names = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bind(console, crate::frame::current())?;
+    rec::keep_named(list, console, &names)
+}
+
 /// Bottom levels evicted since the start (for the five-second line).
 static EVICTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -564,6 +594,18 @@ mod rec {
     /// The host structure for console address `console`, if one is built: its GPU address.
     pub(super) fn host_address(console: u64) -> Option<u64> {
         HOSTS.lock().unwrap_or_else(|e| e.into_inner()).get(&console).map(|h| h.gpu)
+    }
+
+    /// Keeps the host structures of `top` and its bottom levels `names` alive with `list`; the top
+    /// level's GPU address, if all of them are there.
+    pub(super) fn keep_named(list: &crate::host::HostList, top: u64, names: &[u64]) -> Option<u64> {
+        let hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+        for b in names {
+            list.keep(&hosts.get(b)?.buffer);
+        }
+        let t = hosts.get(&top)?;
+        list.keep(&t.buffer);
+        Some(t.gpu)
     }
 
     /// Drops the host structure of `console` (its memory went, or it was evicted). The lists that
@@ -1324,6 +1366,11 @@ mod tests {
         r.gone(0x2000);
         assert_eq!(r.bytes(), 210);
         assert_eq!(r.inside(0x1000, 0x3000), [0x1000, 0x2000]);
+        // Binding a top level makes it and what it names live.
+        assert_eq!(r.bind(0x9000, 9), Some(vec![0x1000]));
+        assert_eq!(r.tops_built_since(9), [0x9000]);
+        assert_eq!(r.get(0x1000).map(|e| e.named), Some(9));
+        assert_eq!(r.bind(0x2000, 9), None);
         assert_eq!(r.tops_built_since(4), [0x9000]);
         assert!(r.tops_built_since(5).is_empty());
         // A top level naming a bottom level gone is stale.
