@@ -11384,6 +11384,15 @@ impl Meter {
             }
         }
         {
+            let marked = crate::shadow::WORDS_KEPT[0].load(Ordering::Relaxed);
+            let [compared, sent] = [1, 2].map(|i| crate::shadow::WORDS_KEPT[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
+            if marked > 0 {
+                tracing::info!(
+                    "copies in the card's memory that go up by changed dwords only, as what shaders wrote in them is on the card alone (VICTORY_CARD_WORDS_KEPT=1): {marked} since the start; per frame {compared:.2} MB of pages the title wrote compared, {sent:.2} MB of them sent up"
+                );
+            }
+        }
+        {
             let [own, asking, still, all] =
                 [0, 1, 2, 3].map(|i| crate::texture::REFRESH_WAITS[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
             if all >= 1.0 {
@@ -13681,6 +13690,38 @@ mod refresh_tests {
         }
         // SAFETY: as above.
         assert_eq!(unsafe { data.add(2 * PAGE + 129).read() }, 9);
+    }
+
+    /// A copy in the card's memory whose shader writes are left on the card
+    /// (`VICTORY_CARD_WORDS_KEPT`): of a page the title writes, the dwords it
+    /// changed go up and none beside them, so what a shader wrote in the same
+    /// page stays; also of a page never taken before. The same value written
+    /// again does not go up: what the rule cannot know.
+    #[test]
+    fn a_copy_that_keeps_the_card_s_words_sends_what_the_title_changed() {
+        let region = title(4 * PAGE, true);
+        let data = memory(4 * PAGE);
+        let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
+        copy.update(region, 4 * PAGE);
+        copy.take_dirty();
+        copy.mark_card_words_kept();
+        // SAFETY (all): the test's own memory.
+        unsafe { ((region + 2 * PAGE + 136) as *mut u32).write_volatile(9) };
+        copy.update(region, 4 * PAGE);
+        assert_eq!(copy.take_dirty(), [(2 * PAGE + 136, 2 * PAGE + 140)]);
+        unsafe { ((region + 2 * PAGE + 136) as *mut u32).write_volatile(9) };
+        copy.update(region, 4 * PAGE);
+        assert_eq!(copy.take_dirty(), [], "the value it held");
+        assert_eq!(unsafe { data.add(2 * PAGE + 136).cast::<u32>().read() }, 9);
+        // Marked before anything of it was taken: its two sides are zeros
+        // alike, and the title's one dword is all that differs.
+        let region = title(4 * PAGE, true);
+        let data = memory(4 * PAGE);
+        let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
+        copy.mark_card_words_kept();
+        unsafe { ((region + PAGE + 68) as *mut u32).write_volatile(5) };
+        copy.update(region, 4 * PAGE);
+        assert_eq!(copy.take_dirty(), [(PAGE + 68, PAGE + 72)], "not the whole page, nor the pages never written");
     }
 
     /// The refreshes of a frame as run record-1 had them: 30 submissions, the

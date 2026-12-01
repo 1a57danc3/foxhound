@@ -99,6 +99,9 @@ pub(crate) struct Shadow {
     /// Of a copy with two sides: only the dwords the title changed go up,
     /// as with [`send_changed`] ([`by_address`]).
     changes_only: std::sync::atomic::AtomicBool,
+    /// Marked by [`Shadow::keep_card_words`]: shaders' writes in it are left
+    /// on the card, and it goes up by changed dwords on their account.
+    words_kept: std::sync::atomic::AtomicBool,
     /// Whether its title memory is write-combined ([`Shadow::write_combined`]):
     /// 0 not known yet, 1 no, 2 yes.
     wc: AtomicU8,
@@ -2778,6 +2781,43 @@ fn wc_no_back_min() -> u64 {
 /// were left on the card ([`wc_no_back`]), since the last frame-rate line.
 pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
 
+/// Whether a copy in the card's memory that holds what shaders wrote and
+/// title memory never got is refreshed by the dwords the title changed and
+/// no others, from its first such write on (`VICTORY_CARD_WORDS_KEPT=1`;
+/// off). Such copies are those of [`wc_no_back`], and those a compare found
+/// written through views nobody declared (`crate::picked`).
+///
+/// Why: a page the title writes goes up whole from title memory, and takes
+/// back what shaders wrote in the same 4 KiB since ([`wc_no_back`]'s second
+/// risk). A word a shader wrote once and the title never touched reads as
+/// what title memory holds there, mostly 0, from the first write of the
+/// title's beside it. By dwords ([`send_changed`], for these copies alone)
+/// only what the title changed goes up, and the shader's word stays.
+///
+/// What it gets wrong, and why it is a switch: a word the title sets to the
+/// same value again after a shader changed it (a count the title puts back
+/// to 0 every frame and a shader counts up) does not go up, since title
+/// memory held that value before; whole pages get that one right. Neither
+/// rule knows who wrote last. [`send_changed`] for every copy lost a room's
+/// light and its geometry once.
+fn card_words_kept() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_WORDS_KEPT").is_some_and(|v| v == "1"))
+}
+
+/// Copies marked by [`Shadow::keep_card_words`] since the start; and since
+/// the last frame-rate line, of the pages taken into them: bytes compared,
+/// and bytes to go up.
+pub(crate) static WORDS_KEPT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Whether a page taken into a copy in the card's memory goes up whole: one
+/// never taken before, of a copy no shader's write was declared for, that is
+/// not marked to keep the card's words (its two sides began as zeros alike,
+/// and what a shader wrote there since is on the card alone).
+fn goes_whole(known: bool, declared: bool, words_kept: bool) -> bool {
+    !known && !declared && !words_kept
+}
+
 /// Whether a title buffer in write-combined memory gets one copy, in card
 /// memory the CPU maps (`D3D12_HEAP_TYPE_GPU_UPLOAD`: a resizable BAR, a
 /// 12 GB RTX card can have a 16 GiB one) instead of two sides
@@ -3843,6 +3883,7 @@ impl Shadow {
             card: None,
             window: false,
             changes_only: Default::default(),
+            words_kept: Default::default(),
             wc: AtomicU8::new(0),
             mapped: false,
             place: None,
@@ -3883,6 +3924,7 @@ impl Shadow {
         {
             self.written.store(true, Ordering::Relaxed);
             WC_LEFT.fetch_add(len.min(self.left(address)), Ordering::Relaxed);
+            self.keep_card_words();
             return;
         }
         self.written.store(true, Ordering::Relaxed);
@@ -5032,7 +5074,8 @@ impl Shadow {
             }
             return self.copy(from, to);
         };
-        let whole = !known && card.before.get().is_none();
+        let words_kept = self.words_kept.load(Ordering::Relaxed);
+        let whole = goes_whole(known, card.before.get().is_some(), words_kept);
         let start = self.start as usize;
         let mut stat_checked = 0u64;
         let mut stat_unchanged = 0u64;
@@ -5078,6 +5121,10 @@ impl Shadow {
                 }
             });
         });
+        if words_kept {
+            WORDS_KEPT[1].fetch_add(stat_checked, Ordering::Relaxed);
+            WORDS_KEPT[2].fetch_add(stat_copied, Ordering::Relaxed);
+        }
         SEND[0].fetch_add(stat_checked, Ordering::Relaxed);
         if stat_unchanged > 0 {
             SEND[1].fetch_add(stat_unchanged, Ordering::Relaxed);
@@ -5121,6 +5168,17 @@ impl Shadow {
     /// the title changes go up ([`by_address`]).
     pub(crate) fn keep_stores(&self) {
         self.changes_only.store(true, Ordering::Relaxed);
+    }
+
+    /// What shaders write in it is left on the card, or was found written
+    /// through a view nobody declared: with [`card_words_kept`], a copy in
+    /// the card's memory goes up by the dwords the title changes from here
+    /// on, as with [`Shadow::keep_stores`]; counted once.
+    pub(crate) fn keep_card_words(&self) {
+        if self.card.is_some() && card_words_kept() && !self.words_kept.swap(true, Ordering::Relaxed) {
+            self.changes_only.store(true, Ordering::Relaxed);
+            WORDS_KEPT[0].fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Offsets `[from, to)` go up again whole, as the CPU's side has them.
@@ -5492,6 +5550,13 @@ impl Shadow {
         sent.forget(merged);
         sent.note(number, ranges.clone());
         ranges
+    }
+
+    /// Marked as [`Shadow::keep_card_words`] marks it, whatever the switch
+    /// says.
+    pub(crate) fn mark_card_words_kept(&self) {
+        self.words_kept.store(true, Ordering::Relaxed);
+        self.changes_only.store(true, Ordering::Relaxed);
     }
 
     /// What is to go up to the card, taken.
