@@ -2832,9 +2832,13 @@ pub(crate) static WORDS_KEPT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// the values it had, a reset (a count put back to 0 that a shader counts
 /// up on the card). Such a part goes up whole, as without the mark: the
 /// reset reaches the card, and the shader's words beside it are lost there
-/// as before. Parts with a dword changed go by their dwords alone.
-fn resent_whole(words_kept: bool, whole: bool, changed: usize) -> bool {
-    words_kept && !whole && changed == 0
+/// as before. Parts with a dword changed go by their dwords alone. Only of
+/// a part taken before and written since (`known`): one never taken (as
+/// the first and last pages of a copy that begins or ends inside a page
+/// stay at every refresh) is not known to be written at all, and sent
+/// whole it would put title memory over the card's words at every refresh.
+fn resent_whole(words_kept: bool, whole: bool, known: bool, changed: usize) -> bool {
+    words_kept && !whole && known && changed == 0
 }
 
 /// Whether a page taken into a copy in the card's memory goes up whole: one
@@ -5128,7 +5132,7 @@ impl Shadow {
                         runs.push((0, n));
                     } else {
                         word_runs_into(at, held, title, runs);
-                        if resent_whole(words_kept, whole, runs.len()) {
+                        if resent_whole(words_kept, whole, known, runs.len()) {
                             runs.push((0, n));
                             WORDS_KEPT[3].fetch_add(1, Ordering::Relaxed);
                         }
