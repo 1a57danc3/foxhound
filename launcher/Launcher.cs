@@ -188,10 +188,41 @@ namespace Foxhound
             catch (Exception) { return false; }
         }
 
-        // True on Windows 10 while D3D12\D3D12Core.dll is not beside victory.exe.
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr module, string name);
+
+        // Under Wine or Proton (its ntdll exports wine_get_version, as xmem.rs asks). Proton
+        // says it is Windows 10, but its Direct3D 12 (vkd3d-proton) takes the root signatures
+        // and reads no D3D12 folder, and the fetch needs Windows PowerShell and Microsoft's
+        // signature check, which Wine has not: asking for it only stopped the start (#79).
+        static bool Wine()
+        {
+            try
+            {
+                IntPtr ntdll = GetModuleHandleW("ntdll.dll");
+                if (ntdll != IntPtr.Zero && GetProcAddress(ntdll, "wine_get_version") != IntPtr.Zero) return true;
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Wine")) { return k != null; }
+            }
+            catch (Exception) { return false; }
+        }
+
+        // True on Windows 10 (not Wine) while D3D12\D3D12Core.dll is not beside victory.exe.
+        // VICTORY_D3D12_CHECK=0 skips the question (victory.exe then starts with Windows' own).
         public static bool Missing(string here)
         {
-            return Windows10() && !File.Exists(Path.Combine(Path.Combine(here, "D3D12"), "D3D12Core.dll"));
+            if (Environment.GetEnvironmentVariable("VICTORY_D3D12_CHECK") == "0") return false;
+            return Windows10() && !Wine() && !File.Exists(Path.Combine(Path.Combine(here, "D3D12"), "D3D12Core.dll"));
+        }
+
+        // The launcher started on its own, away from its folder (opened from inside the zip,
+        // which Windows unpacks one file at a time into a temporary folder): victory.exe is
+        // not beside it, and neither is the D3D12 folder (#79, "victory.exe from the same
+        // folder works").
+        public static string Away(string here)
+        {
+            if (File.Exists(Path.Combine(here, "victory.exe"))) return null;
+            return "victory.exe is not beside Foxhound.exe (" + here + ").\n\n" +
+                "Unpack the whole release zip into one folder first, then start Foxhound.exe from there (not from inside the zip).";
         }
 
         public const string Question =
@@ -1851,6 +1882,8 @@ Set DLSS to Balanced? (No keeps your choice.)",
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             string memory = MemoryCheck.Warning();
             if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            string away = D3d12Check.Away(here);
+            if (away != null) { MessageBox.Show(this, away, "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning); status.Text = "victory.exe is not beside Foxhound.exe."; return; }
             bool fetchD3d12 = D3d12Check.Missing(here);
             if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
