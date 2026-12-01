@@ -6390,9 +6390,15 @@ mod ages {
     static SHARE: AtomicU64 = AtomicU64::new(0);
 
     pub(super) fn slot(index: u32, share: u32, sampler: bool) {
+        // Loads first: written only when the highest rises or the share
+        // changes, not at every mirrored slot by every list translator.
         if !sampler && on() {
-            HIGHEST.fetch_max(u64::from(index), Relaxed);
-            SHARE.store(u64::from(share), Relaxed);
+            if u64::from(index) > HIGHEST.load(Relaxed) {
+                HIGHEST.fetch_max(u64::from(index), Relaxed);
+            }
+            if SHARE.load(Relaxed) != u64::from(share) {
+                SHARE.store(u64::from(share), Relaxed);
+            }
         }
     }
 
