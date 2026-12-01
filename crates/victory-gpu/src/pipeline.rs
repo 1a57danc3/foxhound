@@ -703,17 +703,94 @@ pub(crate) fn is_skipped(this: This) -> bool {
 /// buffers failed).
 #[cfg(windows)]
 pub(crate) fn note_drop(this: This) {
-    let why = if this.is_null() {
+    // Release builds: a thread counts the drops of each pipeline by itself
+    // and adds them to [`DROPS`] once 256 have come or a frame has passed,
+    // the reason made once per pipeline and frame. A string and the global
+    // lock for every dropped draw cost up to 2,900 of each a frame on a cold
+    // shader cache (review finding N5). `VICTORY_DROPS_EACH=1`: as before.
+    #[cfg(not(feature = "diagnostics"))]
+    if !drops_each() {
+        let frame = crate::frame::current();
+        let flush = LOCAL_DROPS.with(|local| {
+            let mut local = local.borrow_mut();
+            if local.frame != frame {
+                local.frame = frame;
+                return true;
+            }
+            match local.counts.iter_mut().find(|(p, _, _)| *p == this as usize) {
+                Some((_, _, n)) => *n += 1,
+                None => {
+                    let why = drop_reason(this);
+                    local.counts.push((this as usize, why, 1));
+                }
+            }
+            local.calls += 1;
+            local.calls >= 256
+        });
+        if flush {
+            flush_local_drops();
+            // The first drop of a new frame, counted after the flush.
+            let why = drop_reason(this);
+            LOCAL_DROPS.with(|local| local.borrow_mut().counts.push((this as usize, why, 1)));
+        }
+        return;
+    }
+    note_why(drop_reason(this));
+}
+
+/// [`note_drop`]'s counts on this thread: pipeline, its reason, drops.
+#[cfg(all(windows, not(feature = "diagnostics")))]
+#[derive(Default)]
+struct LocalDrops {
+    frame: u64,
+    calls: u32,
+    counts: Vec<(usize, String, u64)>,
+}
+
+#[cfg(all(windows, not(feature = "diagnostics")))]
+thread_local! {
+    static LOCAL_DROPS: std::cell::RefCell<LocalDrops> = std::cell::RefCell::new(LocalDrops::default());
+}
+
+/// This thread's counts into [`DROPS`], under one taking of its lock.
+#[cfg(all(windows, not(feature = "diagnostics")))]
+fn flush_local_drops() {
+    let counts = LOCAL_DROPS.with(|local| {
+        let mut local = local.borrow_mut();
+        local.calls = 0;
+        std::mem::take(&mut local.counts)
+    });
+    if counts.is_empty() {
+        return;
+    }
+    let mut drops = DROPS.lock().unwrap_or_else(|e| e.into_inner());
+    let drops = drops.get_or_insert_with(HashMap::new);
+    for (_, why, n) in counts {
+        *drops.entry(why).or_default() += n;
+    }
+}
+
+/// `VICTORY_DROPS_EACH=1`: every dropped draw is counted under the lock at
+/// once, as before.
+#[cfg(all(windows, not(feature = "diagnostics")))]
+fn drops_each() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DROPS_EACH").is_some_and(|v| v == "1"))
+}
+
+/// Why a draw or dispatch of `this` is dropped (see [`note_drop`]).
+#[cfg(windows)]
+fn drop_reason(this: This) -> String {
+    if this.is_null() {
         "no pipeline set".to_owned()
     } else {
         let p = pipeline(this);
         #[cfg(feature = "diagnostics")]
         if let Some(hash) = skipped_shader(p) {
-            return note_why(format!("skipped shader {hash}"));
+            return format!("skipped shader {hash}");
         }
         make::missing(&p.host).unwrap_or_else(|| format!("has a host pipeline, its binding or buffers failed: {}", make::hashes(&p.host)))
-    };
-    note_why(why);
+    }
 }
 
 /// Counts a draw or dispatch dropped for `why`.
