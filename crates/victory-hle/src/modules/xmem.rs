@@ -2867,9 +2867,18 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
     let (gpu_optimal, standard) = victory_gpu::console::current().title_memory();
+    // A test's figure for what the title uses (`VICTORY_TITLE_USED_MB=<MiB>`):
+    // told in place of the process's commit, to see in one start whether
+    // the title's streaming follows the figure at all. A constant, so for a
+    // test only: the title's own count would rise and fall with what it
+    // allocates.
+    static TOLD: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let told = *TOLD.get_or_init(|| {
+        std::env::var("VICTORY_TITLE_USED_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()).map(|mb| mb << 20)
+    });
     let stats = WorkingSet {
         title_limit: gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed),
-        title_used: counters.PagefileUsage,
+        title_used: told.unwrap_or(counters.PagefileUsage),
         gpu_optimal_limit: gpu_optimal,
         ..Default::default()
     };
@@ -2883,12 +2892,14 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // title asking.
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed);
-    if asked.is_multiple_of(1024) {
+    // (With the test's figure: at every 64th, to see how often it asks.)
+    if asked.is_multiple_of(if told.is_some() { 64 } else { 1024 }) {
         tracing::info!(
             asked = asked + 1,
             which = _which,
             limit_mb = stats.title_limit >> 20,
             used_mb = stats.title_used >> 20,
+            process_mb = counters.PagefileUsage >> 20,
             "the title asks how much memory it uses"
         );
     }
