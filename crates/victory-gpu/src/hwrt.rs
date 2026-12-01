@@ -618,6 +618,27 @@ mod rec {
         made
     }
 
+    /// Scratch for builds: one buffer per frame slot (frames in flight plus one), grown as needed
+    /// and used by every build of its frame one after another (each build has UAV barriers
+    /// before and after it, which order their scratch use). A slot is used again only frames
+    /// later, after its lists ran; a buffer replaced by a larger one lives on in the lists that
+    /// kept it.
+    static SCRATCH: std::sync::Mutex<[Option<(ID3D12Resource, u64)>; 4]> = std::sync::Mutex::new([None, None, None, None]);
+
+    /// A scratch buffer of at least `size` bytes for this frame, kept by `list`: its GPU address.
+    fn scratch(list: &crate::host::HostList, device: &ID3D12Device, size: u64, frame: u64) -> Option<u64> {
+        let mut slots = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = &mut slots[(frame % 4) as usize];
+        if slot.as_ref().is_none_or(|(_, have)| *have < size) {
+            let size = size.max(1 << 20).next_power_of_two();
+            *slot = Some((buffer(device, size, false)?, size));
+        }
+        let (buffer, _) = slot.as_ref()?;
+        list.keep(buffer);
+        // SAFETY: a live buffer.
+        Some(unsafe { buffer.GetGPUVirtualAddress() })
+    }
+
     /// The host address of `len` bytes of title memory at `address`, brought up to date when the
     /// list is submitted and kept alive until it is reset.
     fn title_bytes(list: &crate::host::HostList, address: u64, len: u64) -> Option<u64> {
@@ -920,12 +941,12 @@ void clamp(uint3 id : SV_DispatchThreadID) {
                 (buffer(&host.device, info.ResultDataMaxSizeInBytes, true), info.ResultDataMaxSizeInBytes, true)
             }
         };
-        let (Some(result), Some(scratch)) = (result, buffer(&host.device, info.ScratchDataSizeInBytes, false)) else {
+        let (Some(result), Some(scratch_gpu)) = (result, scratch(list, &host.device, info.ScratchDataSizeInBytes, frame)) else {
             super::dropped();
             return false;
         };
-        // SAFETY: live buffers.
-        let (result_gpu, scratch_gpu) = unsafe { (result.GetGPUVirtualAddress(), scratch.GetGPUVirtualAddress()) };
+        // SAFETY: a live buffer.
+        let result_gpu = unsafe { result.GetGPUVirtualAddress() };
         let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
             DestAccelerationStructureData: result_gpu,
             Inputs: build_inputs,
@@ -945,7 +966,6 @@ void clamp(uint3 id : SV_DispatchThreadID) {
             list.list.ResourceBarrier(&[barrier]);
         }
         list.keep(&result);
-        list.keep(&scratch);
         if let Some(old) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).insert(console, HostAs { buffer: result, gpu: result_gpu, size, shape })
             && moved
         {
@@ -954,7 +974,7 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         let seq = super::next_build();
         let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
         let had = registry.get(console).is_some();
-        registry.built(console, kind, size + info.ScratchDataSizeInBytes, frame, seq, names);
+        registry.built(console, kind, size, frame, seq, names);
         // Any rebuild of a bottom level (in place too: a top level bakes its instances' bounds)
         // makes the top levels built before it stale. (In-place reuse holds while host builds and
         // traces share one queue.)
@@ -984,12 +1004,10 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
         // SAFETY: inputs whose descriptions live through the call (the caller's).
         unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
-        let Some(scratch) = buffer(plain, info.UpdateScratchDataSizeInBytes.max(256), false) else {
+        let Some(scratch_gpu) = scratch(list, plain, info.UpdateScratchDataSizeInBytes.max(256), frame) else {
             super::dropped();
             return false;
         };
-        // SAFETY: a live buffer.
-        let scratch_gpu = unsafe { scratch.GetGPUVirtualAddress() };
         let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
             DestAccelerationStructureData: gpu,
             Inputs: inputs,
@@ -1005,7 +1023,6 @@ void clamp(uint3 id : SV_DispatchThreadID) {
             list.list.ResourceBarrier(&[barrier]);
         }
         list.keep(&result);
-        list.keep(&scratch);
         let seq = super::next_build();
         let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = registry.get(console).cloned() {
