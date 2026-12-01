@@ -208,6 +208,8 @@ pub(crate) struct Tile {
     pub(crate) heap_index: usize,
     pub(crate) tile_index: u32,
     pub(crate) cpu: *mut u8,
+    /// Handed to [`give_back`] (see the `Drop`).
+    returned: bool,
 }
 
 // SAFETY: a heap of the device (a free-threaded object) and the address of
@@ -216,6 +218,18 @@ pub(crate) struct Tile {
 unsafe impl Send for Tile {}
 // SAFETY: as above; the tile itself is never changed through `&Tile`.
 unsafe impl Sync for Tile {}
+
+/// A tile dropped without [`give_back`] is a leak (its heap is never
+/// released): said once, and a debug build stops.
+impl Drop for Tile {
+    fn drop(&mut self) {
+        if !self.returned {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| tracing::warn!("a tile of a window was dropped without being given back: its heap is kept for the run"));
+            debug_assert!(self.returned, "a tile dropped without give_back");
+        }
+    }
+}
 
 impl Tile {
     /// The tile's 64 KiB, through the mapping of its heap's buffer.
@@ -304,26 +318,37 @@ pub(crate) fn take(kind: Kind) -> Option<Tile> {
     }
     let host = host()?;
     let stats = &KIND_STATS[kind.index()];
-    let (tile, reused) = {
+    // A new heap is made outside the pool's lock (its creation and residency
+    // wait are slow, and others take tiles meanwhile), then put in.
+    let mut fresh: Option<Heap> = None;
+    let (tile, reused) = loop {
         let mut pool = pool(kind);
         let found = pool.heaps.iter().position(|h| h.as_ref().is_some_and(|h| h.taken < HEAP_TILES));
-        let index = match found {
-            Some(index) => index,
-            None => {
-                let Some(fresh) = make_heap(&host.device, kind) else {
+        let index = match (found, fresh.take()) {
+            // A heap made meanwhile is put in all the same (a spare, given
+            // back by the one-spare rule once tiles come back).
+            (found, Some(made)) => {
+                let at = match pool.heaps.iter().position(Option::is_none) {
+                    Some(at) => {
+                        pool.heaps[at] = Some(made);
+                        at
+                    }
+                    None => {
+                        pool.heaps.push(Some(made));
+                        pool.heaps.len() - 1
+                    }
+                };
+                found.unwrap_or(at)
+            }
+            (Some(index), None) => index,
+            (None, None) => {
+                drop(pool);
+                let Some(made) = make_heap(&host.device, kind) else {
                     STATS[4].fetch_add(1, Ordering::Relaxed);
                     return None;
                 };
-                match pool.heaps.iter().position(Option::is_none) {
-                    Some(index) => {
-                        pool.heaps[index] = Some(fresh);
-                        index
-                    }
-                    None => {
-                        pool.heaps.push(Some(fresh));
-                        pool.heaps.len() - 1
-                    }
-                }
+                fresh = Some(made);
+                continue;
             }
         };
         let h = pool.heaps[index].as_mut()?;
@@ -342,8 +367,9 @@ pub(crate) fn take(kind: Kind) -> Option<Tile> {
             heap_index: index,
             tile_index,
             cpu,
+            returned: false,
         };
-        (tile, reused)
+        break (tile, reused);
     };
     if reused {
         // SAFETY: the tile's 64 KiB of a live mapping, ours alone now (it
@@ -370,7 +396,8 @@ impl Drop for Returned {
 /// finished (`host::retire`): until then a list in the air may still read
 /// it through a page it was mapped into. The caller has unmapped that page
 /// first ([`map`] with no tile), or let go of the reserved buffer.
-pub(crate) fn give_back(tile: Tile) {
+pub(crate) fn give_back(mut tile: Tile) {
+    tile.returned = true;
     crate::host::retire(Returned(tile));
 }
 
@@ -564,13 +591,16 @@ pub(crate) fn probe_once() {
         return;
     }
     static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.load(Ordering::Relaxed) {
+        return;
+    }
+    // (Without a host card yet, tried again at the next sweep.)
+    let Some(host) = crate::host::host_made() else {
+        return;
+    };
     if DONE.swap(true, Ordering::Relaxed) {
         return;
     }
-    let Some(host) = crate::host::host_made() else {
-        tracing::warn!("tiled windows probe: no host card");
-        return;
-    };
     let support = support();
     for kind in Kind::ALL {
         tracing::info!(
