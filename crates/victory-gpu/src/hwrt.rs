@@ -607,20 +607,27 @@ mod rec {
     /// 32 bits) and written as 32 bits; a triangle naming a vertex at or past the vertex count
     /// becomes 0, 0, 0 (degenerate: no hit), so no build reads past the vertices.
     const CLAMP_SOURCE: &str = r#"
-#define ROOT "RootConstants(num32BitConstants=4, b0), SRV(t0), UAV(u0)"
+#define ROOT "RootConstants(num32BitConstants=5, b0), SRV(t0), UAV(u0)"
 cbuffer Sizes : register(b0) {
     uint triangles;
     uint vertices;
     uint offset;
     uint wide;
+    uint limit;
 };
 ByteAddressBuffer source : register(t0);
 RWByteAddressBuffer clamped : register(u0);
 uint index_at(uint i) {
+    // Root views have no bounds: past the indices' last byte an index is out of range (the
+    // triangle goes to 0, 0, 0), and nothing is read there.
     if (wide != 0) {
-        return source.Load(offset + i * 4);
+        uint at4 = offset + i * 4;
+        return at4 + 4 <= limit ? source.Load(at4) : 0xffffffffu;
     }
     uint at = offset + i * 2;
+    if ((at & ~3u) + 4 > limit) {
+        return 0xffffu;
+    }
     uint word = source.Load(at & ~3u);
     return (at & 2u) != 0 ? word >> 16 : word & 0xffffu;
 }
@@ -674,22 +681,30 @@ void clamp(uint3 id : SV_DispatchThreadID) {
         let host = crate::host::host()?;
         let pass = clamp_pass()?;
         let triangles = count / 3;
-        if triangles == 0 {
+        // No vertices: every triangle would name one that is not there.
+        if triangles == 0 || vertices == 0 {
             return None;
         }
-        // The pass reads whole dwords from a dword-aligned start.
+        // The pass reads whole dwords from a dword-aligned start; 32-bit indices must be aligned
+        // (DXR asks it too).
         let (base, offset) = (source & !3, (source & 3) as u32);
+        if bytes == 4 && offset != 0 {
+            return None;
+        }
+        // The last byte the pass may read: the indices' own end (rounded down to whole dwords
+        // there, so no load passes it).
+        let limit = (offset as u64 + u64::from(count) * bytes) as u32;
         let out = buffer(&host.device, u64::from(triangles) * 12, false)?;
         // SAFETY: a live buffer.
         let out_gpu = unsafe { out.GetGPUVirtualAddress() };
-        let words = [triangles, vertices, offset, u32::from(bytes == 4)];
+        let words = [triangles, vertices, offset, u32::from(bytes == 4), limit];
         // SAFETY: an open list; the pass's objects live as long as the process; the source is a
         // copy brought up to date before the list runs; the output a buffer of ours in unordered
         // access, then made readable by the build.
         unsafe {
             list.list.SetComputeRootSignature(&pass.root);
             list.list.SetPipelineState(&pass.pipeline);
-            list.list.SetComputeRoot32BitConstants(0, 4, words.as_ptr().cast(), 0);
+            list.list.SetComputeRoot32BitConstants(0, 5, words.as_ptr().cast(), 0);
             list.list.SetComputeRootShaderResourceView(1, base);
             list.list.SetComputeRootUnorderedAccessView(2, out_gpu);
             list.list.Dispatch(triangles.div_ceil(64), 1, 1);
