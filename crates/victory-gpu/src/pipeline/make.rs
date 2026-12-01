@@ -299,6 +299,19 @@ const COMPUTE_EARLY_FRAMES: u64 = 180;
 /// The program that makes the faces' shape map, by its hash.
 const FACE_SHAPES: &str = "a5a5000000000026";
 
+/// `VICTORY_PIPELINE_WAIT_ALL` (on; `0`: off): every draw waits for its pipeline as passes over
+/// the screen do ([`screen_budget`], 10 s a frame, shared by all threads), instead of being dropped
+/// once the frame's tenth of a second is spent. Dropped, a draw is missing from the picture until a
+/// worker has made its pipeline: on a first start with pipelines not made, models and faces that
+/// are not there. A hitch once (the library has the pipeline the next run) against a picture with
+/// things missing. Compute keeps its own budget ([`compute_budget`]); with both spent a frame is
+/// held at most about 20 s, under the title's 30 s watchdog. After VIctory-NVIDIA 9c2fd42f
+/// (trustno1-coder).
+fn wait_all() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_WAIT_ALL").is_none_or(|v| v != "0"))
+}
+
 /// Whether passes over the screen go before the others.
 fn screens_first() -> bool {
     !screen_budget().is_zero()
@@ -379,7 +392,8 @@ fn shared_budget() -> bool {
 /// Waits for `p` while frame `frame` has budget left.
 fn wait(p: &Pending, frame: u64) {
     let compute = p.graphics.is_none() && !p.shaders.is_empty() && !compute_budget().is_zero();
-    let screen = !compute && p.screen && screens_first();
+    // (Every draw waits as a pass over the screen does: `wait_all`.)
+    let screen = !compute && (p.screen || (p.graphics.is_some() && wait_all())) && screens_first();
     // (A once-only compute pass keeps the whole of its own budget, not shared with others.)
     let once = compute && (frame < COMPUTE_EARLY_FRAMES || p.shaders.iter().any(|s| s.hash == FACE_SHAPES));
     let (bucket, budget) = if compute {
