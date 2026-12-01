@@ -34,6 +34,7 @@ pub const ROLES: &[&str] = &[
     "wave_wide_refused",
     "tile_list_append",
     "tiled_light_writers",
+    "tile_list_local_plain",
     "shadow_rays",
     "leave_out",
     "early_pipeline",
@@ -46,6 +47,11 @@ pub const ROLES: &[&str] = &[
     "water.",
     "pass.",
 ];
+
+/// The roles that decide how a shader is translated: they, and the code
+/// patches, make the profile's [`Profile::translation_key`].
+pub const TRANSLATOR_ROLES: &[&str] =
+    &["scene_kernel_64", "wave_wide", "wave_wide_refused", "tile_list_append", "tiled_light_writers", "tile_list_local_plain", "shadow_rays"];
 
 /// Whether `role` is one the engine knows ([`ROLES`]).
 pub fn known_role(role: &str) -> bool {
@@ -132,6 +138,13 @@ pub struct Profile {
     dir: PathBuf,
 }
 
+// Only the format number, read before the rest (a newer format may have keys
+// this one refuses).
+#[derive(serde::Deserialize)]
+struct FormatOnly {
+    format: u32,
+}
+
 // The file as written (`docs/title-profile-format.md`).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -214,7 +227,13 @@ fn shader_id(role: &str, hash: Option<&str>, digest: Option<&str>, name_len: Opt
             let d = hex(d).and_then(|b| <[u8; 16]>::try_from(b).ok()).ok_or_else(|| bad("digest is not 32 hex digits"))?;
             Ok(ShaderId::Digest(d))
         }
-        (None, None, Some(len), Some(fnv)) => Ok(ShaderId::Name { len, fnv: u64::from_str_radix(fnv.trim(), 16).map_err(|_| bad("name_fnv"))? }),
+        (None, None, Some(len), Some(fnv)) => {
+            let fnv = fnv.trim();
+            if fnv.len() != 16 {
+                return Err(bad("name_fnv is not 16 hex digits"));
+            }
+            Ok(ShaderId::Name { len, fnv: u64::from_str_radix(fnv, 16).map_err(|_| bad("name_fnv"))? })
+        }
         _ => Err(bad("give one of hash, digest, or name_len with name_fnv")),
     }
 }
@@ -242,10 +261,11 @@ impl Profile {
     /// Reads a profile from `text`, for the executable whose file hashes to
     /// `executable`; its tables are looked for in `dir`.
     pub fn parse(text: &str, dir: &Path, executable: &[u8; 32]) -> Result<Profile, Refused> {
-        let file: File = toml::from_str(text).map_err(|e| Refused::Unreadable(e.to_string()))?;
-        if file.format != FORMAT {
-            return Err(Refused::Format(file.format));
+        let format: FormatOnly = toml::from_str(text).map_err(|e| Refused::Unreadable(e.to_string()))?;
+        if format.format != FORMAT {
+            return Err(Refused::Format(format.format));
         }
+        let file: File = toml::from_str(text).map_err(|e| Refused::Unreadable(e.to_string()))?;
         let image = hash32(&file.image.blake3, "image")?;
         if &image != executable {
             return Err(Refused::Image { profile: hex_of(&image), executable: hex_of(executable) });
@@ -257,6 +277,13 @@ impl Profile {
                 .filter(|r| !r.is_empty())
                 .ok_or_else(|| Refused::Entry(format!("patch {} at {:#x}: replace is not hex bytes", p.group, p.offset)))?;
             profile.groups.entry(p.group).or_default().push(Patch { offset: p.offset, stock, replace });
+        }
+        // No two sites may touch the same bytes, in one group or in two.
+        let mut sites: Vec<(u64, u64, &str)> =
+            profile.groups.iter().flat_map(|(g, ps)| ps.iter().map(move |p| (p.offset, p.offset + p.replace.len() as u64, g.as_str()))).collect();
+        sites.sort_unstable();
+        if let Some(w) = sites.windows(2).find(|w| w[1].0 < w[0].1) {
+            return Err(Refused::Entry(format!("patch sites at {:#x} ({}) and {:#x} ({}) overlap", w[0].0, w[0].2, w[1].0, w[1].2)));
         }
         for s in file.shader {
             if !known_role(&s.role) {
@@ -281,7 +308,8 @@ impl Profile {
             profile.code.entry((c.role, id)).or_default().push(CodePatch { offset: c.offset, expect, replace });
         }
         for t in file.table {
-            if t.file.contains(['/', '\\']) || t.file.contains("..") {
+            let plain = Path::new(&t.file).file_name().is_some_and(|n| n == std::ffi::OsStr::new(&t.file));
+            if !plain || t.file.contains([':', '/', '\\']) || t.file.contains("..") {
                 return Err(Refused::Entry(format!("table {}: its file must lie beside the profile", t.name)));
             }
             let hash = hash32(&t.blake3, &format!("table {}", t.name))?;
@@ -311,30 +339,48 @@ impl Profile {
         self.code.get(&(role.to_string(), id)).map_or(&[], Vec::as_slice)
     }
 
-    /// A digest of everything in the profile that decides how shaders are
-    /// translated (the roles and code patches), for the shader cache's key:
-    /// a profile that changes a translation makes the cached one stale.
+    /// A digest of what in the profile decides how shaders are translated
+    /// (the shaders of [`TRANSLATOR_ROLES`] and every code patch), for the
+    /// shader cache's key: a profile that changes a translation makes the
+    /// cached one stale, one that changes only other roles does not. Bytes
+    /// written explicitly (a tag a kind of entry, fixed widths, lengths in
+    /// front of strings and byte runs), with the format number first.
     pub fn translation_key(&self) -> [u8; 32] {
-        let mut h = blake3::Hasher::new();
-        let mut roles: Vec<_> = self.shaders.iter().collect();
-        roles.sort_by(|a, b| a.0.cmp(b.0));
-        for (role, ids) in roles {
-            h.update(role.as_bytes());
-            let mut ids: Vec<String> = ids.iter().map(|id| format!("{id:?}")).collect();
-            ids.sort();
-            for id in ids {
-                h.update(id.as_bytes());
+        fn id_bytes(id: &ShaderId) -> Vec<u8> {
+            match *id {
+                ShaderId::Hash(h) => [&[1u8][..], &h.to_le_bytes()].concat(),
+                ShaderId::Digest(d) => [&[2u8][..], &d].concat(),
+                ShaderId::Name { len, fnv } => [&[3u8][..], &len.to_le_bytes(), &fnv.to_le_bytes()].concat(),
             }
         }
-        let mut code: Vec<_> = self.code.iter().collect();
-        code.sort_by_key(|entry| format!("{:?}", entry.0));
-        for ((role, id), patches) in code {
-            h.update(role.as_bytes());
-            h.update(format!("{id:?}").as_bytes());
+        fn run(h: &mut blake3::Hasher, bytes: &[u8]) {
+            h.update(&(bytes.len() as u64).to_le_bytes());
+            h.update(bytes);
+        }
+        let mut h = blake3::Hasher::new();
+        h.update(&FORMAT.to_le_bytes());
+        for &role in TRANSLATOR_ROLES {
+            let mut ids: Vec<Vec<u8>> = self.shaders(role).iter().map(id_bytes).collect();
+            ids.sort();
+            h.update(b"S");
+            run(&mut h, role.as_bytes());
+            h.update(&(ids.len() as u64).to_le_bytes());
+            for id in ids {
+                h.update(&id);
+            }
+        }
+        let mut code: Vec<(&String, Vec<u8>, &Vec<CodePatch>)> =
+            self.code.iter().map(|((role, id), patches)| (role, id_bytes(id), patches)).collect();
+        code.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        for (role, id, patches) in code {
+            h.update(b"C");
+            run(&mut h, role.as_bytes());
+            h.update(&id);
+            h.update(&(patches.len() as u64).to_le_bytes());
             for p in patches {
                 h.update(&p.offset.to_le_bytes());
-                h.update(&p.expect);
-                h.update(&p.replace);
+                run(&mut h, &p.expect);
+                run(&mut h, &p.replace);
             }
         }
         *h.finalize().as_bytes()
@@ -398,8 +444,13 @@ pub fn places(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Vec<PathBuf> {
 pub fn find(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Option<Profile> {
     for dir in places(exe_dir, executable) {
         let path = dir.join(FILE);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "a title profile is there but could not be read: passed by");
+                continue;
+            }
         };
         match Profile::parse(&text, &dir, executable) {
             Ok(profile) => {
@@ -573,6 +624,42 @@ blake3 = "{}"
         // Expect and replace of different lengths refuse the profile.
         let uneven = text.replacen("replace = \"05060708\"", "replace = \"0506\"", 1);
         assert!(matches!(Profile::parse(&uneven, dir.path(), &hash), Err(Refused::Entry(_))));
+    }
+
+    #[test]
+    fn a_newer_format_with_new_keys_is_said_as_such() {
+        let (dir, _, hash, text) = setup();
+        let text = text.replacen("format = 1", "format = 2\nnew_key = true", 1);
+        assert_eq!(Profile::parse(&text, dir.path(), &hash).unwrap_err(), Refused::Format(2));
+    }
+
+    #[test]
+    fn overlapping_patch_sites_are_refused() {
+        let (dir, _, hash, text) = setup();
+        let stock = "0".repeat(64);
+        let text = format!("{text}\n[[patch]]\ngroup = \"other\"\noffset = 18\nstock_blake3 = \"{stock}\"\nreplace = \"9090\"\n");
+        assert!(matches!(Profile::parse(&text, dir.path(), &hash), Err(Refused::Entry(_))));
+    }
+
+    #[test]
+    fn a_table_file_must_be_a_plain_name() {
+        let (dir, _, hash, text) = setup();
+        for name in ["C:blocks.bin", "blocks.bin:stream", "sub/blocks.bin"] {
+            let bad = text.replacen("file = \"blocks.bin\"", &format!("file = \"{name}\""), 1);
+            assert!(matches!(Profile::parse(&bad, dir.path(), &hash), Err(Refused::Entry(_))), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_translation_key_follows_only_what_decides_translations() {
+        let (dir, _, hash, text) = setup();
+        let base = Profile::parse(&text, dir.path(), &hash).unwrap().translation_key();
+        // Another bake shader (not a translator's role): the same key.
+        let more_bake = format!("{text}\n[[shader]]\nrole = \"bake\"\nhash = \"fedcba9876543210\"\n");
+        assert_eq!(Profile::parse(&more_bake, dir.path(), &hash).unwrap().translation_key(), base);
+        // A shader of a translator's role: another key.
+        let wide = format!("{text}\n[[shader]]\nrole = \"wave_wide\"\nhash = \"fedcba9876543210\"\n");
+        assert_ne!(Profile::parse(&wide, dir.path(), &hash).unwrap().translation_key(), base);
     }
 
     #[test]

@@ -63,6 +63,8 @@ pub fn run(
     threads: Option<usize>,
 ) -> Result<()> {
     let dir = folder()?;
+    // The same title profile as the run (see `title_profile`).
+    crate::title_profile::load_configured(&[]);
     if let Some(these) = these {
         return make(&dir, &these, threads.unwrap_or(1));
     }

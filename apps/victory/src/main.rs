@@ -12,6 +12,7 @@ mod inspect;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
+mod title_profile;
 mod shader;
 mod translate;
 #[cfg(windows)]

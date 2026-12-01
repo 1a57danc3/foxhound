@@ -1,0 +1,77 @@
+//! Finding and installing the title profile (`docs/title-profile-format.md`),
+//! the same way for every process that needs it: the run, and the shader
+//! commands whose translations it decides (`victory shaders`, `victory warm`).
+
+use std::path::{Path, PathBuf};
+
+/// The title's executable for `given`: itself, or the one executable in a
+/// folder (the launcher and `victory run <folder>` give the folder).
+pub(crate) fn executable(given: &Path) -> anyhow::Result<PathBuf> {
+    crate::run::title_executable(given)
+}
+
+/// The BLAKE3 hash of the file at `path`, read as a stream (an executable is
+/// 100 MB and more: it is not read whole for this).
+fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
+    let file = std::fs::File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(file)?;
+    Ok(*hasher.finalize().as_bytes())
+}
+
+/// The title profile for `given` (an executable or its folder), if one is
+/// there; `None`, with a line, if the executable cannot be found or read.
+pub(crate) fn profile_for(given: &Path) -> Option<victory_profile::Profile> {
+    let exe = match executable(given) {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("no title profile: {e}");
+            return None;
+        }
+    };
+    match hash_file(&exe) {
+        Ok(hash) => victory_profile::find(exe.parent(), &hash),
+        Err(e) => {
+            eprintln!("the executable {} could not be read for its title profile ({e}): none", exe.display());
+            None
+        }
+    }
+}
+
+/// Finds and installs the run's title profile for `given`, once a process,
+/// before anything asks it.
+pub(crate) fn load(given: &Path) {
+    victory_profile::install(profile_for(given));
+}
+
+/// [`load`] for the configured title folder (the shader commands, which are
+/// given the folders to search, or none). Without one configured, none.
+pub(crate) fn load_configured(paths: &[PathBuf]) {
+    let given = paths.first().cloned().or_else(|| victory_core::Config::load().ok().and_then(|cfg| cfg.game_dir));
+    match given {
+        Some(given) => load(&given),
+        None => victory_profile::install(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder given in place of the executable: the profile beside the
+    /// executable in it is found, and checked against that executable.
+    #[test]
+    fn a_folder_finds_the_profile_of_the_executable_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("game.exe");
+        std::fs::write(&exe, b"made-up executable bytes").unwrap();
+        let hash = blake3::hash(b"made-up executable bytes");
+        std::fs::write(dir.path().join(victory_profile::FILE), format!("format = 1\n[image]\nblake3 = \"{}\"\n", hash.to_hex())).unwrap();
+        assert_eq!(hash_file(&exe).unwrap(), *hash.as_bytes());
+        let found = profile_for(dir.path()).expect("the profile beside the executable");
+        assert_eq!(found.image(), hash.as_bytes());
+        // Another executable's bytes: refused, so none.
+        std::fs::write(&exe, b"other bytes").unwrap();
+        assert!(profile_for(dir.path()).is_none() || std::env::var_os("VICTORY_TITLE_PROFILE_DIR").is_some());
+    }
+}

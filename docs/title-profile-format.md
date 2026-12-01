@@ -72,7 +72,7 @@ A role names what the engine does with a shader, never what the title calls it:
 | `water.*` | applies the water fixes to it |
 | `pass.*` | counts it in the pass listing under that number |
 
-The translator's roles (`scene_kernel_64`, `wave_wide`, `wave_wide_refused`, `tile_list_append`, `tiled_light_writers`, `shadow_rays`) and code patches decide how shaders are translated: the profile's translation key (a digest of them) is part of the shader cache's key, so a changed profile translates anew.
+The translator's roles (`scene_kernel_64`, `wave_wide`, `wave_wide_refused`, `tile_list_append`, `tiled_light_writers`, `tile_list_local_plain`, `shadow_rays`) and code patches decide how shaders are translated: the profile's translation key (a digest of those alone, with the format number) is part of the shader cache's key, so a profile that changes a translation translates anew, and one that changes only other roles does not. The run and the shader commands (`victory shaders`, `victory warm`) read the same profile in the same way.
 
 Other roles: `scene_input` (pipelines made at creation), `rt_resolve` and `probe_ray_activation` (left out of cold pipeline making), `cull_census` (a diagnostic count).
 
@@ -81,7 +81,9 @@ A role the engine does not know is left out with a line, not an error.
 ## Refusals
 
 - **Another executable:** the whole profile is refused.
-- **Another format number:** the whole profile is refused.
+- **Another format number:** the whole profile is refused (read before the rest, so a newer format with new keys is said as such).
+- **Patch sites that overlap**, in one group or in two: the whole profile is refused.
+- **A table file that is not a plain name** beside the profile (a folder, a drive, a stream): the whole profile is refused.
 - **A patch group whose stock bytes differ** at any of its sites (or cannot be read): the group is skipped whole; nothing of it is written. Other groups are checked on their own.
 - **A table whose file is missing or hashes otherwise:** refused; the feature that needs it is off.
 - **A malformed entry:** the whole profile is refused, with the entry named.

@@ -75,7 +75,7 @@ fn changed_copy(exe: &Path) -> String {
     }
 }
 
-fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
+pub(crate) fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
     if !given.is_dir() {
         anyhow::ensure!(given.exists(), "{} does not exist: give the title's executable, or the folder it is in", given.display());
         return Ok(given.to_path_buf());
@@ -119,18 +119,10 @@ pub fn run(
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
-    // The title profile for this executable, if one is there
-    // (docs/title-profile-format.md): read before anything asks it.
-    match std::fs::read(exe) {
-        Ok(bytes) => {
-            let hash = *blake3::hash(&bytes).as_bytes();
-            victory_profile::install(victory_profile::find(exe.parent(), &hash));
-        }
-        Err(e) => {
-            eprintln!("the executable could not be read for its title profile ({e}): none");
-            victory_profile::install(None);
-        }
-    }
+    // The title profile for this executable (or the one in the folder given),
+    // if one is there (docs/title-profile-format.md): read before anything
+    // asks it.
+    crate::title_profile::load(exe);
     // `VICTORY_DPI_AWARE=1`: before any window or monitor is asked about.
     victory_hle::modules::lifecycle::dpi_aware();
     let cfg = victory_core::Config::load()?;
