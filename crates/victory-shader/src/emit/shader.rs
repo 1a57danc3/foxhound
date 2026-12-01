@@ -242,6 +242,9 @@ pub(crate) struct Shader {
     pub root_cbvs: Vec<(u8, V)>,
     /// Root SRVs (raw buffers) read, likewise.
     pub root_srvs: Vec<(u8, V)>,
+    /// The root SRV of a raytracing acceleration structure (a lifted query's top level), if any:
+    /// its slot and handle ([`Shader::rt_structure_handle`]).
+    pub rt_structure: Option<(u8, V)>,
     /// Root UAVs (raw buffers) read or written, likewise.
     pub root_uavs: Vec<(u8, V)>,
     pub flags: u64,
@@ -302,6 +305,7 @@ impl Shader {
             cmp_samplers: 0,
             root_cbvs: Vec::new(),
             root_srvs: Vec::new(),
+            rt_structure: None,
             root_uavs: Vec::new(),
             flags: 0,
             nonuniform_handles: 0,
@@ -417,6 +421,26 @@ impl Shader {
         let h = self.annotate(block, h, 11, 0);
         self.flags |= flags::RAW_BUFFERS;
         self.root_srvs.push((slot, h));
+        h
+    }
+
+    /// The handle of the root SRV of a raytracing acceleration structure at root parameter `slot`
+    /// (`t<slot>` in [`ROOT_CBV_SPACE`], resource kind 16): the top level a lifted inline query
+    /// traces, bound per dispatch by the host. One per shader.
+    pub fn rt_structure_handle(&mut self, slot: u8) -> V {
+        if let Some((_, h)) = self.rt_structure {
+            return h;
+        }
+        let r = self.m.i32(u32::from(slot));
+        let bind = [r, r, self.m.i32(ROOT_CBV_SPACE), self.m.i8(0)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(block, "createHandleFromBinding", Attr::ReadNone, self.t.handle, 217, &[bind, r, f]);
+        // Resource kind 16: RTAccelerationStructure.
+        let h = self.annotate(block, h, 16, 0);
+        self.flags |= flags::RAYTRACING_TIER_1_1;
+        self.rt_structure = Some((slot, h));
         h
     }
 
@@ -621,6 +645,7 @@ impl Shader {
             || self.samplers > 0
             || !self.root_cbvs.is_empty()
             || !self.root_srvs.is_empty()
+            || self.rt_structure.is_some()
             || !self.root_uavs.is_empty()
         {
             let empty = self.m.md_str("");
@@ -676,7 +701,7 @@ impl Shader {
                 cbvs = Some(self.m.md_node(cbv_list));
             }
             let mut srvs = None;
-            if !self.root_srvs.is_empty() {
+            if !self.root_srvs.is_empty() || self.rt_structure.is_some() {
                 let ty = self
                     .m
                     .named_struct("struct.ByteAddressBuffer", vec![self.t.i32]);
@@ -702,6 +727,26 @@ impl Shader {
                         register: u32::from(slot),
                         dxil_kind: 11,
                     });
+                }
+                // A lifted query's top level: an SRV of kind 16 (RTAccelerationStructure).
+                if let Some((slot, _)) = self.rt_structure {
+                    let ty = self.m.named_struct("struct.RaytracingAccelerationStructure", vec![self.t.i32]);
+                    let p = self.m.ptr(ty);
+                    let u = self.m.undef(p);
+                    let n = list.len() as u32;
+                    let ops = vec![
+                        Some(i32c(&mut self, n)),
+                        Some(self.m.md_value(u)),
+                        Some(empty),
+                        Some(i32c(&mut self, ROOT_CBV_SPACE)),
+                        Some(i32c(&mut self, u32::from(slot))),
+                        Some(i32c(&mut self, 1)),
+                        Some(i32c(&mut self, 16)),
+                        Some(i32c(&mut self, 0)),
+                        None,
+                    ];
+                    list.push(Some(self.m.md_node(ops)));
+                    bindings.push(Binding { kind: 4, space: ROOT_CBV_SPACE, register: u32::from(slot), dxil_kind: 16 });
                 }
                 srvs = Some(self.m.md_node(list));
             }
