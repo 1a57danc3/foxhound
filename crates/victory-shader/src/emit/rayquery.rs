@@ -68,6 +68,9 @@ pub(crate) struct Query {
 /// ray-tracing acceleration structure SRV), starting in `block`, which it terminates. Returns
 /// the block after it and the committed status and distance read there.
 pub(crate) fn emit(s: &mut Shader, block: usize, structure: V, ray: &Ray) -> Query {
+    // The module declares the feature (its shader flags and SFI0's tier 1.1 bit); its shader
+    // model is 6.6 already, above the 6.5 ray queries need.
+    s.flags |= super::shader::flags::RAYTRACING_TIER_1_1;
     let (i1, i32t, f32t, void) = (s.t.i1, s.t.i32, s.t.f32, s.t.void);
     // The constant flags known at allocation: every candidate is opaque.
     let constant_flags = s.m.i32(RAY_FLAG_FORCE_OPAQUE);
@@ -124,6 +127,7 @@ mod tests {
         let structure = s.m.i32(0);
         let q = emit(&mut s, block, structure, &ray);
         assert_ne!(q.exit, block);
+        assert_ne!(s.flags & crate::emit::shader::flags::RAYTRACING_TIER_1_1, 0, "the feature declared");
         let index = committed_index(&mut s, q.exit, q.handle, op::COMMITTED_INSTANCE_INDEX);
         assert_ne!(index, q.status);
         for name in [
