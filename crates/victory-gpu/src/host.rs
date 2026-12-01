@@ -1432,11 +1432,10 @@ fn create() -> windows::core::Result<Host> {
         // Hardware ray tracing, if asked for: whether this card can, and its structures' budget.
         if crate::hwrt::asked() {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
-            // SAFETY: the feature query writes the structure of the given size.
-            let tier = unsafe {
-                device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut options).cast(), size_of_val(&options) as u32)
-            }
-            .map_or(0, |()| options.RaytracingTier.0 as u32);
+            // (Inside the unsafe block above: the feature query writes the structure of the given size.)
+            let tier = device
+                .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut options).cast(), size_of_val(&options) as u32)
+                .map_or(0, |()| options.RaytracingTier.0 as u32);
             // (Shader model 6.6 was required just above: 6.5 is there.)
             crate::hwrt::start(crate::hwrt::CardCaps { tier, shader_model: 0x66 }, card.filter(|_| !software));
         }
@@ -14610,7 +14609,10 @@ mod refresh_tests {
         let sent = copy.take_dirty();
         let covers = |a: usize, b: usize| sent.iter().any(|&(x, y)| x <= a && b <= y);
         assert!(covers(2 * PAGE + 136, 2 * PAGE + 140), "the changed dword ({sent:?})");
-        assert!(covers(PAGE, 2 * PAGE), "the page written with what it held, whole ({sent:?})");
+        // Whole: the page where the layer guards it (Taken::Pages), or its 4 KiB part where the
+        // kernel named the parts (Taken::Parts; which one the asking gives depends on the run).
+        // Either way the reset reaches the card.
+        assert!(covers(PAGE, PAGE + 4096), "the part written with what it held, whole ({sent:?})");
         assert!(!covers(2 * PAGE, 2 * PAGE + 4096), "not the page with the changed dword, whole ({sent:?})");
         assert_eq!(unsafe { data.add(2 * PAGE + 136).cast::<u32>().read() }, 9);
     }

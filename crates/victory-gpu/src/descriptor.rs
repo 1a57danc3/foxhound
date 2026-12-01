@@ -1695,13 +1695,13 @@ fn shapes_write() -> std::sync::RwLockWriteGuard<'static, ViewShapes> {
 /// `read` with the shapes of placed views under their read lock: their own
 /// ([`views_split`]) or [`VIEWS`]'. Not to be called with [`VIEWS`] held.
 fn with_shapes<R>(read: impl FnOnce(&ViewShapes) -> R) -> R {
-    if views_split() { read(&*shapes_read()) } else { read(&views_read().shapes) }
+    if views_split() { read(&shapes_read()) } else { read(&views_read().shapes) }
 }
 
 /// `write` with the shapes of placed views under their write lock, as
 /// [`with_shapes`].
 fn with_shapes_mut<R>(write: impl FnOnce(&mut ViewShapes) -> R) -> R {
-    if views_split() { write(&mut *shapes_write()) } else { write(&mut views_write().shapes) }
+    if views_split() { write(&mut shapes_write()) } else { write(&mut views_write().shapes) }
 }
 
 /// `VICTORY_SHAPE_CACHE=1`: the shapes of placed views are looked up in the

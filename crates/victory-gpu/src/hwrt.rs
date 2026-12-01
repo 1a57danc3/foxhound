@@ -530,6 +530,7 @@ pub(crate) fn released(start: u64, len: u64) {
 /// after the building one, which holds where the title orders its own build and trace (queue
 /// order or a fence) and our lists follow the title's.
 #[cfg(windows)]
+#[allow(dead_code)] // its caller comes with P2 (ray queries)
 pub(crate) fn bind_top(list: &crate::host::HostList, console: u64) -> Option<u64> {
     if !enabled() {
         return None;
@@ -608,6 +609,7 @@ mod rec {
 
     /// Keeps the host structures of `top` and its bottom levels `names` alive with `list`; the top
     /// level's GPU address, if all of them are there.
+    #[allow(dead_code)] // for bind_top (P2)
     pub(super) fn keep_named(list: &crate::host::HostList, top: u64, names: &[u64]) -> Option<u64> {
         let hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
         for b in names {
@@ -1384,7 +1386,8 @@ mod tests {
         assert!(r.to_evict(400, &[], 8).is_empty());
         r.gone(0x2000);
         assert_eq!(r.bytes(), 210);
-        assert_eq!(r.inside(0x1000, 0x3000), [0x1000, 0x2000]);
+        // 0x2000 is gone: only what is still registered lies inside.
+        assert_eq!(r.inside(0x1000, 0x4000), [0x1000, 0x3000]);
         // Binding a top level makes it and what it names live.
         assert_eq!(r.bind(0x9000, 9), Some(vec![0x1000]));
         assert_eq!(r.tops_built_since(9), [0x9000]);
