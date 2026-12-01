@@ -2995,10 +2995,10 @@ fn pc_idle_back(at: usize) {
         return;
     }
     let mut gone = PC_IDLE_GONE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(when) = gone.remove(&at) {
-        if crate::host::now_ms() < when + 60_000 {
-            PC_IDLE[2].fetch_add(1, Relaxed);
-        }
+    if let Some(when) = gone.remove(&at)
+        && crate::host::now_ms() < when + 60_000
+    {
+        PC_IDLE[2].fetch_add(1, Relaxed);
     }
 }
 
