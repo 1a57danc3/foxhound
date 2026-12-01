@@ -26,9 +26,11 @@ const KIND_NAMES: [&str; KINDS] = ["occlusion", "binary occlusion", "timestamp",
 /// Where a resolve writes, by the destination buffer's heap: one the
 /// processor reads (read-back, or custom with write-back pages), one only
 /// the card reads (default, custom without CPU pages), an upload heap,
-/// title memory by address, or not known.
-pub(crate) const PLACES: usize = 5;
-const PLACE_NAMES: [&str; PLACES] = ["CPU-read", "card-only", "upload", "title memory", "unknown"];
+/// title memory by address, not known, or a custom heap with write-combined
+/// pages (the processor maps it, slow to read: told apart so that it does
+/// not pass for card-only).
+pub(crate) const PLACES: usize = 6;
+const PLACE_NAMES: [&str; PLACES] = ["CPU-read", "card-only", "upload", "title memory", "unknown", "CPU-mapped write-combined"];
 
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -54,11 +56,13 @@ pub(crate) fn place_index(heap: Option<(u32, u32)>) -> usize {
     const UPLOAD: u32 = 2;
     const READBACK: u32 = 3;
     const CUSTOM: u32 = 4;
+    const WRITE_COMBINE: u32 = 2;
     const WRITE_BACK: u32 = 3;
     match heap {
         None => 3,
         Some((READBACK, _)) => 0,
         Some((CUSTOM, WRITE_BACK)) => 0,
+        Some((CUSTOM, WRITE_COMBINE)) => 5,
         Some((DEFAULT, _)) | Some((CUSTOM, _)) => 1,
         Some((UPLOAD, _)) => 2,
         Some(_) => 4,
@@ -185,6 +189,8 @@ mod tests {
         // Default and custom without CPU pages: the card alone.
         assert_eq!(place_index(Some((1, 0))), 1);
         assert_eq!(place_index(Some((4, 1))), 1);
+        // Custom write-combined: mapped by the processor, apart.
+        assert_eq!(place_index(Some((4, 2))), 5);
         assert_eq!(place_index(Some((2, 0))), 2);
         assert_eq!(place_index(None), 3);
         assert_eq!(place_index(Some((9, 0))), 4);
