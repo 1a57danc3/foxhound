@@ -17,7 +17,9 @@ processor, and the layer stands in for the console platform around it:
 Status: the layer has been developed and tested against one title so far, on NVIDIA RTX cards first. Much of the
 platform is implemented only as far as that title uses it, and many defaults and workarounds were tuned for it.
 Other executables are not expected to run without further work, and parts of the code still describe or patch
-that title's behaviour. Measurements and known faults: [docs/status.md](docs/status.md).
+that title's behaviour. What the engine knows of one title (patch sites, the roles its shaders play) is moving into a
+title profile kept outside this repository; without one, the features that need it are off and the log says so
+(see [docs/status.md](docs/status.md)). Measurements and known faults: [docs/status.md](docs/status.md).
 
 > **This repository contains no game files, code or assets**, and none are distributed with its releases. The layer
 > runs only files you already have the right to use. foxhound is not affiliated with or endorsed by Microsoft/Xbox,

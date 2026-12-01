@@ -38,8 +38,11 @@ What is known to be wrong:
   instant, blocky faces, dark patches on water.
 - **Video textures** shown in bright surroundings are far too dark; which input differs from the console is not
   found yet.
-- **Left out:** two of the tested program's passes, by shader identifier (`VICTORY_LEAVE_OUT`): one smeared blocks
-  of pixels, the other cost 5.6 ms of GPU a frame.
+- **Left out:** two of the tested program's passes are left out when its title profile names them (role
+  `leave_out`): one smeared blocks of pixels, the other cost 5.6 ms of GPU a frame. **Without a title profile they
+  run**, so expect the smeared blocks and a slower frame; `VICTORY_LEAVE_OUT=<16-hex hash>,...` leaves out passes
+  by hash by hand. Other features that need the profile (the light estimate, the bake uploads, the picture without
+  the interface for frame generation, the water fixes' leave-out) are off without one; the log says so once each.
 - **Frame rate:** see above. The launcher's 40 and 60 fps settings tell the program to run faster; the layer does
   not reach them. DLSS Frame Generation shows twice the frames the program renders.
 - **Also reported:** soft surface textures, flicker at the draw distance, objects that load only when near (with
