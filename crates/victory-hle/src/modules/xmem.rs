@@ -2892,8 +2892,10 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // title asking.
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed);
-    // (With the test's figure: at every 64th, to see how often it asks.)
-    if asked.is_multiple_of(if told.is_some() { 64 } else { 1024 }) {
+    // (With the test's figure: at every 64th, to see how often it asks. And
+    // at every doubling of the count, so that a short run shows whether the
+    // title asks once at its start or goes on asking while it streams.)
+    if asked.is_multiple_of(if told.is_some() { 64 } else { 1024 }) || (asked + 1).is_power_of_two() {
         tracing::info!(
             asked = asked + 1,
             which = _which,
