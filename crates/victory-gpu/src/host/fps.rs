@@ -161,7 +161,16 @@ pub(super) struct Overlay {
     changed: bool,
     buffers: Option<Buffers>,
     failed: bool,
+    /// Buffers of an earlier format or scale, with the draw they were let go
+    /// at: lists still in flight may read them, so they go [`RETIRE_AFTER`]
+    /// draws later (they were forgotten, four leaked at every change).
+    retired: Vec<(u64, Buffers)>,
+    draws: u64,
 }
+
+/// Draws after which buffers of an earlier format or scale are let go: more
+/// than the presents that can be in flight.
+const RETIRE_AFTER: u64 = 16;
 
 /// The counter is shown with the launcher's "Statistics on screen" row only
 /// (`VICTORY_FPS_OVERLAY=1`, or `VICTORY_PANEL=1`, which that row sets); off
@@ -181,6 +190,8 @@ impl Overlay {
             changed: true,
             buffers: None,
             failed: false,
+            retired: Vec::new(),
+            draws: 0,
         }
     }
 
@@ -233,6 +244,9 @@ impl Overlay {
         if self.failed || !on() {
             return;
         }
+        self.draws += 1;
+        let now = self.draws;
+        self.retired.retain(|(at, _)| now < at + RETIRE_AFTER);
         let scale = scale(height);
         if self
             .buffers
@@ -240,11 +254,16 @@ impl Overlay {
             .is_none_or(|b| (b.format, b.scale) != (format, scale))
         {
             if let Some(buffers) = self.buffers.take() {
-                std::mem::forget(buffers);
+                self.retired.push((self.draws, buffers));
+            }
+            if colours(format).is_none() {
+                tracing::warn!(format = format.0, "the FPS counter cannot draw into this display format: not shown");
+                self.failed = true;
+                return;
             }
             self.buffers = Buffers::new(host, format, scale);
             if self.buffers.is_none() {
-                tracing::warn!(format = format.0, "could not allocate the FPS overlay");
+                tracing::warn!(format = format.0, "could not allocate the FPS counter's upload buffers: not shown");
                 self.failed = true;
                 return;
             }
@@ -293,11 +312,14 @@ impl Overlay {
             bottom: overlay_height.min(height),
             back: 1,
         };
+        // The statistics panel takes the top left corner: with it shown the
+        // counter goes to the top right (it drew over the panel's lines).
+        let x = if super::panel::shown_now() { width.saturating_sub(overlay_width) } else { 0 };
         // SAFETY: the upload buffer holds a correctly pitched footprint and
         // the destination is in COPY_DEST for this presentation.
         unsafe {
             list.list
-                .CopyTextureRegion(&to, 0, 0, 0, &from, Some(&part))
+                .CopyTextureRegion(&to, x, 0, 0, &from, Some(&part))
         };
     }
 }

@@ -45,6 +45,12 @@ fn shown() -> &'static AtomicBool {
     SHOWN.get_or_init(|| AtomicBool::new(asked()))
 }
 
+/// Whether the panel is on the picture now (the FPS counter keeps out of
+/// its corner).
+pub(super) fn shown_now() -> bool {
+    shown().load(Ordering::Relaxed)
+}
+
 /// F3 was pressed since the last call, with one of our windows in front.
 fn pressed() -> bool {
     static DOWN: AtomicBool = AtomicBool::new(false);
