@@ -243,6 +243,10 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE};
     static FAILED_AT_MS: AtomicU64 = AtomicU64::new(0);
+    // The smallest request refused within that second: a smaller one is
+    // still looked for (one failed search of a large window refused every
+    // search for a second, whatever its size: review finding N2).
+    static FAILED_LEN: AtomicU64 = AtomicU64::new(u64::MAX);
     static FAILURES: AtomicU64 = AtomicU64::new(0);
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     reserve_space();
@@ -252,19 +256,24 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
     let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
     let failed = FAILED_AT_MS.load(Relaxed);
     if failed != 0 && now < failed + 1000 {
-        return None;
+        if len as u64 >= FAILED_LEN.load(Relaxed) {
+            return None;
+        }
+    } else {
+        FAILED_LEN.store(u64::MAX, Relaxed);
     }
     match allocate_in_window(len, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH) {
         Ok(at) => Some(at),
         Err(error) => {
             FAILED_AT_MS.store(now, Relaxed);
+            FAILED_LEN.fetch_min(len as u64, Relaxed);
             let n = FAILURES.fetch_add(1, Relaxed) + 1;
             if n.is_power_of_two() {
                 tracing::warn!(
                     bytes = len,
                     error,
                     times = n,
-                    "no room left below 2^37 for memory shaders read by address; none looked for again for a second"
+                    "no room left below 2^37 for memory shaders read by address; none as large looked for again for a second"
                 );
             }
             None
