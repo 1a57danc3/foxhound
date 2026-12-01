@@ -1536,6 +1536,39 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     found
 }
 
+/// The longest wait, in milliseconds, between two looks at a texture slot whose memory is not
+/// there yet (`VICTORY_TEXTURE_LOOK_MS`; unset: 350; `0`: counted in passes as before, about
+/// four seconds' worth and often 256 frames). After VIctory-Belobug-AMD (eikkapine).
+fn look_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        let ms = match std::env::var("VICTORY_TEXTURE_LOOK_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            Some(0) => return None,
+            Some(ms) => ms,
+            None => 350,
+        };
+        tracing::info!(ms, "texture slots waiting for their memory are looked at at least this often (VICTORY_TEXTURE_LOOK_MS)");
+        Some(ms)
+    })
+}
+
+/// The milliseconds of a frame lately (a mean over the last frames), from the texture pass's
+/// frame number and clock.
+fn frame_ms(frame: u64, now: u64) -> u64 {
+    static LAST: std::sync::Mutex<(u64, u64, f64)> = std::sync::Mutex::new((0, 0, 50.0));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (was_frame, was_ms, mean) = *last;
+    if frame > was_frame {
+        if was_frame != 0 {
+            let each = now.saturating_sub(was_ms) as f64 / (frame - was_frame) as f64;
+            last.2 = mean * 0.9 + each.clamp(1.0, 2000.0) * 0.1;
+        }
+        last.0 = frame;
+        last.1 = now;
+    }
+    (last.2 as u64).max(1)
+}
+
 impl State {
     pub(crate) fn reset(&mut self, pipeline: This) {
         if !self.dynamic.is_empty() {
@@ -3447,7 +3480,14 @@ impl State {
         static PASSED: AtomicU64 = AtomicU64::new(0);
         let now = crate::host::now_ms();
         let took = now.saturating_sub(PASSED.swap(now, Ordering::Relaxed)).max(1);
-        let most = (4000 / took).clamp(16, 256);
+        // (`took` is since the last pass, of any heap and list: several a frame, so the count
+        // was often its most, 256 frames: many seconds at a city's frame rate, while a
+        // texture whose memory had come stayed as it was. By the frame's time now,
+        // `VICTORY_TEXTURE_LOOK_MS`; after VIctory-Belobug-AMD.)
+        let most = match look_ms() {
+            Some(ms) => (ms / frame_ms(frame, now)).clamp(1, 256),
+            None => (4000 / took).clamp(16, 256),
+        };
         // What a table entry of a texture a shader samples says.
         let sampled = UsedResource {
             kind: ResourceType::Srv,
