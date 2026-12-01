@@ -5025,6 +5025,7 @@ impl HostHeap {
         for_draw: bool,
         batch: Option<&mut QueueBatch>,
     ) -> Option<View> {
+        ages::slot(index, self.count, self.sampler);
         if index >= self.count {
             // Diagnostic (NVIDIA heap cap): the highest title slot past the
             // host heap seen so far.
@@ -6382,6 +6383,19 @@ mod ages {
         MADE_BY[class].fetch_add(1, Relaxed);
     }
 
+    /// The highest title view slot written or read through a table since the
+    /// start, and the title's share of the host heap (slots at or past it
+    /// read the null slot): the headroom, on cards whose heap is capped.
+    static HIGHEST: AtomicU64 = AtomicU64::new(0);
+    static SHARE: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn slot(index: u32, share: u32, sampler: bool) {
+        if !sampler && on() {
+            HIGHEST.fetch_max(u64::from(index), Relaxed);
+            SHARE.store(u64::from(share), Relaxed);
+        }
+    }
+
     /// Of "another dimension": (old, new) dimension pairs.
     static PAIRS: std::sync::Mutex<Vec<((u32, u32), u64)>> = std::sync::Mutex::new(Vec::new());
 
@@ -6462,11 +6476,13 @@ mod ages {
         pairs.sort_unstable_by_key(|&(_, n)| std::cmp::Reverse(n));
         let pairs: Vec<String> = pairs.iter().take(8).map(|((a, b), n)| format!("{a}->{b} x{n}")).collect();
         tracing::info!(
-            "texture ages (VICTORY_TEXTURE_AGES), the last 5 s: slots shown after the neutral texture, by frames from their write: {}; neutral texture given, by what the slot showed before: {}; of another dimension, old->new dimension: {}; host copies made: {}",
+            "texture ages (VICTORY_TEXTURE_AGES), the last 5 s: slots shown after the neutral texture, by frames from their write: {}; neutral texture given, by what the slot showed before: {}; of another dimension, old->new dimension: {}; host copies made: {}; highest title view slot since the start {} of a share of {}",
             waited.join(", "),
             before.join(", "),
             if pairs.is_empty() { "none".to_string() } else { pairs.join(", ") },
-            made.join(", ")
+            made.join(", "),
+            HIGHEST.load(Relaxed),
+            SHARE.load(Relaxed)
         );
     }
 
