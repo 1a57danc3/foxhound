@@ -19,8 +19,6 @@ pub mod dstorage;
 #[cfg(windows)]
 pub mod fidelityfx;
 #[cfg(windows)]
-pub mod fidelityfx_pc;
-#[cfg(windows)]
 pub mod files;
 pub mod gameinput;
 pub mod kernel;

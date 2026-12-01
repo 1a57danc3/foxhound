@@ -51,7 +51,7 @@ pub(crate) fn finish_submitted() {
 }
 
 /// The host D3D12 device; `None` without a host GPU. (For a host library that makes its own
-/// objects: AMD's PC FidelityFX upscaler, `victory_hle::modules::fidelityfx_pc`.)
+/// objects.)
 pub fn host_device() -> Option<ID3D12Device> {
     crate::host::host().map(|h| h.device.clone())
 }
