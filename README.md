@@ -190,7 +190,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_NATIVE_ULTRAWIDE` | off (launcher: Resolution 3440) | Series X renders and outputs 3440x1440 (image patched; same 1440p-tall profile, wider) |
 | `VICTORY_SOFT_VIEWS` | `copies` | the program's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
 | `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
-| `VICTORY_CARD_WORDS_KEPT` | `1` | copies whose shader writes stay on the card get only the dwords the program changed, so those writes are not overwritten (`0`: whole pages; `2`: copies of 128 MiB and more too) |
+| `VICTORY_CARD_WORDS_KEPT` | off (`1` turns it on) | copies whose shader writes stay on the card get only the dwords the program changed, so those writes are not overwritten (`0`: whole pages; `2`: copies of 128 MiB and more too) |
 | `VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR` | `0.8`, `1` | estimates of indirect light and of reflections (no ray tracing) |
 | `VICTORY_EARLY_DEPTH` | on | pixel programs keep the console's early depth test |
 | `VICTORY_LOOPS_WAVE` | `1` (in the code) | compute programs that depend on the GPU's waves keep each wave together through their loops (`2`: every compute program, `0`: off); without it some tiled work is dropped on NVIDIA |
@@ -241,8 +241,6 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_LIBRARY_SAVE_BUSY_S` | `180` | how often the pipeline library may be saved while new pipelines keep coming (20: as before) |
 | `VICTORY_SETTINGS_DUMP`, `VICTORY_SETTINGS_SET` | not set | diagnostics: the program's graphics settings written to a file when they change; single fields of them set (hex `offset:value`) |
 | `VICTORY_WC_BAR`, `VICTORY_COPY_BESIDE` | off | measured 2026-11-28 and left off: the first flickers and breaks faces, the second makes textures load late |
-| `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the title's own 30 fps setting patched to a higher rate |
-| `VICTORY_BVH_BUILDER` | off | the title's ray tracing (slow, broken) |
 | `VICTORY_INT_NATIVE` | on | integer bit-field extracts and min/max/med3 are translated to native DXIL operations; `=0` keeps the compare-and-select forms (a translation change: shaders are translated again) |
 | `VICTORY_COPY_WALK_ONCE` | on | a submission walks its lists' copy steps once and looks through held ranges before the published bits; `=0` walks and looks as before |
 | `VICTORY_TEXTURE_ONE_QUERY` | on | a texture's refresh asks the write watch and the guards in one query; `=0` asks each with a list of its own, as before |
