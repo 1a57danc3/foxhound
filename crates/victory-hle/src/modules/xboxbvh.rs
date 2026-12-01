@@ -144,23 +144,34 @@ struct PrebuildInfo {
     update_scratch: u64,
 }
 
+/// A `T` read from `at` through the kernel (`ReadProcessMemory`), which fails where nothing can be
+/// read instead of faulting: the census follows the title's pointers only this way.
+fn read<T: Copy>(at: u64) -> Option<T> {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if at == 0 {
+        return None;
+    }
+    let mut value = std::mem::MaybeUninit::<T>::uninit();
+    // SAFETY: the kernel copies at most `size_of::<T>()` bytes into `value` and fails where there
+    // is nothing to read; `T` is plain data (the DXR structs, words).
+    let ok = unsafe {
+        ReadProcessMemory(GetCurrentProcess(), at as *const _, value.as_mut_ptr().cast(), std::mem::size_of::<T>(), std::ptr::null_mut())
+    };
+    // SAFETY: filled whole by a read that succeeded.
+    (ok != 0).then(|| unsafe { value.assume_init() })
+}
+
 /// What `inputs` describe, for the log: kind (0 top level, 1 bottom level), flags, count and,
 /// for a bottom level given as an array, its first geometry.
 fn describe(inputs: &Inputs) -> String {
     let mut s = format!("kind {} flags {:#x} count {} layout {}", inputs.kind, inputs.flags, inputs.count, inputs.layout);
     if inputs.kind == 1 && inputs.count > 0 && inputs.descs != 0 {
-        // SAFETY: a bottom level's geometry descriptions, as the title passes them (an array, or
-        // an array of pointers to them).
-        let first = unsafe {
-            if inputs.layout == 0 {
-                (inputs.descs as *const GeometryDesc).read_unaligned()
-            } else {
-                let at = (inputs.descs as *const u64).read_unaligned();
-                if at == 0 {
-                    return s;
-                }
-                (at as *const GeometryDesc).read_unaligned()
-            }
+        // A bottom level's geometry descriptions, as the title passes them (an array, or an array
+        // of pointers to them), read only through the kernel.
+        let at = if inputs.layout == 0 { Some(inputs.descs) } else { read::<u64>(inputs.descs) };
+        let Some(first) = at.and_then(read::<GeometryDesc>) else {
+            return s + "; first geometry unreadable";
         };
         s += &format!(
             "; first geometry: kind {} flags {:#x} transform {} index format {} vertex format {} indices {} vertices {} index buffer {:#x} vertex buffer {:#x} stride {}",
@@ -184,18 +195,16 @@ fn words(at: *const c_void, n: usize) -> String {
     if at.is_null() {
         return "null".into();
     }
-    // SAFETY: the start of a description the title passes, at least `n` dwords long (the
-    // smallest the call's types can be).
-    let words: Vec<u32> = (0..n).map(|i| unsafe { (at as *const u32).add(i).read_unaligned() }).collect();
-    words.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" ")
+    (0..n)
+        .map(|i| read::<u32>(at as u64 + 4 * i as u64).map_or_else(|| "????????".to_owned(), |w| format!("{w:08x}")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 extern "system" fn build(this: *mut c_void, list: *mut c_void, desc: *const BuildDesc, posts: u32, post: *const c_void) {
     if let Some(n) = counted(0)
-        && !desc.is_null()
+        && let Some(d) = read::<BuildDesc>(desc as u64)
     {
-        // SAFETY: the title's description.
-        let d = unsafe { desc.read_unaligned() };
         tracing::info!(
             n,
             dest = format_args!("{:#x}", d.dest),
@@ -237,11 +246,8 @@ extern "system" fn prebuild(this: *mut c_void, inputs: *const Inputs, stream: *c
         f(this, inputs, stream, info);
     }
     if let Some(n) = counted(3)
-        && !inputs.is_null()
-        && !info.is_null()
+        && let (Some(i), Some(p)) = (read::<Inputs>(inputs as u64), read::<PrebuildInfo>(info as u64))
     {
-        // SAFETY: the title's inputs, and the information its library just wrote.
-        let (i, p) = unsafe { (inputs.read_unaligned(), info.read_unaligned()) };
         tracing::info!(
             n,
             result = p.result_max,
@@ -256,40 +262,36 @@ extern "system" fn prebuild(this: *mut c_void, inputs: *const Inputs, stream: *c
 
 extern "system" fn rehydrate_batched2(this: *mut c_void, list: *mut c_void, count: u32, descs: *const BuildDesc, sizes: *const u64) -> i32 {
     if let Some(n) = counted(4) {
-        // SAFETY: the first of the title's `count` descriptions.
-        let first = (count > 0 && !descs.is_null()).then(|| unsafe { descs.read_unaligned() });
-        tracing::info!(
-            n,
-            count,
-            first = ?first.map(|d| (format!("{:#x}", d.dest), describe(&d.inputs))),
-            sizes = %words(sizes.cast(), 4),
-            "acceleration-structure census: batched rehydrate (2)"
-        );
+        // (Only the first description's words: what its inputs' union holds for a shipped
+        // structure is what the census is to find out, so nothing is followed.)
+        tracing::info!(n, count, first = %words(descs.cast(), 12), sizes = %words(sizes.cast(), 4), "acceleration-structure census: batched rehydrate (2)");
     }
     type F = extern "system" fn(*mut c_void, *mut c_void, u32, *const BuildDesc, *const u64) -> i32;
-    original::<F>(4).map_or(0, |f| f(this, list, count, descs, sizes))
+    original::<F>(4).map_or_else(unbound, |f| f(this, list, count, descs, sizes))
 }
 
 extern "system" fn rehydrate_batched(this: *mut c_void, list: *mut c_void, count: u32, descs: *const BuildDesc) -> i32 {
     if let Some(n) = counted(5) {
-        // SAFETY: as above.
-        let first = (count > 0 && !descs.is_null()).then(|| unsafe { descs.read_unaligned() });
-        tracing::info!(n, count, first = ?first.map(|d| (format!("{:#x}", d.dest), describe(&d.inputs))), "acceleration-structure census: batched rehydrate");
+        tracing::info!(n, count, first = %words(descs.cast(), 12), "acceleration-structure census: batched rehydrate");
     }
     type F = extern "system" fn(*mut c_void, *mut c_void, u32, *const BuildDesc) -> i32;
-    original::<F>(5).map_or(0, |f| f(this, list, count, descs))
+    original::<F>(5).map_or_else(unbound, |f| f(this, list, count, descs))
 }
 
 extern "system" fn rehydrate(this: *mut c_void, device: *mut c_void, desc: *const BuildDesc) -> i32 {
-    if let Some(n) = counted(6)
-        && !desc.is_null()
-    {
-        // SAFETY: the title's description.
-        let d = unsafe { desc.read_unaligned() };
-        tracing::info!(n, dest = format_args!("{:#x}", d.dest), "acceleration-structure census: rehydrate (on the device, no list): {}", describe(&d.inputs));
+    if let Some(n) = counted(6) {
+        tracing::info!(n, desc = %words(desc.cast(), 12), "acceleration-structure census: rehydrate (on the device, no list)");
     }
     type F = extern "system" fn(*mut c_void, *mut c_void, *const BuildDesc) -> i32;
-    original::<F>(6).map_or(0, |f| f(this, device, desc))
+    original::<F>(6).map_or_else(unbound, |f| f(this, device, desc))
+}
+
+/// What a rehydrate answers if the title's own function were not bound: a failure (said once),
+/// never success, so the title does not trace a structure nobody unpacked.
+fn unbound() -> i32 {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| tracing::error!("acceleration-structure census: a rehydrate with the title's own function not bound: failed"));
+    0x8000_4005_u32 as i32
 }
 
 /// For the five-second line: calls of each kind so far (build, batched build, copy, prebuild,
