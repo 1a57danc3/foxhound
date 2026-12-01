@@ -89,6 +89,8 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_BUILDER",
             // Whether an image descriptor's synthesized words tell a null view from a bound one.
             "VICTORY_NULL_VIEW",
+            // Whether loops whose trip count the program fixes run past the stage's cap.
+            "VICTORY_LOOP_TRIPS",
             // Whether NaN and infinity are taken out of colour exports and typed image stores.
             "VICTORY_NAN_GUARD",
             "VICTORY_LDS_LOOP_ATOMICS",
