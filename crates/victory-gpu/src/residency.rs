@@ -473,6 +473,14 @@ pub(crate) fn pressured() -> bool {
     PRESSURED.load(Ordering::Relaxed)
 }
 
+/// True when commit is close to running out: 4 GiB or less of it left, or
+/// [`critical_commit`]. Not "host memory pressure" ([`pressured`]), which a
+/// PC of 32 GB is under for all of play; for caches whose absence costs
+/// time on every frame (`shadow::snapshot_pool_cap`, `ahead`).
+pub(crate) fn commit_close() -> bool {
+    sample_commit(crate::host::coarse_ms()) <= 4 * GIB || critical_commit()
+}
+
 /// True when OS commit headroom is critically low (< 1.5 GiB) or an allocation
 /// just failed with `E_OUTOFMEMORY`, requiring emergency throttling.
 pub(crate) fn critical_commit() -> bool {

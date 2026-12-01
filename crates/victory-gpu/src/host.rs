@@ -466,6 +466,8 @@ fn sweep() {
         // memory free). Critically short of commit, all go as before.
         trim_spare_chunks(if crate::residency::critical_commit() { 0 } else { spare_warm() });
         crate::texback::trim_pool();
+        // (To 16 MiB of snapshot buffers, none when commit is critical.)
+        crate::shadow::trim_snapshot_pool();
     }
     crate::pool::room(host().and_then(|h| h.video_memory()));
     crate::pipeline::trim_library();
