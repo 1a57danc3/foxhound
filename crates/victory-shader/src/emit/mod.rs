@@ -620,6 +620,7 @@ pub fn mesh_output_bytes(dxil: &[u8]) -> Option<u32> {
 mod lift;
 #[allow(dead_code)] // (called by nothing yet: the lifting stage of hardware ray tracing)
 mod rayquery;
+mod rayquery_candidates;
 mod trace_census;
 mod profile_roles;
 mod water_light_writers;
