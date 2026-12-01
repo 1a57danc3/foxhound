@@ -995,6 +995,8 @@ fn record_aside(work: Record) -> AsideRecording {
                     work.run();
                     drop(work);
                     told.done = true;
+                    // Its drop tells the submission the recording ended (`Told`).
+                    drop(told);
                 }
             })
             .ok()

@@ -60,11 +60,6 @@ pub(in crate::emit) fn forget_program() {
     OCCLUSION.set(false);
 }
 
-/// The start of the shadow-ray programs' name in the title's shader container, as its length and
-/// FNV-1a hash (no names of the title are in this repository); it begins with the compute prefix
-/// `CS_`. It covers every variant of those programs.
-const SHADOW_RAYS: (usize, u64) = (0, 0); // (the programs' name is the title profile's: none in this tree)
-
 /// Whether a program's rays are shadow rays that are to answer as occluded: a program of that
 /// name, while the structure builder is off. Such a program marks a ray occluded only when its
 /// walk ends on a triangle (it writes the ray's entry on a hit and leaves it as it was
@@ -75,16 +70,10 @@ const SHADOW_RAYS: (usize, u64) = (0, 0); // (the programs' name is the title pr
 /// the structures' memory holds. After VIctory-NVIDIA 8e53c2c5 (Stas Darevskiy,
 /// GPL-3.0-or-later, as this).
 pub(in crate::emit) fn occlusion_program(container: &[u8]) -> bool {
-    fn fnv1a(bytes: &[u8]) -> u64 {
-        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
-    }
-    let (len, hash) = SHADOW_RAYS;
+    // (The programs' name is the title profile's, role `shadow_rays`: none in this tree.)
     !shadow_rays_lit()
         && !structures_built()
-        && (super::profile_roles::named_in(container, super::profile_roles::SHADOW_RAYS)
-            || container.windows(3).enumerate().any(|(at, w)| {
-                w == b"CS_" && container.get(at..at + len).is_some_and(|name| fnv1a(name) == hash)
-            }))
+        && super::super::profile_roles::named_in(container, super::super::profile_roles::SHADOW_RAYS)
 }
 
 /// `VICTORY_SHADOW_RAYS_LIT=1`: shadow rays are tested as other rays are while the structures
