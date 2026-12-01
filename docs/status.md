@@ -4,7 +4,7 @@ What has been measured, what is known to be wrong, and what changed recently. Th
 
 ## Measured
 
-Tested on one PC: Windows 11, Ryzen 7 7800X3D, 32 GB RAM, **RTX 4070 SUPER 12 GB**, NVMe SSD; Series X profile,
+Tested on a 12 GB RTX card with 32 GB RAM (Windows 11, an SSD); Series X profile,
 2560x1440 output, DLSS Quality, no Frame Generation, every pipeline compiled before the run (a second start, not
 a first). The program tested runs at a fixed 30 fps (33.3 ms a frame).
 
@@ -19,10 +19,9 @@ Later releases were measured in shorter runs (6 to 10 minutes, and 80-second run
 their frame times matched these within the runs' scatter. A scene cut still costs single long frames (in one
 80-second run, 150 of 2,487 frames over 50 ms after the first cut, the cut itself one frame of 3.3 s).
 
-**It is not a stable 30 fps yet.** Where the frame rate falls, the card is idle a third of the time: one thread
-of the layer (it prepares and submits every frame's work) is the limit, and in heavy frames most of its time
-goes to copying the program's changed buffers (17 to 25 ms a frame at 8,000 draws). That is the work ahead; 60 fps
-needs the same thread at half of what it costs in the lightest frames today (26 ms).
+**It is not a stable 30 fps yet.** Both sides hold frames back. The layer's submitting thread prepares every
+frame's work, and in heavy frames copying the program's changed buffers has cost it 17 to 25 ms a frame; in the
+latest runs the card is the limit, and that thread waits 14 to 17 ms a frame for it. Both are the work ahead.
 
 What is known to be wrong:
 
@@ -49,7 +48,7 @@ What is known to be wrong:
   (Lossless Scaling) see uneven frame times.
 
 Still open: dark patches on some surfaces; 8 GB cards run short of memory (issue #68); in dense frames the frame
-rate drops into the mid 20s on the test PC.
+rate drops into the mid 20s on a 12 GB card.
 
 ## Recent changes
 
@@ -108,13 +107,11 @@ measurements. In short, since the first public build:
 
 ## Frame rates reported by testers
 
-One CPU thread of the layer limits the frame rate most of the time, so a CPU with
-fast cores and a large cache matters more than the GPU. Reports from the first public build (not measured by us):
+Both the processor and the card set the frame rate. Reports from the first public build (not measured by us):
 
 | GPU | CPU | RAM | Reported |
 |---|---|---|---|
 | RTX 4070 Ti | Ryzen 7 9800X3D | 48 GB | "nice frames", playable |
-| RTX 4070 SUPER | Ryzen 7 7800X3D | 32 GB | 30 fps (this is the PC it is tuned on) |
 | RTX 4070 SUPER | Ryzen 7 5800X3D | 32 GB DDR4 | about 30 fps, frequent stutter |
 | RTX 4070 SUPER | Core i5-12600KF | 32 GB DDR4 | 10-15 fps at first, 30 later |
 | RTX 4090 | not given | 64 GB | below 30 half of the time, some stutter |

@@ -30,10 +30,10 @@ that title's behaviour. Measurements and known faults: [docs/status.md](docs/sta
 | | |
 |---|---|
 | Windows | **Windows 11**, or **Windows 10** 22H2 with Microsoft's newer Direct3D 12 runtime (the launcher offers to fetch it: see *Troubleshooting*). Linux with Proton or Wine: see *Troubleshooting*; not tested by us |
-| Graphics card | Direct3D 12 with Shader Model 6.6 and mesh shaders. **NVIDIA GeForce RTX**: what it is developed and tested on (RTX 4070 SUPER 12 GB); DLSS needs an RTX card, DLSS frame generation RTX 40 or later. **AMD Radeon**: runs; the defaults are chosen for NVIDIA, so expect more faults; FSR takes DLSS's place. **Intel Arc**: not tested by us |
+| Graphics card | Direct3D 12 with Shader Model 6.6 and mesh shaders. **NVIDIA GeForce RTX**: what it is developed and tested on (a 12 GB RTX card); DLSS needs an RTX card, DLSS frame generation RTX 40 or later. **AMD Radeon**: runs; the defaults are chosen for NVIDIA, so expect more faults; FSR takes DLSS's place. **Intel Arc**: not tested by us |
 | Driver | a current one. The layer asks for no particular version; for DLSS, Streamline checks the driver and the log says what it needs (with hardware-accelerated GPU scheduling on for frame generation) |
-| RAM | **32 GB recommended, 16 GB minimum** (the launcher then picks the lighter Series S profile). RAM and page file together at least **52 GB**, or a page file that Windows manages (the default): the test PC commits about 48 GB |
-| CPU | x64 with AVX2. One thread of the layer limits the frame rate most of the time: fast cores and a large cache matter more than the card |
+| RAM | **32 GB recommended, 16 GB minimum** (the launcher then picks the lighter Series S profile). RAM and page file together at least **52 GB**, or a page file that Windows manages (the default): a run commits about 48 GB |
+| CPU | x64 with AVX2. Both the processor and the card set the frame rate: the layer prepares each frame's work on the processor, and the card has to draw it |
 | Disk | an SSD, and about **10 GB free** for the caches (translated shaders and compiled pipelines; the launcher's "Cache folder" row moves them) |
 
 ## Quick start
@@ -53,9 +53,11 @@ No tools and no build: about 10 minutes.
    the launcher press the button in the **Streamline folder** row and choose the unpacked folder (or its `bin\x64`).
    A folder named `streamline` beside `Foxhound.exe` is found without asking. Until then DLSS is greyed out.
 5. **For FSR (any card):** download AMD's [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases)
-   (2.x) and copy its signed DLLs into a folder named `fidelityfx` beside `victory.exe` (or set
-   `VICTORY_FIDELITYFX_DIR`): `amd_fidelityfx_upscaler_dx12.dll` for FSR upscaling, `amd_fidelityfx_loader_dx12.dll`
-   and `amd_fidelityfx_framegeneration_dx12.dll` for FSR frame generation. There is no launcher row for it yet.
+   (2.x), unpack it anywhere, and in the launcher press the button in the **FidelityFX folder** row and choose the
+   unpacked SDK folder. A folder named `fidelityfx` beside `Foxhound.exe` is found without asking. The DLLs used are
+   AMD's signed `amd_fidelityfx_upscaler_dx12.dll` (FSR upscaling), `amd_fidelityfx_loader_dx12.dll` and
+   `amd_fidelityfx_framegeneration_dx12.dll` (FSR frame generation). Without the launcher, put them in a folder named
+   `fidelityfx` beside `victory.exe`, or name their folder in `VICTORY_FIDELITYFX_DIR`.
 6. **Choose your settings** (see *Recommended settings* and *Upscaling and frame generation*) and press **Play**.
 7. **The "Getting ready" window** comes up before the first start and after updates: it translates the program's
    shaders (a few minutes, once per version of foxhound and set of switches) and compiles the pipelines earlier runs
@@ -79,7 +81,7 @@ others follow the button's rules and testers' reports (see [docs/status.md](docs
 |---|---|---|---|
 | 6 GB | Series S profile, DLSS Performance (or FSR) | Series S profile, DLSS Performance (or FSR) | rules; a 6 GB limit on the test card ran Series S, DLSS Quality and frame generation at a median 27.9 fps |
 | 8 GB | Series S profile, DLSS Performance (or FSR) | Series S profile, DLSS Performance (or FSR) | rules; testers report memory running short (issue #68) |
-| 12 GB | Series S profile (too little RAM for Series X) | **Series X profile at 1440p, DLSS Balanced** | **measured here** (RTX 4070 SUPER 12 GB, 32 GB RAM) |
+| 12 GB | Series S profile (too little RAM for Series X) | **Series X profile at 1440p, DLSS Balanced** | **measured here** (a 12 GB RTX card, 32 GB RAM) |
 | 16 GB and more | Series S profile | Series X profile at 1440p, DLSS Balanced; 4K on a 4K monitor (16 GB: Performance); 20 GB and more: DLSS Quality | rules |
 
 - **Frame rate:** 30 fps, the program's own. The 40 and 60 fps settings are experimental: they ask the program to
@@ -104,7 +106,7 @@ others follow the button's rules and testers' reports (see [docs/status.md](docs
 - **FSR frame generation (2x):** any card, but it **needs an upscaler of ours: DLSS (not DLAA) or FSR upscaling.**
   Without one the program runs its own upscaler beside frame generation, which stopped on its own check in tests, so
   the layer keeps FSR frame generation off and the launcher asks to turn FSR upscaling on.
-- With FSR or Lossless Scaling frame generation, DLSS Quality and DLAA froze the development PC and Balanced did not;
+- With FSR or Lossless Scaling frame generation, DLSS Quality and DLAA froze a test PC and Balanced did not;
   the launcher offers Balanced.
 - Frame generation shows more frames than the program renders; it does not make the program itself faster. More in
   [docs/dlss.md](docs/dlss.md) and [docs/multi-frame-generation.md](docs/multi-frame-generation.md).
@@ -142,7 +144,7 @@ others follow the button's rules and testers' reports (see [docs/status.md](docs
 - **Very wide monitors.** In fullscreen the picture keeps its shape with black bars when the monitor's shape differs.
   3440x1440 has its own setting that fills the screen. If the picture stays black at a very wide resolution, try
   "borderless window", or `VICTORY_FIT_BARS=0` (no bars), and report it with the log.
-- **10 to 15 fps on a card like the test PC's.** Judge the second start; start through the launcher (it sets the
+- **10 to 15 fps on a 12 GB card or better.** Judge the second start; start through the launcher (it sets the
   switches that make this fork fast); under 32 GB of RAM or 12 GB of video memory choose the Series S profile.
 - **Everything runs in slow motion.** A program that advances its world by a fixed step per frame runs slower than
   real time below its frame rate.
