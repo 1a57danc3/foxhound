@@ -2800,10 +2800,26 @@ pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
 /// memory held that value before; whole pages get that one right. Neither
 /// rule knows who wrote last. [`send_changed`] for every copy lost a room's
 /// light and its geometry once.
-fn card_words_kept() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_WORDS_KEPT").is_some_and(|v| v == "1"))
+///
+/// `1`: copies under [`WORDS_KEPT_LARGEST`] alone; `2`: every such copy. The
+/// largest copy written so is a heap of the title's that skinning passes
+/// write through one view with no known bound: the counter case above would
+/// show on characters there, worse than what it cures.
+fn card_words_kept(len: u64) -> bool {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    match *ON.get_or_init(|| match std::env::var("VICTORY_CARD_WORDS_KEPT").as_deref().map(str::trim) {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    }) {
+        1 => len < WORDS_KEPT_LARGEST,
+        2 => true,
+        _ => false,
+    }
 }
+
+/// The size from which a copy is left out by `VICTORY_CARD_WORDS_KEPT=1`.
+const WORDS_KEPT_LARGEST: u64 = 128 << 20;
 
 /// Copies marked by [`Shadow::keep_card_words`] since the start; and since
 /// the last frame-rate line, of the pages taken into them: bytes compared,
@@ -5175,7 +5191,7 @@ impl Shadow {
     /// the card's memory goes up by the dwords the title changes from here
     /// on, as with [`Shadow::keep_stores`]; counted once.
     pub(crate) fn keep_card_words(&self) {
-        if self.card.is_some() && card_words_kept() && !self.words_kept.swap(true, Ordering::Relaxed) {
+        if self.card.is_some() && card_words_kept(self.len) && !self.words_kept.swap(true, Ordering::Relaxed) {
             self.changes_only.store(true, Ordering::Relaxed);
             WORDS_KEPT[0].fetch_add(1, Ordering::Relaxed);
         }
