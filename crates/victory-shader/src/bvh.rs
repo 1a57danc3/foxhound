@@ -127,7 +127,22 @@ pub fn intersect(words: &[u32; 28], kind: u32, ray: &Ray, sort: bool) -> [u32; 4
         4 => boxes(&children(words), &boxes16(words), ray, sort),
         5 => boxes(&children(words), &boxes32(words), ray, sort),
         k @ 0..=3 => triangle(&triangle_vertices(words, k), ray).map(f32::to_bits),
-        _ => MISS.map(f32::to_bits),
+        _ => user_node(),
+    }
+}
+
+/// What the instruction returns for an instance or a procedural node (kinds 6 and 7): all ones in
+/// the four dwords, as the hardware answers (AMD GPURT IntersectCommon.hlsl: "User defined node.
+/// HW returns -1"); a traversal tells such a node by that answer and handles it itself (an
+/// instance: the ray goes into the object's own structure). After bigsplash 424090e0
+/// (SloppyBro). `VICTORY_USER_NODE=miss`: a triangle miss, as before; it is part of the
+/// translation (the shader cache keys on it).
+pub fn user_node() -> [u32; 4] {
+    static MISSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *MISSED.get_or_init(|| std::env::var("VICTORY_USER_NODE").is_ok_and(|v| v.trim() == "miss")) {
+        MISS.map(f32::to_bits)
+    } else {
+        [u32::MAX; 4]
     }
 }
 
@@ -664,11 +679,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn instances_and_procedural_nodes_return_a_triangle_miss() {
+    fn instances_and_procedural_nodes_return_all_ones() {
         let node = triangles(&TRIANGLE, 9);
         let ray = Ray::new([0.0; 3], [0.0, 0.0, 1.0], 100.0);
         for k in [6, 7] {
-            assert_eq!(intersect(&node, k, &ray, true), MISS.map(f32::to_bits));
+            assert_eq!(intersect(&node, k, &ray, true), [u32::MAX; 4]);
         }
     }
 

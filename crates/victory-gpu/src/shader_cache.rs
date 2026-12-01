@@ -81,6 +81,8 @@ fn build() -> [u8; 32] {
             // Whether shadow rays answer as occluded while no structures are built, and whether
             // they are built.
             "VICTORY_SHADOW_RAYS_LIT",
+            // What an instance or procedural node test answers.
+            "VICTORY_USER_NODE",
             "VICTORY_WAVE_WIDE_REFUSED",
             "VICTORY_BVH_BUILDER",
             // Whether an image descriptor's synthesized words tell a null view from a bound one.
