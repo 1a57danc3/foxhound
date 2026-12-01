@@ -4420,6 +4420,20 @@ impl<'a> Lower<'a> {
         self.as_float(r)
     }
 
+    /// A bit reversal (`code` 30) or a bit count (31) of the 32-bit `a`. On an AMD host one of a
+    /// constant is folded here: AMD's compiler (RDNA4) folds a reversal of a constant's bit count
+    /// wrongly (`Bfrev(Countbits(K))` as `Bfrev(n) | n`), so it never sees that pattern. Other
+    /// hosts emit it as before, so their translations stay. After xcl e5aa419b3 (Diskuss;
+    /// GPL-3.0-or-later).
+    fn bits(&mut self, c: usize, code: u32, a: V) -> V {
+        if host_is_amd() && let Some(x) = self.s.m.int_value(a) {
+            let x = x as u32;
+            return self.s.m.i32(if code == 30 { x.reverse_bits() } else { x.count_ones() });
+        }
+        let (name, i32t) = (if code == 30 { "unary.i32" } else { "unaryBits.i32" }, self.s.t.i32);
+        self.s.op(c, name, Attr::ReadNone, i32t, code, &[a])
+    }
+
     fn as_float(&mut self, x: V) -> V {
         self.s.m.cast(self.cur, Cast::Bitcast, x, self.s.t.f32)
     }
@@ -6912,13 +6926,8 @@ impl<'a> Lower<'a> {
                 }
                 "s_bcnt1_i32_b64" => {
                     let (a, b) = (half(self, 0, 0)?, half(self, 0, 1)?);
-                    let i32t = self.s.t.i32;
-                    let na = self
-                        .s
-                        .op(c, "unaryBits.i32", Attr::ReadNone, i32t, 31, &[a]);
-                    let nb = self
-                        .s
-                        .op(c, "unaryBits.i32", Attr::ReadNone, i32t, 31, &[b]);
+                    let na = self.bits(c, 31, a);
+                    let nb = self.bits(c, 31, b);
                     let r = self.s.m.bin(c, Bin::Add, na, nb);
                     self.set(lo, Val::I32(r));
                     let z = self.s.m.i32(0);
@@ -7046,9 +7055,7 @@ impl<'a> Lower<'a> {
             }
             "s_brev_b32" => {
                 let a = src32(self, 0)?;
-                let r = self
-                    .s
-                    .op(c, "unary.i32", Attr::ReadNone, self.s.t.i32, 30, &[a]);
+                let r = self.bits(c, 30, a);
                 (r, None)
             }
             "s_not_b32" => {
@@ -11228,14 +11235,11 @@ impl<'a> Lower<'a> {
             }
             "v_bfrev_b32" => {
                 let a = s(self, 0)?;
-                self.s
-                    .op(c, "unary.i32", Attr::ReadNone, self.s.t.i32, 30, &[a])
+                self.bits(c, 30, a)
             }
             "v_bcnt_u32_b32" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
-                let n = self
-                    .s
-                    .op(c, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, 31, &[a]);
+                let n = self.bits(c, 31, a);
                 self.s.m.bin(c, Bin::Add, n, b)
             }
             "v_mad_u32_u24" | "v_mad_i32_i24" => {
