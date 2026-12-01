@@ -349,6 +349,9 @@ fn sharpness() -> Option<f32> {
     })
 }
 
+/// FFX_UPSCALE_ENABLE_DEBUG_CHECKING | FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION.
+const DEBUG_FLAGS: u32 = 1 << 7 | 1 << 9;
+
 /// The PC upscaler's context for the title's `title_context`, made (again)
 /// for `camera`'s output and flags.
 fn context_for<'a>(ffx: &Ffx, s: &'a mut State, device: &ID3D12Device, title_context: usize, camera: &plan::Camera) -> Result<&'a mut Made, String> {
@@ -367,7 +370,10 @@ fn context_for<'a>(ffx: &Ffx, s: &'a mut State, device: &ID3D12Device, title_con
         backend.header.next = &raw mut version.header;
         let mut create = CreateUpscale {
             header: Header::new(CREATE_UPSCALE),
-            flags: camera.flags,
+            // The title's flags, less AMD's debug checking (bit 7) and debug visualisation
+            // (bit 9; ffx_upscale.h of SDK 2.4.0): no message callback is given, and neither
+            // belongs in play.
+            flags: camera.flags & !DEBUG_FLAGS,
             max_render,
             max_output: camera.output,
             message: std::ptr::null(),
