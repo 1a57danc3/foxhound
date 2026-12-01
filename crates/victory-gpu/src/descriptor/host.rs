@@ -4831,7 +4831,12 @@ impl HostHeap {
             // `resource::hosted`): the slot is not counted as made from its record, or it
             // would show nothing until the title wrote it again. It waits for the texture as
             // one written outside a draw does, and shows what such a slot shows meanwhile.
-            let open = if later || has_view || self.sampler { None } else { view.waiting_texture() };
+            let open = if later || has_view || self.sampler {
+                None
+            } else {
+                // (A placed view: its texture object's.)
+                view.waiting_texture().or_else(|| placed_texture(&view).and_then(|v| v.waiting_texture()))
+            };
             if open.is_some() {
                 self.made.set(index, 0);
             }
