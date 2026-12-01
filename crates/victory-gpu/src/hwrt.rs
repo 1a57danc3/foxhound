@@ -529,8 +529,13 @@ pub(crate) fn bind_top(list: &crate::host::HostList, console: u64) -> Option<u64
     if !enabled() {
         return None;
     }
-    let names = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bind(console, crate::frame::current())?;
-    rec::keep_named(list, console, &names)
+    // The registry held across the keeping (lock order registry, then hosts, as eviction takes
+    // them): nothing moves a named bottom level between "not stale" and its buffer kept.
+    let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let names = registry.bind(console, crate::frame::current())?;
+    let gpu = rec::keep_named(list, console, &names);
+    drop(registry);
+    gpu
 }
 
 /// Bottom levels evicted since the start (for the five-second line).
