@@ -553,6 +553,7 @@ namespace Foxhound
             "VICTORY_HID_PADS", "VICTORY_FRAMEGEN_RESERVE_MB", "VICTORY_PANEL", "VICTORY_MEMORY_MAP", "VICTORY_DLSS_SHED",
             "VICTORY_SPARE_WARM_MB", "VICTORY_LOW_SPARE_MB", "VICTORY_TITLE_SPARE_MB",
             "VICTORY_NEUTRAL_PENDING",
+            "VICTORY_AMBIENT_FILTER",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
