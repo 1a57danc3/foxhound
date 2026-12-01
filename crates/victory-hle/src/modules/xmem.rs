@@ -603,6 +603,9 @@ struct Section {
     window: std::sync::OnceLock<usize>,
     /// A bit per page: committed, as far as [`Section::window`] asked.
     committed: Box<[std::sync::atomic::AtomicU64]>,
+    /// The temporary file behind it (`VICTORY_FILE_PHYSICAL=1`): kept open
+    /// while the section lives, deleted when closed.
+    backing: Option<std::fs::File>,
 }
 
 impl Section {
@@ -642,7 +645,7 @@ impl Section {
             if run == 0 {
                 continue; // another worker committed it meanwhile
             }
-            if !commit(base + page * PAGE, run * PAGE) {
+            if !commit(base + page * PAGE, run * PAGE, self.backing.is_some()) {
                 return None;
             }
             for p in page..page + run {
@@ -670,7 +673,7 @@ impl Section {
         if lean() && done() {
             return true;
         }
-        if !counted(Call::Commit, || commit(base, len)) {
+        if !counted(Call::Commit, || commit(base, len, self.backing.is_some())) {
             return false;
         }
         for p in pages {
@@ -947,20 +950,97 @@ fn page_table_mut() -> RwLockWriteGuard<'static, Pages> {
     PAGES.write().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `count` is in and out (pages wanted, pages given); all or nothing here.
-pub extern "system" fn XMemAllocatePhysicalPages(
-    flags: u64,
-    count: *mut usize,
-    pages: *mut usize,
-) -> BOOL {
-    if count.is_null() || pages.is_null() {
-        return 0;
+/// Whether the title's physical pages are a temporary file's
+/// (`VICTORY_FILE_PHYSICAL=1`; off unless set) instead of the pagefile's.
+///
+/// A pagefile-backed section is charged to the system's commit as its pages
+/// are committed: the title's 6.1 GiB of physical pages, beside the card's
+/// heaps (charged whole) and the layer's copies, took a 32 GB PC to 24 GB
+/// committed from the world on, and PCs of 16 GB to the commit limit. A
+/// file's pages are charged to no commit: under pressure they go to the
+/// file and come back from it. The file is made temporary (the system keeps
+/// its pages in memory and writes them out only when it must) and deleted
+/// when the section is closed. Its directory: `VICTORY_FILE_PHYSICAL_DIR`,
+/// else the user's local application data. It needs that much free disk.
+/// After VIctory-Belobug-AMD (eikkapine), whose figure was 4.7 to 6 GiB less
+/// commit on 16 GB PCs.
+fn file_physical() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        let on = std::env::var_os("VICTORY_FILE_PHYSICAL").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                dir = %file_physical_dir().display(),
+                "the title's physical pages are a temporary file's (VICTORY_FILE_PHYSICAL=1)"
+            );
+        }
+        on
+    });
+    *ON
+}
+
+/// Where the files of [`file_physical`] go.
+fn file_physical_dir() -> std::path::PathBuf {
+    std::env::var_os("VICTORY_FILE_PHYSICAL_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|base| std::path::PathBuf::from(base).join("victory").join("physical")))
+        .or_else(|| std::env::var_os("TEMP").map(std::path::PathBuf::from))
+        .unwrap_or_default()
+}
+
+/// A section of `size` bytes for physical pages, and the file behind it
+/// ([`file_physical`]); a null handle if none could be made.
+fn physical_section(size: usize) -> (HANDLE, Option<std::fs::File>) {
+    if file_physical() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
+        const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = file_physical_dir();
+        let path = dir.join(format!("physical-{}-{}.bin", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let file = std::fs::create_dir_all(&dir).and_then(|()| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .attributes(FILE_ATTRIBUTE_TEMPORARY)
+                .share_mode(FILE_SHARE_DELETE)
+                .open(&path)
+        });
+        match file.and_then(|file| file.set_len(size as u64).map(|()| file)) {
+            Ok(file) => {
+                // SAFETY: a file of ours, open while the section lives.
+                let handle = unsafe {
+                    CreateFileMappingW(
+                        file.as_raw_handle() as HANDLE,
+                        std::ptr::null(),
+                        PAGE_READWRITE,
+                        (size as u64 >> 32) as u32,
+                        size as u32,
+                        std::ptr::null(),
+                    )
+                };
+                if !handle.is_null() {
+                    return (handle, Some(file));
+                }
+                tracing::warn!(
+                    mb = size >> 20,
+                    error = %std::io::Error::last_os_error(),
+                    "a file's section for physical pages was not made: the pagefile's (VICTORY_FILE_PHYSICAL)"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    mb = size >> 20,
+                    %error,
+                    path = %path.display(),
+                    "no file for physical pages: the pagefile's (VICTORY_FILE_PHYSICAL)"
+                );
+            }
+        }
     }
-    // SAFETY: checked non-null.
-    let n = unsafe { *count };
-    let Some(size) = n.checked_mul(PAGE).filter(|&s| s > 0) else {
-        return 0;
-    };
     // A pagefile-backed section of `size` bytes, its pages committed when
     // first mapped or written (`commit`): the title asks for 6.1
     // GiB at once, which a busy host often cannot commit (error 1450).
@@ -979,6 +1059,24 @@ pub extern "system" fn XMemAllocatePhysicalPages(
             std::ptr::null(),
         )
     };
+    (handle, None)
+}
+
+/// `count` is in and out (pages wanted, pages given); all or nothing here.
+pub extern "system" fn XMemAllocatePhysicalPages(
+    flags: u64,
+    count: *mut usize,
+    pages: *mut usize,
+) -> BOOL {
+    if count.is_null() || pages.is_null() {
+        return 0;
+    }
+    // SAFETY: checked non-null.
+    let n = unsafe { *count };
+    let Some(size) = n.checked_mul(PAGE).filter(|&s| s > 0) else {
+        return 0;
+    };
+    let (handle, backing) = physical_section(size);
     if handle.is_null() {
         let error = std::io::Error::last_os_error();
         refused("pages");
@@ -994,12 +1092,13 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     );
     // For the GPU side's in-place census: only a committed section can be
     // opened as a host heap.
-    victory_gpu::title_memory_section(handle as usize, size as u64, on_wine());
+    victory_gpu::title_memory_section(handle as usize, size as u64, on_wine() || backing.is_some());
     let section = Arc::new(Section {
         handle,
         pages: n,
         window: std::sync::OnceLock::new(),
         committed: (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
+        backing,
     });
     let mut table = page_table_mut();
     let first = table.next_page;
@@ -1079,7 +1178,7 @@ impl View {
             return None;
         }
         let view = View { at, len };
-        if !commit(at.Value as usize, len) {
+        if !commit(at.Value as usize, len, slice.section.backing.is_some()) {
             tracing::warn!(error = %std::io::Error::last_os_error(), n, "physical pages not committed for a write");
             return None;
         }
@@ -2321,9 +2420,9 @@ fn show_as(base: usize, len: usize, slice: &Slice, own: bool, quiet: bool) -> bo
 }
 
 /// Commits the section pages a view shows (once per page, whichever view).
-fn commit(base: usize, len: usize) -> bool {
-    if on_wine() {
-        return true; // sections are committed whole there
+fn commit(base: usize, len: usize, file_backed: bool) -> bool {
+    if on_wine() || file_backed {
+        return true; // sections are committed whole there, as a file's are
     }
     // SAFETY: `[base, base + len)` is a view of a reserved section.
     if !unsafe { VirtualAlloc(base as *const c_void, len, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
