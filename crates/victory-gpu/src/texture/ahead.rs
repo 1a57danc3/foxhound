@@ -162,12 +162,14 @@ pub(crate) fn busy() -> bool {
     BYTES.load(Relaxed) >= most()
 }
 
-/// Waits until [`busy`] is not, or until `until`; whether it is not.
+/// Waits until [`busy`] is not, or until `until`, or until a list wants the
+/// texture pass (`crate::host::aside::TEXTURE_PASS_WANTED`: the pass beside
+/// the lists must not keep it waiting); whether it is not busy.
 pub(crate) fn wait_room(until: std::time::Instant) -> bool {
     let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
     while busy() {
         let now = std::time::Instant::now();
-        if now >= until {
+        if now >= until || crate::host::aside::TEXTURE_PASS_WANTED.load(std::sync::atomic::Ordering::SeqCst) > 0 {
             return false;
         }
         let wait = (until - now).min(std::time::Duration::from_millis(5));

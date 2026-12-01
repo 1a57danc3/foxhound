@@ -1271,6 +1271,16 @@ fn handed_ms() -> u64 {
     })
 }
 
+/// Milliseconds a frame of the texture pass beside the lists, a time of
+/// its own in place of the frame pass's (`VICTORY_TEXTURES_ASIDE_MS`; unset:
+/// the frame pass's, with `VICTORY_TEXSPK_PASS_MS`'s cap, so it uploads no
+/// more a frame than the lists did, and no list waits for it). Set, a pair
+/// shows what more upload time a frame beside the lists buys.
+fn aside_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| std::env::var("VICTORY_TEXTURES_ASIDE_MS").ok().and_then(|v| v.trim().parse().ok()))
+}
+
 /// Milliseconds of a piece of the texture pass beside the lists
 /// (`VICTORY_HEAP_TEXTURES_PIECE_MS`, 32): the pass is held for that long,
 /// and a list that runs the pass itself waits at most that.
@@ -1336,8 +1346,12 @@ fn handed_textures(list: &HostList, heap: &crate::descriptor::Heap, host: &crate
     let began = std::time::Instant::now();
     let until = began + std::time::Duration::from_micros(left.min(ms * 1000));
     let _stage = crate::timeline::span("the heap pass: textures handed back");
-    // (The pass beside the lists and this one take the same slots' turns.)
-    let _held = crate::host::aside::texture_pass_here();
+    // (The pass beside the lists and this one take the same slots' turns.
+    // While it holds the pass, this list's share waits for a later list:
+    // a recording thread must not wait for a piece of it.)
+    let Ok(_held) = crate::host::aside::TEXTURE_PASS.try_lock() else {
+        return;
+    };
     State::texture_pass(Some(list), heap, host, None, How::Handed { until });
     let took = began.elapsed();
     SPENT_US.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
@@ -3898,7 +3912,9 @@ impl State {
         // A frame's runs of the pass (its own and the early ones, not those
         // before a bake) within `VICTORY_TEXSPK_PASS_MS` together
         // ([`texspk_pass_ms`]).
-        let frame_pass = !required && !baking && sync.is_none();
+        // (Beside the lists with a time of its own, `VICTORY_TEXTURES_ASIDE_MS`:
+        // not the frame's pass for that cap.)
+        let frame_pass = !required && !baking && sync.is_none() && !(aside && aside_ms().is_some());
         let vram_budget = memory.map(|[budget, ..]| budget);
         let span = match texspk_pass_ms() {
             Some(cap) if frame_pass => {
@@ -3908,6 +3924,10 @@ impl State {
                 let cap = texspk_cap_ms(cap, vram_budget, room, pressured, catchup_active);
                 pass_span_left(span, cap, PASS_FRAME_NANOS.load(Ordering::Relaxed))
             }
+            _ => span,
+        };
+        let span = match aside_ms() {
+            Some(ms) if aside => std::time::Duration::from_millis(ms),
             _ => span,
         };
         // A pass beside the lists counts its time from its first piece, and
@@ -4506,6 +4526,9 @@ impl State {
                 let text: String = format!("{view:?}").chars().take(300).collect();
                 tracing::error!(why, slot = index, "the host device went while textures picked by index were made ready; last: {text}");
                 crate::host::log_removal_context();
+                if handed_back {
+                    host.handed.lock().unwrap_or_else(|e| e.into_inner()).release(&handed);
+                }
                 return (false, End::Done);
             }
             let (bytes, whole) = rest(5, || crate::texture::staged(resource, there.is_none())).unwrap_or((0, true));
