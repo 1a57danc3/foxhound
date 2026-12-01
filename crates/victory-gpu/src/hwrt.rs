@@ -136,6 +136,9 @@ pub struct Entry {
     pub named: u64,
     /// Of a top level: the bottom levels (console addresses) its instances name.
     pub names: BTreeSet<u64>,
+    /// Of a bottom level: the frame it last moved to another buffer (0: never). A top level built
+    /// before that names its old address.
+    pub moved: u64,
 }
 
 /// The host structures by console address, with the bytes they hold.
@@ -156,9 +159,13 @@ impl Registry {
 
     /// A structure built (again) at `console`: it takes the place of what was there.
     pub fn built(&mut self, console: u64, kind: Kind, bytes: u64, frame: u64, names: BTreeSet<u64>) {
-        if let Some(old) = self.entries.remove(&console) {
-            self.bytes -= old.bytes;
-        }
+        let moved = match self.entries.remove(&console) {
+            Some(old) => {
+                self.bytes -= old.bytes;
+                old.moved
+            }
+            None => 0,
+        };
         if kind == Kind::Top {
             for b in &names {
                 if let Some(e) = self.entries.get_mut(b) {
@@ -167,7 +174,15 @@ impl Registry {
             }
         }
         self.bytes += bytes;
-        self.entries.insert(console, Entry { kind, bytes, named: frame, names });
+        self.entries.insert(console, Entry { kind, bytes, named: frame, names, moved });
+    }
+
+    /// The bottom level at `console` was rebuilt into another buffer in `frame`: the top levels
+    /// built before then name its old address and are stale.
+    pub fn moved(&mut self, console: u64, frame: u64) {
+        if let Some(e) = self.entries.get_mut(&console) {
+            e.moved = frame;
+        }
     }
 
     /// The title let the memory at `console` go: its structure goes with it.
@@ -180,13 +195,16 @@ impl Registry {
     /// Whether the top level at `console` names a bottom level the registry no longer holds
     /// (evicted, or its memory let go): such a top level is rebuilt, or its instances masked,
     /// before any query is bound to it.
+    pub fn stale(&self, console: u64) -> bool {
+        self.entries.get(&console).is_some_and(|top| {
+            top.kind == Kind::Top
+                && top.names.iter().any(|b| self.entries.get(b).is_none_or(|bottom| bottom.moved > top.named))
+        })
+    }
+
     /// The top levels built at or after `frame`.
     pub fn tops_built_since(&self, frame: u64) -> Vec<u64> {
         self.entries.iter().filter(|(_, e)| e.kind == Kind::Top && e.named >= frame).map(|(&a, _)| a).collect()
-    }
-
-    pub fn stale(&self, console: u64) -> bool {
-        self.entries.get(&console).is_some_and(|e| e.kind == Kind::Top && e.names.iter().any(|b| !self.entries.contains_key(b)))
     }
 
     /// The bottom levels that may go to bring the registry under `budget`: never one a live top
@@ -331,7 +349,8 @@ pub fn seen() -> ([u64; 5], usize) {
 /// 2 s limit).
 const FRAME_BUILDS: usize = 256;
 const FRAME_INPUT_BYTES: u64 = 64 << 20;
-const FRAME_REFITS: usize = 2048;
+/// (Refits are built whole until rule g's real refits: fewer of them, and their bytes count.)
+const FRAME_REFITS: usize = 256;
 
 /// What this frame has recorded so far, against the caps.
 #[derive(Default)]
@@ -362,7 +381,11 @@ pub fn record_at(list: *const std::ffi::c_void) {
                 if share.frame != frame {
                     *share = FrameShare { frame, ..FrameShare::default() };
                 }
-                let (b, by, r) = (FRAME_BUILDS - share.builds, FRAME_INPUT_BYTES.saturating_sub(share.bytes), FRAME_REFITS - share.refits);
+                let (b, by, r) = (
+                    FRAME_BUILDS.saturating_sub(share.builds),
+                    FRAME_INPUT_BYTES.saturating_sub(share.bytes),
+                    FRAME_REFITS.saturating_sub(share.refits),
+                );
                 let taken = asked_state(|a| {
                     a.backlog
                         .take(b, by, r)
@@ -375,16 +398,25 @@ pub fn record_at(list: *const std::ffi::c_void) {
                         share.refits += 1;
                     } else {
                         share.builds += 1;
-                        share.bytes += req.input_bytes;
                     }
+                    share.bytes += req.input_bytes;
                 }
                 taken
             };
             let mut any = false;
+            let full = || REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() > budget_bytes();
             for (req, inputs) in take {
+                // Past the budget with nothing evictable: refused (counted), never past it; a
+                // refit, built in its structure's buffer, takes no more.
+                if !req.refit && full() {
+                    dropped();
+                    continue;
+                }
                 any |= rec::build(host_list, req.console, &inputs, frame);
             }
             evict(frame);
+            #[cfg(windows)]
+            rec::let_go_retired(frame);
             any
         }),
     );
@@ -398,6 +430,10 @@ const LIVE_FRAMES: u64 = 3;
 /// named first (at most 512 a frame), from the registry and the host's lookup; the lists that
 /// named them keep their buffers until they are reset. A top level that named one is stale from
 /// then on ([`Registry::stale`]).
+///
+/// When queries are bound (P2), the binding stamps the top level's frame (live means bound or
+/// traced within [`LIVE_FRAMES`], not only built) and keeps every bottom level it names alive with
+/// the binding list; and the memory-gone hook removes top levels as well as bottom levels.
 fn evict(frame: u64) {
     static DONE_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
     if DONE_IN.swap(frame, std::sync::atomic::Ordering::Relaxed) == frame {
@@ -429,15 +465,25 @@ mod rec {
 
     use super::{Geometry, Inputs, Kind, REGISTRY};
 
-    /// A host structure: its buffer and that buffer's GPU address.
+    /// A host structure: its buffer, that buffer's GPU address and size.
     struct HostAs {
         buffer: ID3D12Resource,
         gpu: u64,
+        size: u64,
     }
     // SAFETY: D3D12 objects are free-threaded.
     unsafe impl Send for HostAs {}
 
     static HOSTS: std::sync::Mutex<BTreeMap<u64, HostAs>> = std::sync::Mutex::new(BTreeMap::new());
+
+    /// Buffers of structures that moved or went, with the frame they did: kept for the frames in
+    /// flight (a top level that named one is stale and never bound), then let go.
+    static RETIRED: std::sync::Mutex<Vec<(u64, HostAs)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Lets go of the buffers retired more than [`super::LIVE_FRAMES`] frames before `frame`.
+    pub(super) fn let_go_retired(frame: u64) {
+        RETIRED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(at, _)| at + super::LIVE_FRAMES >= frame);
+    }
 
     /// The host structure for console address `console`, if one is built: its GPU address.
     pub(super) fn host_address(console: u64) -> Option<u64> {
@@ -447,7 +493,9 @@ mod rec {
     /// Drops the host structure of `console` (its memory went, or it was evicted). The lists that
     /// named it keep it alive until they are reset.
     pub(super) fn drop_host(console: u64) {
-        HOSTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&console);
+        if let Some(h) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&console) {
+            RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::frame::current(), h));
+        }
     }
 
     /// A DXR vertex format for a console format code: the plain ones only (a packed encoding is
@@ -510,7 +558,8 @@ mod rec {
         let transform = if g.transform != 0 { title_bytes(list, g.transform, 48)? } else { 0 };
         Some(D3D12_RAYTRACING_GEOMETRY_DESC {
             Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-            Flags: D3D12_RAYTRACING_GEOMETRY_FLAGS(g.flags as i32),
+            // (DXR's two geometry flags only: OPAQUE, NO_DUPLICATE_ANYHIT_INVOCATION.)
+            Flags: D3D12_RAYTRACING_GEOMETRY_FLAGS((g.flags & 0x3) as i32),
             Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
                 Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
                     Transform3x4: transform,
@@ -529,7 +578,17 @@ mod rec {
     /// bottom level remapped to the host structure (an instance whose bottom level is not built
     /// gets mask 0: rays pass it), put in an upload buffer kept by the list; its GPU address and
     /// the bottom levels named.
+    /// DXR's build flags without PERFORM_UPDATE (refits are built whole for now): ALLOW_UPDATE,
+    /// ALLOW_COMPACTION, PREFER_FAST_TRACE, PREFER_FAST_BUILD, MINIMIZE_MEMORY.
+    const BUILD_FLAGS: u32 = 0x1f;
+
+    /// The most instances a top level is taken with (64 MiB of descriptions); more: dropped.
+    const MOST_INSTANCES: u32 = 1 << 20;
+
     fn instances(list: &crate::host::HostList, at: u64, count: u32, layout: u32) -> Option<(u64, BTreeSet<u64>)> {
+        if count > MOST_INSTANCES {
+            return None;
+        }
         use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         // `len` bytes at `from`, read through the kernel (which fails where nothing can be read).
@@ -595,7 +654,7 @@ mod rec {
                 geometries = gs;
                 let i = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
                     Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS((*flags & !super::PERFORM_UPDATE) as i32),
+                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS((*flags & BUILD_FLAGS) as i32),
                     NumDescs: geometries.len() as u32,
                     DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
                     Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: geometries.as_ptr() },
@@ -609,7 +668,7 @@ mod rec {
                 };
                 let i = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
                     Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS((*flags & !super::PERFORM_UPDATE) as i32),
+                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS((*flags & BUILD_FLAGS) as i32),
                     NumDescs: *count,
                     DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
                     Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { InstanceDescs: gpu },
@@ -625,9 +684,18 @@ mod rec {
             super::dropped();
             return false;
         }
-        let (Some(result), Some(scratch)) =
-            (buffer(&host.device, info.ResultDataMaxSizeInBytes, true), buffer(&host.device, info.ScratchDataSizeInBytes, false))
-        else {
+        // The structure's buffer: its previous one where the new one fits (the address stays, and
+        // top levels that name it stay right), else a new one, the old retired and the top levels
+        // built before stale.
+        let reused = {
+            let hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+            hosts.get(&console).filter(|h| h.size >= info.ResultDataMaxSizeInBytes).map(|h| (h.buffer.clone(), h.gpu, h.size))
+        };
+        let (result, size, moved) = match reused {
+            Some((buffer, _, size)) => (Some(buffer), size, false),
+            None => (buffer(&host.device, info.ResultDataMaxSizeInBytes, true), info.ResultDataMaxSizeInBytes, true),
+        };
+        let (Some(result), Some(scratch)) = (result, buffer(&host.device, info.ScratchDataSizeInBytes, false)) else {
             super::dropped();
             return false;
         };
@@ -642,6 +710,10 @@ mod rec {
         // SAFETY: an open list; buffers of the sizes the device gave, in their states; the
         // inputs' memory brought up to date before the list runs.
         unsafe {
+            // A barrier before it too: a dispatch earlier in the list may have written its inputs
+            // (skinned vertices), or the structure it rebuilds in place may still be read.
+            let before = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
+            list.list.ResourceBarrier(&[before]);
             cmd.BuildRaytracingAccelerationStructure(&desc, None);
             // A barrier after it: a top level built later, or a query, reads it (rule e).
             let barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
@@ -649,9 +721,17 @@ mod rec {
         }
         list.keep(&result);
         list.keep(&scratch);
-        HOSTS.lock().unwrap_or_else(|e| e.into_inner()).insert(console, HostAs { buffer: result, gpu: result_gpu });
+        if let Some(old) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).insert(console, HostAs { buffer: result, gpu: result_gpu, size })
+            && moved
+        {
+            RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((frame, old));
+        }
         let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-        registry.built(console, kind, info.ResultDataMaxSizeInBytes + info.ScratchDataSizeInBytes, frame, names);
+        let had = registry.get(console).is_some();
+        registry.built(console, kind, size + info.ScratchDataSizeInBytes, frame, names);
+        if moved && had && kind == Kind::Bottom {
+            registry.moved(console, frame);
+        }
         true
     }
 
@@ -856,6 +936,11 @@ mod tests {
         assert_eq!(r.tops_built_since(4), [0x9000]);
         assert!(r.tops_built_since(5).is_empty());
         // A top level naming a bottom level gone is stale.
+        assert!(!r.stale(0x9000));
+        // ... or names one that moved since it was built.
+        r.moved(0x1000, 5);
+        assert!(r.stale(0x9000));
+        r.built(0x9000, Kind::Top, 10, 6, BTreeSet::from([0x1000]));
         assert!(!r.stale(0x9000));
         r.gone(0x1000);
         assert!(r.stale(0x9000));
