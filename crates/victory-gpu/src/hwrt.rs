@@ -180,6 +180,11 @@ impl Registry {
     /// Whether the top level at `console` names a bottom level the registry no longer holds
     /// (evicted, or its memory let go): such a top level is rebuilt, or its instances masked,
     /// before any query is bound to it.
+    /// The top levels built at or after `frame`.
+    pub fn tops_built_since(&self, frame: u64) -> Vec<u64> {
+        self.entries.iter().filter(|(_, e)| e.kind == Kind::Top && e.named >= frame).map(|(&a, _)| a).collect()
+    }
+
     pub fn stale(&self, console: u64) -> bool {
         self.entries.get(&console).is_some_and(|e| e.kind == Kind::Top && e.names.iter().any(|b| !self.entries.contains_key(b)))
     }
@@ -379,10 +384,40 @@ pub fn record_at(list: *const std::ffi::c_void) {
             for (req, inputs) in take {
                 any |= rec::build(host_list, req.console, &inputs, frame);
             }
+            evict(frame);
             any
         }),
     );
 }
+
+/// Frames a top level counts as live after it was built: it may still be in flight (lists of up
+/// to two frames ahead) and be traced.
+const LIVE_FRAMES: u64 = 3;
+
+/// Once a frame, past the budget: the bottom levels no live top level names go, least recently
+/// named first (at most 512 a frame), from the registry and the host's lookup; the lists that
+/// named them keep their buffers until they are reset. A top level that named one is stale from
+/// then on ([`Registry::stale`]).
+fn evict(frame: u64) {
+    static DONE_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    if DONE_IN.swap(frame, std::sync::atomic::Ordering::Relaxed) == frame {
+        return;
+    }
+    let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let live: Vec<u64> = registry.tops_built_since(frame.saturating_sub(LIVE_FRAMES));
+    let gone = registry.to_evict(budget_bytes(), &live, 512);
+    for console in &gone {
+        registry.gone(*console);
+        #[cfg(windows)]
+        rec::drop_host(*console);
+    }
+    if !gone.is_empty() {
+        EVICTED.fetch_add(gone.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Bottom levels evicted since the start (for the five-second line).
+static EVICTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The host side of the builds: structures on the card, keyed by the console address.
 #[cfg(windows)]
@@ -661,6 +696,8 @@ pub(crate) fn line() {
         rehydrates = d[3],
         dropped = d[4],
         waiting,
+        evicted_since_start = EVICTED.load(std::sync::atomic::Ordering::Relaxed),
+        held_mb = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() >> 20,
         budget_mb = budget_bytes() >> 20,
         "hardware ray tracing: the builder library's calls since the last line"
     );
@@ -816,6 +853,8 @@ mod tests {
         assert!(r.to_evict(400, &[], 8).is_empty());
         r.gone(0x2000);
         assert_eq!(r.bytes(), 210);
+        assert_eq!(r.tops_built_since(4), [0x9000]);
+        assert!(r.tops_built_since(5).is_empty());
         // A top level naming a bottom level gone is stale.
         assert!(!r.stale(0x9000));
         r.gone(0x1000);
