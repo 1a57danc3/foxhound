@@ -3268,13 +3268,20 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
     materialize_for(address as usize, size, Touch::TitleCall);
     big_call(format_args!("vfree:{kind:x}"), address as usize, size);
     // Splitting and joining placeholders changes nothing they show.
-    if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
+    let changes = kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0;
+    if changes {
         victory_gpu::title_memory_freed(address as usize, size);
     }
+    // What it takes away reads as zeros from now on, with no write-watch bit
+    // set: found before the call, told after it succeeded
+    // (`VICTORY_DECOMMIT_NOTED`).
+    let span = changes.then(|| victory_gpu::title_memory_freeing_span(address as usize, size)).flatten();
     // SAFETY: the title's own arguments.
     let freed = unsafe { VirtualFree(address, size, kind) };
     if freed == 0 {
         refused("free");
+    } else if let Some((start, end)) = span {
+        victory_gpu::title_memory_decommitted(start, end);
     }
     freed
 }

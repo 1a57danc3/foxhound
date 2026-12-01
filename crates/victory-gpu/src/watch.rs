@@ -3527,6 +3527,87 @@ pub fn title_memory_freed(at: usize, len: usize) {
     open(&mut g, at, end * BLOCK);
 }
 
+/// Whether title memory the title decommits or releases is noted written
+/// when the call has succeeded (`VICTORY_DECOMMIT_NOTED=1`; off unless set).
+///
+/// Its pages read as zeros from then on, and again after a commit, with no
+/// write-watch bit set: Windows sets none for a decommit or a fresh commit.
+/// A host copy of write-watched memory there kept the bytes from before, and
+/// every look said "nothing new" over them until the title wrote there. Noted
+/// written as the layer's own writes are, the next refresh of each copy takes
+/// the zeros, or what the title wrote since. After victory-tapin 3dba942c
+/// (always on there) and MiniVI de028c03.
+fn decommit_noted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DECOMMIT_NOTED").is_some_and(|v| v == "1"))
+}
+
+/// What the title's free call of `[at, at + len)` takes, or with no length
+/// the whole allocation at `at`: asked before the call (a released
+/// allocation cannot be asked about after). `None` without
+/// [`decommit_noted`].
+pub fn title_memory_freeing_span(at: usize, len: usize) -> Option<(usize, usize)> {
+    if !decommit_noted() {
+        return None;
+    }
+    let end = if len != 0 { at.saturating_add(len) } else { allocation_end(at, at) };
+    (end > at).then_some((at, end))
+}
+
+/// The title decommitted or released `[at, end)` (the call succeeded): its
+/// pages are noted written ([`decommit_noted`]).
+pub fn title_memory_decommitted(at: usize, end: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !decommit_noted() || end <= at {
+        return;
+    }
+    let (first, last) = (at / PAGE, end.div_ceil(PAGE));
+    // A release of a big reservation: only the pages host copies cover.
+    const MOST: usize = 1 << 18;
+    let ranges: Vec<(usize, usize)> = if last - first <= MOST {
+        vec![(first, last)]
+    } else {
+        crate::shadow::spans()
+            .into_iter()
+            .map(|(start, bytes, _)| (start as usize, (start + bytes) as usize))
+            .filter(|&(a, b)| a < end && at < b)
+            .map(|(a, b)| (a.max(at) / PAGE, b.min(end).div_ceil(PAGE)))
+            .collect()
+    };
+    let mut noted = 0u64;
+    {
+        let mut j = journal_mut();
+        if !j.kept {
+            return;
+        }
+        let now = next_asking();
+        // (As in `wrote`: what is copied from now on counts as copied after
+        // this.)
+        j.ahead_asked = j.ahead_asked.max(now);
+        for (a, b) in ranges {
+            for page in a..b {
+                j.note(page, WHOLE, now);
+                noted += 1;
+            }
+        }
+    }
+    let calls = DECOMMITTED[0].fetch_add(1, Relaxed) + 1;
+    let pages = DECOMMITTED[1].fetch_add(noted, Relaxed) + noted;
+    if calls <= 16 || calls.is_power_of_two() {
+        tracing::info!(
+            calls,
+            pages,
+            at = format_args!("{at:#x}"),
+            bytes = end - at,
+            "title memory decommitted or released: its pages noted written, so host copies take the zeros (VICTORY_DECOMMIT_NOTED)"
+        );
+    }
+}
+
+/// Since the start: [`title_memory_decommitted`] calls, and the 64 KiB pages
+/// they noted written.
+pub(crate) static DECOMMITTED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// The end of the allocation at `at`, if `inside` lies in it; else `at`.
 fn allocation_end(at: usize, inside: usize) -> usize {
     use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
