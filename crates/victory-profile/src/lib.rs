@@ -248,8 +248,8 @@ impl std::fmt::Display for Refused {
 }
 
 /// A profile as read: the executable it is for, its patch groups, its
-/// shaders by role, and its tables (name, file, hash), with the directory it
-/// was read from.
+/// shaders by role, and its tables (name, file, hash; each file's path is
+/// the directory it was read from joined with the name).
 #[derive(Debug, Default)]
 pub struct Profile {
     image: [u8; 32],
@@ -260,7 +260,6 @@ pub struct Profile {
     shaders: HashMap<String, Vec<ShaderId>>,
     code: HashMap<(String, ShaderId), Vec<CodePatch>>,
     tables: HashMap<String, (PathBuf, [u8; 32])>,
-    dir: PathBuf,
 }
 
 // Only the format number, read before the rest (a newer format may have keys
@@ -274,7 +273,10 @@ struct FormatOnly {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    format: u32,
+    // (Checked through `FormatOnly` before; named here so that the key is
+    // not refused as unknown.)
+    #[serde(rename = "format")]
+    _format: u32,
     image: ImageEntry,
     #[serde(default)]
     patch: Vec<PatchEntry>,
@@ -412,7 +414,7 @@ impl Profile {
         if &image != executable {
             return Err(Refused::Image { profile: hex_of(&image), executable: hex_of(executable) });
         }
-        let mut profile = Profile { image, dir: dir.to_path_buf(), ..Profile::default() };
+        let mut profile = Profile { image, ..Profile::default() };
         for p in file.patch {
             let what = format!("patch {} at {:#x}", p.group, p.offset);
             let replace = match template(&p.replace) {
