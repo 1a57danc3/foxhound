@@ -211,6 +211,51 @@ pub fn fingerprint() -> String {
     h.finalize().to_hex()[..16].to_owned()
 }
 
+/// The parts AMD's driver keeps its shader cache in for one executable's
+/// file name: a process takes the first free part and keeps it; one more
+/// process of the same file name gets a cache of its own that no later run
+/// reads (measured upstream on an RX 9070 XT: a 21-process warm left 4.5 GB
+/// in such caches, and 20 of 117 slow pipelines were compiled again at run
+/// time, 0.2 to 3.9 s each). After ReVIctory 164990664 (zeex64),
+/// GPL-3.0-or-later.
+pub const DRIVER_CACHE_PARTS: usize = 10;
+
+/// The other running processes with this program's file name (the driver's
+/// cache parts are per file name).
+pub fn others_of_this_executable() -> usize {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let Some(name) = std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.file_name()?.to_string_lossy().to_lowercase()))
+    else {
+        return 0;
+    };
+    let me = std::process::id();
+    let mut n = 0;
+    // SAFETY: a snapshot of ours, walked with a sized entry and closed.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return 0;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            if entry.th32ProcessID != me && String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase() == name {
+                n += 1;
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    n
+}
+
 /// The translations of earlier runs are in `dir` (the pipeline library is
 /// not used: what is made here is the driver's to keep).
 pub fn use_translations(dir: PathBuf) {
