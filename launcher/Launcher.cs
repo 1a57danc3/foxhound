@@ -1200,9 +1200,7 @@ namespace Foxhound
             if (o.Key == "framegen" && (fgNow == "fsr" || fgNow == "lossless") && (dlssNow == "quality" || dlssNow == "dlaa")
                 && MessageBox.Show(c.FindForm(),
                     "AMD FSR 3 or Lossless Scaling frame generation together with DLSS " + (dlssNow == "dlaa" ? "DLAA" : "Quality") +
-                    " froze the development PC; with DLSS Balanced it did not.
-
-Set DLSS to Balanced? (No keeps your choice.)",
+                    " froze the development PC; with DLSS Balanced it did not.\n\nSet DLSS to Balanced? (No keeps your choice.)",
                     "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) == DialogResult.Yes)
                 store.Set("dlss", "balanced");
             store.Save();
