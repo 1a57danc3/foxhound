@@ -7592,7 +7592,7 @@ impl Host {
             batch.copy_spans(runs);
             let ranges: Vec<(usize, usize)> = batch.spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)).collect();
             SPLIT[8].fetch_add(ahead.so_far(), Ordering::Relaxed);
-            let guarded = if crate::watch::guard_first() { guarded_refreshes(runs) } else { Vec::new() };
+            let guarded = if crate::watch::guard_first() { batch.guarded.clone() } else { Vec::new() };
             let first = crate::watch::ask_first(ranges, guarded);
             ahead.part(0);
             first
@@ -7711,7 +7711,17 @@ impl Host {
         // One write-watch asking for everything the submission refreshes
         // (`VICTORY_ASK_ONCE`): per copy, the span of its refreshed ranges.
         if crate::watch::once() {
-            batch.copy_spans(runs);
+            // Walked already where the asking was begun first: only the list of steps done on the
+            // card, made since, is walked now, if the other lists' steps are as many as then
+            // (steps are only ever added). After pull request 291.
+            let others: usize = runs.iter().skip(usize::from(own.is_some())).map(|l| l.deferred().copies.len()).sum();
+            if asked_first.is_some() && batch.spans_steps == others {
+                if let Some(own) = &own {
+                    batch.copy_spans_first(own.list());
+                }
+            } else {
+                batch.copy_spans(runs);
+            }
             let Batch { spans, ranges, .. } = &mut batch;
             ranges.clear();
             ranges.extend(spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)));
@@ -7737,7 +7747,7 @@ impl Host {
             }
             // The view memory its lists refresh, guarded in one go (`crate::watch::guard_ahead`):
             // the refreshes then find it published.
-            crate::watch::guard_ahead(&guarded_refreshes(runs));
+            crate::watch::guard_ahead(&batch.guarded);
             split.part(0);
             stage.next("submit: title bytes under flights' writes");
             // Behind flights: the title wrote memory that a flight's shaders
@@ -10092,22 +10102,6 @@ static HEAP_SYNC_FIRST: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::
 /// asked for more where it was made before.
 static ASKED_FIRST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
-/// The ranges `(start, end)` the steps of `runs` refresh of copies of view memory, which they guard
-/// ([`crate::shadow::Shadow::guarded_copy`]): what [`crate::watch::guard_ahead`] guards in one go.
-fn guarded_refreshes(runs: &[&HostList]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    for list in runs {
-        for step in &list.deferred().copies {
-            if let Step::Refresh(shadow, at, len) = step
-                && shadow.guarded_copy()
-            {
-                out.push((*at, *at + *len));
-            }
-        }
-    }
-    out
-}
-
 /// Counts into [`SPLIT`], or [`SEND_SPLIT`].
 struct Split(std::cell::Cell<std::time::Instant>, &'static [std::sync::atomic::AtomicU64; 16]);
 
@@ -10379,10 +10373,27 @@ struct Batch {
     /// copy (by address) is in it.
     spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
     spans_at: ByCopy<usize>,
+    /// Room for [`Batch::copy_spans_first`]'s spans while it puts them first.
+    spans_room: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    spans_room_at: ByCopy<usize>,
+    /// The ranges `(start, end)` the steps walked for `spans` refresh of copies of view memory,
+    /// which they guard ([`crate::shadow::Shadow::guarded_copy`]), each as its step gives it: what
+    /// [`crate::watch::guard_ahead`] guards in one go.
+    guarded: Vec<(usize, usize)>,
+    /// How many steps the lists of [`Batch::copy_spans`]'s walk had then.
+    spans_steps: usize,
     /// Room for the submission's one asking's ranges, and for
     /// [`Batch::refresh_front`]'s walk over the steps.
     ranges: Vec<(usize, usize)>,
     touches: Vec<Touch>,
+}
+
+/// The refreshes among a list's steps: copy, title address, bytes.
+fn refreshes_of(steps: &[Step]) -> impl Iterator<Item = (&std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+    steps.iter().filter_map(|step| match step {
+        Step::Refresh(shadow, address, len) => Some((shadow, *address, *len)),
+        _ => None,
+    })
 }
 
 thread_local! {
@@ -10624,6 +10635,10 @@ impl Batch {
         self.front = false;
         self.spans.clear();
         self.spans_at.clear();
+        self.spans_room.clear();
+        self.spans_room_at.clear();
+        self.guarded.clear();
+        self.spans_steps = 0;
         self.ranges.clear();
         self.touches.clear();
         SPARE_BATCH.set(Some(self));
@@ -10638,32 +10653,81 @@ impl Batch {
     fn copy_spans(&mut self, runs: &[&HostList]) {
         self.spans.clear();
         self.spans_at.clear();
+        self.guarded.clear();
+        self.spans_steps = 0;
+        for list in runs {
+            self.spans_steps += self.copy_spans_of(list);
+        }
+    }
+
+    /// [`Batch::copy_spans`] goes on with `list`'s steps; how many steps it has.
+    fn copy_spans_of(&mut self, list: &HostList) -> usize {
+        let deferred = list.deferred();
+        self.copy_spans_steps(refreshes_of(&deferred.copies));
+        deferred.copies.len()
+    }
+
+    /// [`Batch::copy_spans`] goes on with these refreshes (copy, title address, bytes).
+    fn copy_spans_steps<'a>(&mut self, refreshes: impl Iterator<Item = (&'a std::sync::Arc<crate::shadow::Shadow>, usize, usize)>) {
         // (Most come several times on end.)
         let mut last = (0, 0);
-        for list in runs {
-            for step in &list.deferred().copies {
-                let Step::Refresh(shadow, address, len) = step else {
-                    continue;
-                };
-                let (from, to) = (*address, *address + *len);
-                let key = std::sync::Arc::as_ptr(shadow) as usize;
-                let at = if last.0 == key && key != 0 {
-                    last.1
-                } else {
-                    match self.spans_at.entry(key) {
-                        std::collections::hash_map::Entry::Occupied(at) => *at.get(),
-                        std::collections::hash_map::Entry::Vacant(place) => {
-                            place.insert(self.spans.len());
-                            self.spans.push((shadow.clone(), from, to));
-                            self.spans.len() - 1
-                        }
+        for (shadow, address, len) in refreshes {
+            let (from, to) = (address, address + len);
+            if shadow.guarded_copy() {
+                self.guarded.push((from, to));
+            }
+            let key = std::sync::Arc::as_ptr(shadow) as usize;
+            let at = if last.0 == key && key != 0 {
+                last.1
+            } else {
+                match self.spans_at.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(at) => *at.get(),
+                    std::collections::hash_map::Entry::Vacant(place) => {
+                        place.insert(self.spans.len());
+                        self.spans.push((shadow.clone(), from, to));
+                        self.spans.len() - 1
                     }
-                };
-                last = (key, at);
-                let span = &mut self.spans[at];
-                (span.1, span.2) = (span.1.min(from), span.2.max(to));
+                }
+            };
+            last = (key, at);
+            let span = &mut self.spans[at];
+            (span.1, span.2) = (span.1.min(from), span.2.max(to));
+        }
+    }
+
+    /// [`Batch::copy_spans`] of `first` and then the lists walked before, without walking those
+    /// again: `first` (the list of steps done on the card, made after the walk) runs before them,
+    /// so its copies come first in [`Batch::spans`], as one walk of all would have them. The steps
+    /// counted stay those of the lists walked before.
+    fn copy_spans_first(&mut self, first: &HostList) {
+        let deferred = first.deferred();
+        self.copy_spans_first_steps(refreshes_of(&deferred.copies));
+    }
+
+    /// [`Batch::copy_spans_first`] of these refreshes.
+    fn copy_spans_first_steps<'a>(&mut self, first: impl Iterator<Item = (&'a std::sync::Arc<crate::shadow::Shadow>, usize, usize)>) {
+        let (mut spans, mut spans_at) = (std::mem::take(&mut self.spans_room), std::mem::take(&mut self.spans_room_at));
+        std::mem::swap(&mut self.spans, &mut spans);
+        std::mem::swap(&mut self.spans_at, &mut spans_at);
+        // (`spans` are now the others'; ours are empty, with last time's room.)
+        self.spans.clear();
+        self.spans_at.clear();
+        self.copy_spans_steps(first);
+        for (shadow, from, to) in spans.drain(..) {
+            let key = std::sync::Arc::as_ptr(&shadow) as usize;
+            match self.spans_at.entry(key) {
+                std::collections::hash_map::Entry::Occupied(at) => {
+                    let span = &mut self.spans[*at.get()];
+                    (span.1, span.2) = (span.1.min(from), span.2.max(to));
+                }
+                std::collections::hash_map::Entry::Vacant(place) => {
+                    place.insert(self.spans.len());
+                    self.spans.push((shadow, from, to));
+                }
             }
         }
+        spans_at.clear();
+        (self.spans_room, self.spans_room_at) = (spans, spans_at);
     }
 
     /// [`stale_under_flights`] of the submission's refreshes, from
@@ -14593,6 +14657,43 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert!(!batch.texture_due(&a));
         assert!(!batch.texture_due(&a.clone()));
         assert!(!batch.texture_due(&b));
+    }
+
+    /// The spans of a list put first after the others were walked are those of one walk of all,
+    /// in the same order.
+    #[test]
+    fn spans_of_a_list_put_first_are_those_of_one_walk() {
+        use crate::shadow::Shadow;
+        let mut bytes = vec![0u8; 4096];
+        let copies: Vec<Arc<Shadow>> =
+            (0..5u64).map(|i| Shadow::unbacked(0x10_0000 * (i + 1), bytes.as_mut_ptr(), 0x1000, false)).collect();
+        let at = |i: usize, from: usize, len: usize| (&copies[i], 0x10_0000 * (i + 1) + from, len);
+        // The others: copies 0, 1, 0 again (wider), 2. The first list: 2 (wider), 3, 0, and one of its own.
+        let others = [at(0, 0x100, 0x10), at(1, 0, 0x40), at(0, 0x80, 0x20), at(0, 0x300, 0x10), at(2, 0x200, 0x20)];
+        let first = [at(2, 0x100, 0x400), at(3, 0, 8), at(0, 0, 4), at(4, 0x10, 0x10), at(3, 0x20, 8)];
+        let mut whole = Batch::default();
+        whole.copy_spans_steps(first.iter().copied().chain(others.iter().copied()));
+        let mut split = Batch::default();
+        split.copy_spans_steps(others.iter().copied());
+        let spans = |b: &Batch| b.spans.iter().map(|s| (Arc::as_ptr(&s.0) as usize, s.1, s.2)).collect::<Vec<_>>();
+        split.copy_spans_first_steps(first.iter().copied());
+        assert_eq!(spans(&split), spans(&whole));
+        assert_eq!(split.spans.len(), 5);
+        for (i, span) in split.spans.iter().enumerate() {
+            assert_eq!(split.spans_at.get(&(Arc::as_ptr(&span.0) as usize)), Some(&i));
+        }
+        assert_eq!(split.spans_at.len(), 5);
+        // Copy 0's span takes in all four of its refreshes, the first list's too.
+        let zero = split.spans.iter().find(|s| Arc::ptr_eq(&s.0, &copies[0])).unwrap();
+        assert_eq!((zero.1, zero.2), (0x10_0000, 0x10_0000 + 0x310));
+        // A next submission on the same room: the same again.
+        split.copy_spans(&[]);
+        split.copy_spans_steps(others.iter().copied());
+        split.copy_spans_first_steps(first.iter().copied());
+        assert_eq!(spans(&split), spans(&whole));
+        // (Never let go: there is no buffer to release.)
+        std::mem::forget((whole, split));
+        copies.into_iter().for_each(std::mem::forget);
     }
 
     #[test]

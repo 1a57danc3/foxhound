@@ -936,20 +936,32 @@ pub(crate) fn ask_more(ranges: &[(usize, usize)]) -> bool {
         let j = journal();
         j.kept.then(|| j.ahead.clone())
     };
-    let Some(held) = held else {
+    let Some(mut held) = held else {
         ask_once(ranges);
         return true;
     };
-    // (Outside the journal's lock: `published` has locks of its own.)
+    merge_ahead(&mut held);
+    // (Outside the journal's lock: `published` has locks of its own, so the held ranges, in
+    // order and joined, are looked through first. After pull request 291.)
     let all_held = ranges.iter().all(|&(start, end)| {
+        if start >= end {
+            return true;
+        }
         let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-        start >= end || published(start, end) || held.iter().any(|&(a, b)| a <= first && last <= b)
+        interval_contains(&held, first, last) || published(start, end)
     });
     if all_held {
         return false;
     }
     ask_rest(ranges);
     true
+}
+
+/// Whether one of `sorted`, ranges of pages `[a, b)` in order that neither meet nor touch
+/// ([`merge_ahead`]), holds all of `[first, last)`.
+fn interval_contains(sorted: &[(usize, usize)], first: usize, last: usize) -> bool {
+    let pos = sorted.partition_point(|&(a, _)| a <= first);
+    pos > 0 && sorted[pos - 1].1 >= last
 }
 
 /// [`ask_once`] after its [`ask_ahead`]: what that left to `writes`, and the
@@ -6139,6 +6151,21 @@ mod ask_holds {
     use super::{Askings, merged, overlaps};
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::Duration;
+
+    #[test]
+    fn held_ranges_in_order_are_looked_through_by_halves() {
+        let mut held = vec![(10, 15), (20, 30), (15, 18)];
+        super::merge_ahead(&mut held);
+        assert_eq!(held, vec![(10, 18), (20, 30)]);
+        assert!(super::interval_contains(&held, 10, 18));
+        assert!(super::interval_contains(&held, 12, 16));
+        assert!(super::interval_contains(&held, 20, 30));
+        assert!(!super::interval_contains(&held, 9, 12));
+        assert!(!super::interval_contains(&held, 16, 20));
+        assert!(!super::interval_contains(&held, 18, 20));
+        assert!(!super::interval_contains(&held, 25, 31));
+        assert!(!super::interval_contains(&[], 10, 11));
+    }
 
     #[test]
     fn ranges_are_merged_in_order_and_told_apart() {
