@@ -424,7 +424,8 @@ fn note_before(index: u32, was: u64, by: &'static str) {
     }
 }
 
-/// A 1x1 gray texture, in the place of one that is not there yet.
+/// A 1x1 gray texture, in the place of one that is not there yet; its alpha just under a half
+/// (`VICTORY_NEUTRAL_ALPHA`, 0 to 255; unset: 127).
 fn neutral() -> Option<&'static ID3D12Resource> {
     static TEXTURE: std::sync::OnceLock<Option<ID3D12Resource>> = std::sync::OnceLock::new();
     TEXTURE
@@ -435,7 +436,15 @@ fn neutral() -> Option<&'static ID3D12Resource> {
             // SAFETY: the buffer's mapping; plain creation and recording,
             // waited for before what it names goes.
             unsafe {
-                std::ptr::write_bytes(data, 0x80, 256);
+                // Colour 0x80 (the middle, for colour, normal and material textures alike);
+                // alpha 0x7F, just under a half, so that surfaces cut out by alpha (leaves,
+                // fences, wires) are discarded while their texture is not there, and not
+                // drawn as grey or stippled sheets. After VIctory-Belobug-AMD 803a301c
+                // (eikkapine). `VICTORY_NEUTRAL_ALPHA=128`: as before.
+                let alpha = std::env::var("VICTORY_NEUTRAL_ALPHA").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0x7f);
+                for pixel in std::slice::from_raw_parts_mut(data, 256).chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&[0x80, 0x80, 0x80, alpha]);
+                }
                 let mut made: Option<ID3D12Resource> = None;
                 device
                     .CreateCommittedResource(
