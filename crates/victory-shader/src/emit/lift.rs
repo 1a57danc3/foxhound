@@ -25,6 +25,8 @@ pub(super) struct BlockView {
     pub preds: Vec<usize>,
     /// Loads (by position in `names`) whose address reads a value defined in the loop around:
     /// filled per loop by [`views`]' caller; for hand-written tests, set directly.
+    /// (Not read yet: the recogniser takes the count through its `loop_reads` argument.)
+    #[allow(dead_code)]
     pub loop_reads: usize,
 }
 
