@@ -775,9 +775,135 @@ pub(crate) fn removal_context() -> String {
     text
 }
 
+/// The card's memory at every look since the last [`video_memory_row`]: the
+/// most of the card's own in use, the least its budget was, the most of the
+/// PC's shared memory in use, and the looks. A look is every asking of
+/// [`Host::video_memory`] and one of our own at most every tenth of a second
+/// ([`Host::video_memory_look`]): the memory line is one look in five
+/// seconds, and what the card held between two of them was not known when
+/// a device went. After fxceless a59a95c57 (carried in mandy-port),
+/// GPL-3.0.
+static VIDEO_PEAK: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(u64::MAX),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// The last [`MEMORY_ROWS`] rows of [`video_memory_row`], oldest first, said
+/// at a removal: when (ms), the card's own in use at most, its budget at
+/// least, the PC's shared in use at most (bytes), the PC's commit (bytes)
+/// and the looks.
+static MEMORY_HISTORY: Mutex<std::collections::VecDeque<[u64; 6]>> = Mutex::new(std::collections::VecDeque::new());
+const MEMORY_ROWS: usize = 16;
+
+/// Whether the card's memory is looked at between the memory lines and a
+/// row kept each second for a removal (`VICTORY_VIDEO_LOOK=0`: not; `=2`:
+/// each row also said as a line).
+fn video_look() -> u8 {
+    static ON: OnceLock<u8> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("VICTORY_VIDEO_LOOK").as_deref().map(str::trim) {
+        Ok("0") => 0,
+        Ok("2") => 2,
+        _ => 1,
+    })
+}
+
+/// The PC's committed bytes and their limit, the PC's free memory, and
+/// this process's private bytes: two plain questions to the system.
+fn commit_now() -> (u64, u64, u64, u64) {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: plain data the calls fill in, our own process.
+    unsafe {
+        let mut p: PERFORMANCE_INFORMATION = std::mem::zeroed();
+        p.cb = size_of::<PERFORMANCE_INFORMATION>() as u32;
+        K32GetPerformanceInfo(&mut p, p.cb);
+        let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        c.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb);
+        let page = p.PageSize as u64;
+        (p.CommitTotal as u64 * page, p.CommitLimit as u64 * page, p.PhysicalAvailable as u64 * page, c.PagefileUsage as u64)
+    }
+}
+
+/// With the frame-rate line, about once a second: a row of what the looks
+/// at the card's memory saw since the last row ([`VIDEO_PEAK`], taken),
+/// kept for a removal ([`MEMORY_HISTORY`]).
+fn video_memory_row() {
+    let on = video_look();
+    if on == 0 {
+        return;
+    }
+    let most = VIDEO_PEAK[0].swap(0, Ordering::Relaxed);
+    let least = VIDEO_PEAK[1].swap(u64::MAX, Ordering::Relaxed);
+    let shared = VIDEO_PEAK[2].swap(0, Ordering::Relaxed);
+    let looks = VIDEO_PEAK[3].swap(0, Ordering::Relaxed);
+    if looks == 0 {
+        return;
+    }
+    let (commit, _, _, _) = commit_now();
+    let row = [now_ms(), most, least, shared, commit, looks];
+    {
+        let mut history = MEMORY_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+        if history.len() == MEMORY_ROWS {
+            history.pop_front();
+        }
+        history.push_back(row);
+    }
+    if on == 2 {
+        tracing::info!("video memory since the last row: {}", memory_row_text(&row));
+    }
+}
+
+fn memory_row_text(row: &[u64; 6]) -> String {
+    format!(
+        "at {} ms: the card's own in use at most {} MB, its budget at least {} MB, the PC's shared in use at most {} MB, the PC's commit {} MB ({} looks)",
+        row[0],
+        row[1] >> 20,
+        if row[2] == u64::MAX { 0 } else { row[2] >> 20 },
+        row[3] >> 20,
+        row[4] >> 20,
+        row[5]
+    )
+}
+
+/// The memory side of a removal: the process's and the PC's memory at
+/// this moment, what the looks saw since the last row (not taken), and the
+/// rows of the last seconds. Atomics, one short lock of its own, and plain
+/// questions to the system.
+fn removal_memory() -> Vec<String> {
+    let (commit, limit, free, private) = commit_now();
+    let peak = [0, 1, 2, 3].map(|i| VIDEO_PEAK[i].load(Ordering::Relaxed));
+    let mut lines = vec![format!(
+        "memory when the host device went: the process {} MB private; the PC {} MB free, {} MB committed of a limit of {} MB; since the last row: {}",
+        private >> 20,
+        free >> 20,
+        commit >> 20,
+        limit >> 20,
+        memory_row_text(&[now_ms(), peak[0], peak[1], peak[2], commit, peak[3]])
+    )];
+    let history = MEMORY_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    lines.extend(history.iter().map(|row| format!("memory before the removal, {}", memory_row_text(row))));
+    lines
+}
+
 /// Says [`removal_context`] in the log, once: called by whoever finds the
-/// host device removed.
+/// host device removed. The memory at that moment and in the seconds before
+/// is said whatever else is on ([`removal_memory`]; `VICTORY_VIDEO_LOOK=0`:
+/// not).
 pub(crate) fn log_removal_context() {
+    static MEMORY_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if video_look() != 0 && !MEMORY_SAID.swap(true, Ordering::Relaxed) {
+        for line in removal_memory() {
+            tracing::error!("{line}");
+        }
+        if let Some(host) = host() {
+            host.log_video_memory("where the removal was found");
+        }
+    }
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !(trail_on() || dred_any()) || SAID.swap(true, Ordering::Relaxed) {
         return;
@@ -7298,6 +7424,7 @@ impl Host {
         }
         let was_working = working(true);
         submitting(1, runs.len());
+        self.video_memory_look();
         // The round of the heaps' records asked for when the title submitted
         // these lists, if that is known (`crate::heap_marks`, 0: not).
         let heaps_mark = if late { crate::heap_marks::needed() } else { 0 };
@@ -11480,6 +11607,7 @@ impl Meter {
         spans::line(frames);
         crate::shadow::back_line(frames);
         submit_split_line(frames);
+        video_memory_row();
         fresh_open_line(frames);
         crate::heap_marks::line(frames);
         #[cfg(feature = "diagnostics")]
@@ -12434,6 +12562,18 @@ impl Host {
                     tracing::warn!(error = ?shown, "a present shown at once was refused: frames wait for the refresh from here on");
                     p.presents_tearing = false;
                     let _ = p.swap_chain.Present(0, DXGI_PRESENT(0));
+                } else if shown.is_err() {
+                    // What Present answered was thrown away: a removal it is the
+                    // first to report then looked as if the next call found it.
+                    // Said once. (After fxceless a59a95c57.)
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(|| {
+                        tracing::error!(
+                            "Present answered {:#010x} (said once): the first call to report it, frame {}",
+                            shown.0 as u32,
+                            crate::frame::current()
+                        );
+                    });
                 }
                 crate::streamline::present_returned(called);
                 crate::streamline::present_ends(presenting);
@@ -12773,7 +12913,29 @@ impl Host {
         };
         // (Lower by what DLSS's failures took off it, never under half.)
         let budget = budget.saturating_sub(DLSS_SHED.load(Ordering::Relaxed)).max(budget / 2);
+        // For the rows kept for a removal ([`video_memory_row`]).
+        VIDEO_PEAK[0].fetch_max(own.CurrentUsage, Ordering::Relaxed);
+        VIDEO_PEAK[1].fetch_min(own.Budget, Ordering::Relaxed);
+        VIDEO_PEAK[2].fetch_max(shared.CurrentUsage, Ordering::Relaxed);
+        VIDEO_PEAK[3].fetch_add(1, Ordering::Relaxed);
         Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+    }
+
+    /// One look at the card's memory of our own, at most every tenth of a
+    /// second, before a submission is prepared: for [`VIDEO_PEAK`], and so
+    /// that a change of the budget is said within a tenth of a second
+    /// ([`Self::video_memory`]). Two plain questions to the system.
+    fn video_memory_look(&self) {
+        if video_look() == 0 {
+            return;
+        }
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = now_ms();
+        let last = LAST.load(Ordering::Relaxed);
+        if now < last + 100 || LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            return;
+        }
+        let _ = self.video_memory();
     }
 
     /// Both of the system's memory groups for this process, in bytes: for
