@@ -596,7 +596,7 @@ namespace Foxhound
             "VICTORY_AMBIENT_FILTER",
             "VICTORY_FSR_PC", "VICTORY_FSR_VERSION", "VICTORY_FSR_FRAMEGEN_VERSION", "VICTORY_FRAMEGEN_MIN_FPS",
             "VICTORY_DSTORAGE_LOG", "VICTORY_DSTORAGE_LOG_MEM_KB", "VICTORY_DSTORAGE_TRACE", "VICTORY_DSTORAGE_WORKERS", "VICTORY_DSTORAGE_PRIORITY",
-            "VICTORY_DSTORAGE_IO", "VICTORY_DSTORAGE_HALF", "VICTORY_DSTORAGE_RETRIES", "VICTORY_DSTORAGE_STAGING_MB", "VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB", "VICTORY_CARD_ROOM_FOR_TARGETS_AFTER_MB", "VICTORY_ASK_NEAR", "VICTORY_LIST_UPLOAD_FLOOR", "VICTORY_FILE_BUFFERED", "VICTORY_FIT_BARS", "VICTORY_FIT_AS",
+            "VICTORY_DSTORAGE_IO", "VICTORY_DSTORAGE_HALF", "VICTORY_DSTORAGE_RETRIES", "VICTORY_DSTORAGE_STAGING_MB", "VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB", "VICTORY_CARD_ROOM_FOR_TARGETS_AFTER_MB", "VICTORY_WINDOW_KB", "VICTORY_WINDOW_TAILS", "VICTORY_ASK_NEAR", "VICTORY_LIST_UPLOAD_FLOOR", "VICTORY_FILE_BUFFERED", "VICTORY_FIT_BARS", "VICTORY_FIT_AS",
             "VICTORY_STALE_TEXTURES", "VICTORY_FLIP_REQUEUE", "VICTORY_TEXTURE_LOOK_MS", "VICTORY_NEUTRAL_ALPHA",
         };
 
@@ -669,6 +669,12 @@ namespace Foxhound
             env["VICTORY_DISPLAY"] = s.Get("display", "fullscreen");
             if (s.Get("pads", "direct") == "windows") env["VICTORY_HID_PADS"] = "0";
             if (s.Get("stats", "off") == "on") env["VICTORY_PANEL"] = "1";
+            // PCs with 16 GB of RAM (Windows reports a little less): the layer's windows on title memory 1 MiB
+            // apart instead of 4 MiB, with their tails trimmed. On a 16 GB laptop (a tester's measurement) the
+            // windows went from 3,400 to 2,598 MB and the memory shared with the card from 6.0 to 5.2 GB. Extra
+            // switches set below still override these.
+            double ramGb = MemoryCheck.RamGb();
+            if (ramGb > 0 && ramGb <= 16.5) { env["VICTORY_WINDOW_KB"] = "1024"; env["VICTORY_WINDOW_TAILS"] = "1"; }
             // Water without its tiled light (the two programs that leave black tiles on NVIDIA).
             if (s.Get("water", "light") == "nopatches") env["VICTORY_LEAVE_OUT"] = env["VICTORY_LEAVE_OUT"] + ",a5a5000000000024,a5a5000000000029";
             // Lossless Scaling (an app the player starts): DLSS Frame Generation off (the DLSS block above sets it only
