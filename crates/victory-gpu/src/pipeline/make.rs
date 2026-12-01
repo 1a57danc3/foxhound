@@ -273,6 +273,32 @@ fn screen_budget() -> Duration {
     })
 }
 
+/// As [`screen_budget`], for compute pipelines in the first frames of the world and for the
+/// program that makes the faces' shape map (`VICTORY_COMPUTE_WAIT_MS`, 10 s; 0: as any other
+/// pipeline, in [`wait_budget`]). A once-only compute pass dropped on its first dispatch loses
+/// its output for the session: the faces' shape map is made once, so a face drawn without it
+/// stays wrong. Other compute pipelines wait at most [`COMPUTE_LATE_MS`] a frame in this
+/// budget, so that a slow one in play makes a short hitch, not a long one. After
+/// VIctory-Belobug-AMD 803a301c (eikkapine).
+fn compute_budget() -> Duration {
+    static BUDGET: OnceLock<Duration> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let millis = std::env::var("VICTORY_COMPUTE_WAIT_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10_000);
+        tracing::info!(millis, "compute pipelines wait in a budget of their own (VICTORY_COMPUTE_WAIT_MS; 0: as the others)");
+        Duration::from_millis(millis)
+    })
+}
+
+/// The most a compute pipeline that is not a once-only one waits a frame in [`compute_budget`].
+const COMPUTE_LATE_MS: u64 = 400;
+
+/// The frames from the start in which every compute pipeline is a once-only one (the world's
+/// first frames make what later frames read).
+const COMPUTE_EARLY_FRAMES: u64 = 180;
+
+/// The program that makes the faces' shape map, by its hash.
+const FACE_SHAPES: &str = "a5a5000000000026";
+
 /// Whether passes over the screen go before the others.
 fn screens_first() -> bool {
     !screen_budget().is_zero()
@@ -352,16 +378,26 @@ fn shared_budget() -> bool {
 
 /// Waits for `p` while frame `frame` has budget left.
 fn wait(p: &Pending, frame: u64) {
-    let screen = p.screen && screens_first();
-    let budget = if screen { screen_budget() } else { wait_budget() };
+    let compute = p.graphics.is_none() && !p.shaders.is_empty() && !compute_budget().is_zero();
+    let screen = !compute && p.screen && screens_first();
+    // (A once-only compute pass keeps the whole of its own budget, not shared with others.)
+    let once = compute && (frame < COMPUTE_EARLY_FRAMES || p.shaders.iter().any(|s| s.hash == FACE_SHAPES));
+    let (bucket, budget) = if compute {
+        (2, if once { compute_budget() } else { compute_budget().min(Duration::from_millis(COMPUTE_LATE_MS)) })
+    } else if screen {
+        (1, screen_budget())
+    } else {
+        (0, wait_budget())
+    };
     if budget.is_zero() {
         return;
     }
     // The frame the budget belongs to, and what was waited of it (or is
-    // taken by a thread waiting now); of the passes over the screen too.
-    static SPENT: [Mutex<(u64, Duration)>; 2] = [const { Mutex::new((u64::MAX, Duration::ZERO)) }; 2];
-    let spent_of = &SPENT[usize::from(screen)];
-    let shared = shared_budget();
+    // taken by a thread waiting now): 0 the others, 1 passes over the
+    // screen, 2 compute.
+    static SPENT: [Mutex<(u64, Duration)>; 3] = [const { Mutex::new((u64::MAX, Duration::ZERO)) }; 3];
+    let spent_of = &SPENT[bucket];
+    let shared = !once && shared_budget();
     let left = {
         let mut spent = spent_of.lock().unwrap_or_else(|e| e.into_inner());
         if spent.0 != frame {
@@ -379,6 +415,15 @@ fn wait(p: &Pending, frame: u64) {
     let started = Instant::now();
     p.completion.wait(started, left, || p.made.get().is_some());
     let waited = started.elapsed().min(left);
+    if compute && waited > Duration::from_millis(100) {
+        tracing::info!(
+            ms = waited.as_millis() as u64,
+            made = p.made.get().is_some(),
+            once,
+            shaders = ?p.shaders,
+            "a compute dispatch waited for its host pipeline (VICTORY_COMPUTE_WAIT_MS=0: as the others)"
+        );
+    }
     if screen && waited > Duration::from_millis(500) {
         tracing::info!(
             ms = waited.as_millis() as u64,
