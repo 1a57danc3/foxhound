@@ -2984,7 +2984,8 @@ static PC_IDLE: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::
 
 /// The textures [`let_go_pc_idle`] let go and when (`crate::host::now_ms`), until they are made
 /// again or a minute has passed: for the count of those that came back.
-static PC_IDLE_GONE: std::sync::Mutex<Vec<(usize, u64)>> = std::sync::Mutex::new(Vec::new());
+static PC_IDLE_GONE: std::sync::Mutex<std::collections::BTreeMap<usize, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// Title texture `at` got a host copy: counted if [`let_go_pc_idle`] let its last one go within
 /// the last minute (the cost of that sweep: a texture uploaded again).
@@ -2994,8 +2995,7 @@ fn pc_idle_back(at: usize) {
         return;
     }
     let mut gone = PC_IDLE_GONE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(i) = gone.iter().position(|&(was, _)| was == at) {
-        let (_, when) = gone.swap_remove(i);
+    if let Some(when) = gone.remove(&at) {
         if crate::host::now_ms() < when + 60_000 {
             PC_IDLE[2].fetch_add(1, Relaxed);
         }
@@ -3013,7 +3013,7 @@ fn pc_idle_said(gone: &[usize], bytes: u64, in_pc: usize) {
         PC_IDLE[0].fetch_add(gone.len() as u64, Relaxed);
         PC_IDLE[1].fetch_add(bytes, Relaxed);
         let mut list = PC_IDLE_GONE.lock().unwrap_or_else(|e| e.into_inner());
-        list.retain(|&(_, when)| now < when + 60_000);
+        list.retain(|_, &mut when| now < when + 60_000);
         list.extend(gone.iter().map(|&at| (at, now)));
     }
     let went = PC_IDLE[0].load(Relaxed);
