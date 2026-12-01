@@ -419,7 +419,9 @@ pub fn record_at(list: *const std::ffi::c_void) {
                 }
                 taken
             };
-            let mut any = false;
+            // (The title's state is set again whenever anything was taken: the index pass may have
+            // run for a build dropped after it.)
+            let any = !take.is_empty();
             let full = || REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() > budget_bytes();
             for (req, inputs) in take {
                 // Past the budget with nothing evictable: refused (counted), never past it; a
@@ -428,7 +430,7 @@ pub fn record_at(list: *const std::ffi::c_void) {
                     dropped();
                     continue;
                 }
-                any |= rec::build(host_list, req.console, &inputs, frame);
+                rec::build(host_list, req.console, &inputs, frame);
             }
             evict(frame);
             #[cfg(windows)]
