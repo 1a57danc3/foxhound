@@ -1152,8 +1152,16 @@ namespace Foxhound
             if (c.SelectedIndex < 0) return;
             store.Set(o.Key, o.Values[c.SelectedIndex]);
             // Frame generation of AMD's or Lossless Scaling's with DLSS Quality froze the development PC; with Balanced not.
+            // The player's DLSS choice is theirs: asked, never changed silently (owner, 2026-12-02).
             string fgNow = store.Get("framegen", "0"), dlssNow = store.Get("dlss", "balanced");
-            if (o.Key == "framegen" && (fgNow == "fsr" || fgNow == "lossless") && (dlssNow == "quality" || dlssNow == "dlaa")) store.Set("dlss", "balanced");
+            if (o.Key == "framegen" && (fgNow == "fsr" || fgNow == "lossless") && (dlssNow == "quality" || dlssNow == "dlaa")
+                && MessageBox.Show(c.FindForm(),
+                    "AMD FSR 3 or Lossless Scaling frame generation together with DLSS " + (dlssNow == "dlaa" ? "DLAA" : "Quality") +
+                    " froze the development PC; with DLSS Balanced it did not.
+
+Set DLSS to Balanced? (No keeps your choice.)",
+                    "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) == DialogResult.Yes)
+                store.Set("dlss", "balanced");
             store.Save();
             Fill();
             ShowHint(o);
@@ -1588,7 +1596,8 @@ namespace Foxhound
                     if (found != null)
                     {
                         store.Set("streamline_dir", found);
-                        if (store.Get("dlss", "off") == "off") store.Set("dlss", "balanced");
+                        if (store.Get("dlss", "off") == "off" && store.Get("dlss_off_no_folder", "") == "1") store.Set("dlss", "balanced");
+                        store.Set("dlss_off_no_folder", "");
                         store.Save();
                     }
                 }
@@ -1774,7 +1783,9 @@ namespace Foxhound
                 string found = InterposerFolder(guess, 3);
                 if (found != null) { store.Set("streamline_dir", found); return; }
             }
-            if (!store.Has("dlss")) store.Set("dlss", "off");
+            // Off because no Streamline folder is known: marked, so that giving the folder later turns DLSS on, while
+            // a player's own "off" stays off.
+            if (!store.Has("dlss")) { store.Set("dlss", "off"); store.Set("dlss_off_no_folder", "1"); }
         }
 
         // The folder of the translated shaders and pipelines (several GB): another drive when C: is full.
@@ -1805,7 +1816,8 @@ namespace Foxhound
                     return;
                 }
                 store.Set("streamline_dir", found);
-                if (store.Get("dlss", "off") == "off") store.Set("dlss", "balanced");
+                if (store.Get("dlss", "off") == "off" && store.Get("dlss_off_no_folder", "") == "1") store.Set("dlss", "balanced");
+                store.Set("dlss_off_no_folder", "");
                 store.Save();
                 ShowPaths();
                 panel.Fill();
