@@ -1,7 +1,8 @@
-//! Frame generation only while the title holds its frame rate: frames are generated only while the
-//! title's own (rendered) frames come at least 30 a second, steadily (`VICTORY_FRAMEGEN_MIN_FPS`,
-//! 30 unless set; `0`: whenever frame generation is chosen, as before). Below that a generated frame
-//! between two slow ones is shown late and the game feels worse than without it.
+//! At the player's choice only (`VICTORY_FRAMEGEN_MIN_FPS=30`, the launcher's "Frame generation under
+//! 30 fps" row; unset or 0: frame generation runs whenever the player chose it, as before): frames are
+//! generated only while the title's own (rendered) frames come at least that many a second, steadily.
+//! Below that a generated frame between two slow ones is shown late. Nothing switches frame
+//! generation by itself unless the player asked for this.
 //!
 //! Decided on the title's presents, before any frame is generated: on when 90 % of the frames of
 //! the last 5 seconds took a 30th of a second or less; off when the median of the last 2 seconds is
@@ -83,12 +84,14 @@ impl Gate {
     }
 }
 
-/// `VICTORY_FRAMEGEN_MIN_FPS` (30 unless set; 0: always).
+/// `VICTORY_FRAMEGEN_MIN_FPS` (0 unless set: always, the player's choice; 30: the player's opt-in).
 fn min_fps() -> u32 {
     static SET: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *SET.get_or_init(|| {
-        let fps = std::env::var("VICTORY_FRAMEGEN_MIN_FPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(30);
-        tracing::info!(fps, "frame generation runs only while the title's own frames come at least this many a second (VICTORY_FRAMEGEN_MIN_FPS; 0: always)");
+        let fps = std::env::var("VICTORY_FRAMEGEN_MIN_FPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if fps > 0 {
+            tracing::info!(fps, "frame generation runs only while the title's own frames come at least this many a second, as the player asked (VICTORY_FRAMEGEN_MIN_FPS)");
+        }
         fps
     })
 }
