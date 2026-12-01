@@ -143,7 +143,10 @@ pub fn texture_slots_holding(at: usize, len: usize) -> usize {
 #[cfg(windows)]
 pub use inplace::{title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view};
 #[cfg(windows)]
-pub use shadow::{card_may_have_written, title_memory_write_combined};
+pub use shadow::{
+    card_may_have_written, gpu_readonly_noted, title_memory_gpu_readonly, title_memory_gpu_writable,
+    title_memory_write_combined,
+};
 #[cfg(windows)]
 pub use watch::{
     SoftViews, kernel_writing, soft_view_guards, title_memory_allocated, title_memory_decommitted, title_memory_freed,
