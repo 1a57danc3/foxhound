@@ -7888,6 +7888,12 @@ impl Host {
         let away = prelude_away()
             && runs.iter().enumerate().all(|(i, a)| runs[..i].iter().all(|b| !std::ptr::eq(*a, *b)));
         let mut preludes: Vec<(usize, Recording)> = Vec::new();
+        // The list of steps done on the card while the helper records it
+        // (`card_steps::aside`, `VICTORY_CARD_STEPS_ASIDE`): its steps are run as
+        // any list's, its place among the lists is kept, and its command list is
+        // not touched until the helper is done (below).
+        let own_aside = own.as_ref().filter(|own| own.aside()).map(|own| std::ptr::from_ref(own.list()));
+        let mut own_aside_at = None;
         for list in runs {
             list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
             firsts.push(lists.len());
@@ -7901,7 +7907,12 @@ impl Host {
             } else if let Some(prelude) = list.prelude(uploads) {
                 lists.push(Some(prelude));
             }
-            lists.push(list.list.cast().ok());
+            if own_aside.is_some_and(|own| std::ptr::eq(own, *list)) {
+                own_aside_at = Some(lists.len());
+                lists.push(None);
+            } else {
+                lists.push(list.list.cast().ok());
+            }
         }
         batch.fill();
         stage.next("submit: the last refreshes");
@@ -7967,6 +7978,14 @@ impl Host {
             crate::tilepool::map_pending();
         }
         split.part(4);
+        // The list of steps done on the card that the helper records
+        // (`card_steps::aside`): waited for and closed here, on this thread
+        // (`HostList::close`), before anything sends it; only then is its
+        // command list taken.
+        if let (Some(at), Some(own)) = (own_aside_at, own.as_ref()) {
+            let _waiting = crate::timeline::span("submit: the steps on the card, recorded aside");
+            lists[at] = own.command_list();
+        }
         if publish {
             // Its fence value now, under the lock: what is sent later, by
             // any thread, signals a higher one.
