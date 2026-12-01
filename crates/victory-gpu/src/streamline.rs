@@ -526,10 +526,13 @@ pub fn init(asked: &Asked) -> Available {
         FSR_UP_WANTED.store(true, Release);
         tracing::info!(mode = asked.mode.name(), "FSR upscaling: AMD's PC upscaler takes the title's upscalings in DLSS's place, the scene at the mode's scale");
     }
-    let fsr_needs_dlss = asked.fsr_framegen && !asked.series_s && !fsr_upscale && (!available.dlss || asked.mode == Mode::Dlaa);
+    // On both profiles: on Series S without an upscaling of ours the title runs its own upscaler beside
+    // frame generation, and it stopped on its own check there (VIctibard's finding; its issues #272,
+    // #308, #331). Off then, with the reason said; the launcher asks the player to choose an upscaler.
+    let fsr_needs_dlss = asked.fsr_framegen && !fsr_upscale && (!available.dlss || asked.mode == Mode::Dlaa);
     if fsr_needs_dlss {
         tracing::warn!(
-            "FSR 3 frame generation stays off: on Series X it needs DLSS upscaling (Quality, Balanced or Performance, not DLAA), which is off or did not start; on a card without DLSS (AMD, Intel, NVIDIA before RTX) choose the Series S profile, where the title's own upscaling feeds it, or FSR on PC as the upscaler"
+            "FSR frame generation stays off: it needs DLSS upscaling (Quality, Balanced or Performance, not DLAA) or FSR upscaling (VICTORY_FSR_UPSCALE), on either profile; without one the title can stop on its own check"
         );
     }
     let fsr_framegen = asked.fsr_framegen && !fsr_needs_dlss && fsr::init(&asked.fidelityfx_dir);
