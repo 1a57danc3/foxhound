@@ -3677,6 +3677,8 @@ impl<'a> Lower<'a> {
         // leaves its note to it. After bigsplash 9d1cf611 (SloppyBro).
         // `VICTORY_FAULT_NOTES_WAVE=0`: a note per lane.
         let once = super::fault_notes_wave().then(|| {
+            // (The program now uses wave operations: its flags say so.)
+            self.s.flags |= flags::WAVE_OPS;
             let c = self.cur;
             let i32t = self.s.t.i32;
             let lane = self.s.op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
