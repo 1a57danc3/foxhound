@@ -723,6 +723,7 @@ const UPLOAD_WAITS: usize = 2;
 /// references but the one of its owner: each slot that shows it keeps one). For setting a mark
 /// of a wrongly coloured object against what the slots were given in that second.
 fn log_neutral() {
+    ages::line();
     use std::sync::atomic::Ordering::Relaxed;
     static AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static WAS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
@@ -3650,6 +3651,7 @@ impl HostHeap {
                 kin => kin.kept(keep_shown()),
             });
             if shown == 0 || !kept {
+                ages::neutral(old.as_ref(), &view);
                 #[cfg(feature = "diagnostics")]
                 note_before(index, shown, "neutral");
                 self.quick_is(index, 0);
@@ -3921,6 +3923,7 @@ impl HostHeap {
                 if let Some(since) = f.late {
                     late_flipped += 1;
                     let frames = crate::frame::current().saturating_sub(since);
+                    ages::shown(frames);
                     let n = LATE[0].fetch_add(1, Relaxed) + 1;
                     let all = LATE[1].fetch_add(frames, Relaxed) + frames;
                     let most = LATE[2].fetch_max(frames, Relaxed).max(frames);
@@ -5141,6 +5144,7 @@ impl HostHeap {
                     kin => kin.kept(keep_shown()),
                 });
                 if shown == 0 || !kept {
+                    ages::neutral(old.as_ref(), &view);
                     #[cfg(feature = "diagnostics")]
                     note_before(index, shown, "neutral, new texture");
                     self.quick_is(index, 0);
@@ -6321,6 +6325,128 @@ pub(crate) static KEPT_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::
 fn keep_views() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_KEEP_VIEWS").is_none_or(|v| v != "0"))
+}
+
+/// Diagnostics, `VICTORY_TEXTURE_AGES=1` (off; a flag read per event
+/// otherwise): every 5 s, how long slots that showed the neutral texture
+/// waited for their new one (frames from the slot's write to the texture
+/// shown, a histogram), the neutral events by what the slot showed before,
+/// and of those whose old and new views are of other dimensions, which
+/// dimensions (the view's dimension number; 0: a buffer or not known).
+mod ages {
+    use super::{Kin, View, kin};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub(super) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_AGES").is_some_and(|v| v == "1"))
+    }
+
+    /// Frames waited, by bucket: 0, 1, 2, 3-4, 5-8, 9-16, 17-32, 33-64,
+    /// 65-128, more.
+    const BUCKETS: [&str; 10] = ["0", "1", "2", "3-4", "5-8", "9-16", "17-32", "33-64", "65-128", ">128"];
+    static WAITED: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    /// Neutral events by what the slot showed before: nothing, the same
+    /// texture or one moved, another size, another texture of the same
+    /// dimension, another dimension.
+    const BEFORE: [&str; 5] = ["nothing", "same or moved", "another size", "another texture", "another dimension"];
+    static NEUTRAL_BY: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    /// Of "another dimension": (old, new) dimension pairs.
+    static PAIRS: std::sync::Mutex<Vec<((u32, u32), u64)>> = std::sync::Mutex::new(Vec::new());
+
+    fn bucket(frames: u64) -> usize {
+        match frames {
+            0..=2 => frames as usize,
+            3..=4 => 3,
+            5..=8 => 4,
+            9..=16 => 5,
+            17..=32 => 6,
+            33..=64 => 7,
+            65..=128 => 8,
+            _ => 9,
+        }
+    }
+
+    /// The dimension a shader reading `view` sees (0: a buffer, or not known).
+    fn dimension(view: &View) -> u32 {
+        match view {
+            View::Placed(false, resource, desc) if resource[0] != 1 => desc[1],
+            View::Shader(r, Some(desc)) if crate::resource::buffer_bytes(*r as crate::object::This).is_none() => desc[1],
+            _ => 0,
+        }
+    }
+
+    /// A slot written with `new` shows the neutral texture until it is made;
+    /// it showed `old`.
+    pub(super) fn neutral(old: Option<&View>, new: &View) {
+        if !on() {
+            return;
+        }
+        let class = match old.map(|old| kin(old, new)) {
+            None => 0,
+            Some(Kin::Same | Kin::Moved) => 1,
+            Some(Kin::Sized) => 2,
+            Some(Kin::Other) => 3,
+            Some(Kin::None) => 4,
+        };
+        NEUTRAL_BY[class].fetch_add(1, Relaxed);
+        if class == 4
+            && let Some(old) = old
+        {
+            let pair = (dimension(old), dimension(new));
+            let mut pairs = PAIRS.lock().unwrap_or_else(|e| e.into_inner());
+            match pairs.iter_mut().find(|(p, _)| *p == pair) {
+                Some((_, n)) => *n += 1,
+                None if pairs.len() < 64 => pairs.push((pair, 1)),
+                None => {}
+            }
+        }
+    }
+
+    /// A slot that showed the neutral texture shows its new one, `frames`
+    /// after its write.
+    pub(super) fn shown(frames: u64) {
+        if on() {
+            WAITED[bucket(frames)].fetch_add(1, Relaxed);
+        }
+    }
+
+    /// Every 5 s: the counts since the last line.
+    pub(super) fn line() {
+        if !on() {
+            return;
+        }
+        static AT: AtomicU64 = AtomicU64::new(0);
+        let now = crate::host::now_ms();
+        let at = AT.load(Relaxed);
+        if now < at + 5000 || AT.compare_exchange(at, now, Relaxed, Relaxed).is_err() {
+            return;
+        }
+        let waited: Vec<String> =
+            WAITED.iter().zip(BUCKETS).map(|(n, b)| format!("{b}: {}", n.swap(0, Relaxed))).collect();
+        let before: Vec<String> =
+            NEUTRAL_BY.iter().zip(BEFORE).map(|(n, b)| format!("{b} {}", n.swap(0, Relaxed))).collect();
+        let mut pairs = std::mem::take(&mut *PAIRS.lock().unwrap_or_else(|e| e.into_inner()));
+        pairs.sort_unstable_by_key(|&(_, n)| std::cmp::Reverse(n));
+        let pairs: Vec<String> = pairs.iter().take(8).map(|((a, b), n)| format!("{a}->{b} x{n}")).collect();
+        tracing::info!(
+            "texture ages (VICTORY_TEXTURE_AGES), the last 5 s: slots shown after the neutral texture, by frames from their write: {}; neutral texture given, by what the slot showed before: {}; of another dimension, old->new dimension: {}",
+            waited.join(", "),
+            before.join(", "),
+            if pairs.is_empty() { "none".to_string() } else { pairs.join(", ") }
+        );
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn buckets_cover_the_frames() {
+            let b = super::bucket;
+            assert_eq!([b(0), b(1), b(2), b(3), b(4), b(5), b(8), b(9), b(16), b(17), b(32), b(33), b(64), b(65), b(128), b(129)], [
+                0, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9
+            ]);
+        }
+    }
 }
 
 /// What the texture view a slot is written with has to do with the one it
