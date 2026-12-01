@@ -129,6 +129,9 @@ pub(crate) struct HostHeap {
     /// not free slots belonging to the new heap.
     id: u64,
     pub(crate) buffer_sweep: Mutex<crate::draw::BufferSweep>,
+    /// Slots the texture pass beside the lists left to them
+    /// (`crate::host::aside::textures_switch`).
+    pub(crate) handed: Mutex<crate::host::aside::Handed>,
     pub(crate) buffer_frame: std::sync::atomic::AtomicU64,
     pub(crate) heap: ID3D12DescriptorHeap,
     cpu: usize,
@@ -1709,6 +1712,11 @@ impl TextureQueue {
         (self.entries[pos as usize].write == write).then_some(pos as usize)
     }
 
+    /// Whether slot `index` is here as `write` and due at `frame`.
+    fn due_as(&self, index: u32, write: u64, frame: u64) -> bool {
+        self.same_pos(index, write).is_some_and(|pos| self.entries[pos].due <= frame)
+    }
+
     /// The entry of `index` if it is still the write the pass was handed.
     fn same(&mut self, index: u32, write: u64) -> Option<&mut Entry> {
         let pos = self.same_pos(index, write)?;
@@ -2608,6 +2616,7 @@ impl HostHeap {
             buffers: Slots::new(count as usize),
             changed: Slots::new(count as usize),
             textures: Mutex::new(TextureQueue::with_marks(marks.clone())),
+            handed: Mutex::default(),
             marks,
             due_hints: [const { std::sync::atomic::AtomicUsize::new(0) }; 3],
             tabled: (0..if sampler { 0 } else { count })
@@ -2967,6 +2976,12 @@ impl HostHeap {
     pub(crate) fn texture_slot_later(&self, index: u32, write: u64, frame: u64, most: u64) {
         let mut textures = self.queue(super::queue_site::TELL);
         textures.later(index, write, frame, most);
+    }
+
+    /// Whether title slot `index` is in the queue as `write` and due at
+    /// `frame`: nothing has served it since it was handed out so.
+    pub(crate) fn texture_slot_due_as(&self, index: u32, write: u64, frame: u64) -> bool {
+        self.queue(super::queue_site::TELL).due_as(index, write, frame)
     }
 
     /// See [`TextureQueue::hold`].
