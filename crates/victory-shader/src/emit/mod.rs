@@ -267,6 +267,14 @@ pub fn group_sync() -> u8 {
     })
 }
 
+/// Whether the refused programs (none in this tree) take the wave-wide form on a 32-lane host
+/// (`VICTORY_WAVE_WIDE_REFUSED=0`: they are refused, as before, and their dispatches dropped). Part
+/// of the translation: the shader cache keys on it.
+fn widened_from_refused() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_REFUSED").is_none_or(|v| v != "0"))
+}
+
 /// Whether buffer atomics of the ray-tracing structure builder stand between
 /// two fences (`VICTORY_BVH_FENCES=0`: they do not). Part of the
 /// translation: the shader cache keys on it.

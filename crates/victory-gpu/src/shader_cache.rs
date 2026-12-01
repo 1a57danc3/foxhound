@@ -81,6 +81,7 @@ fn build() -> [u8; 32] {
             // Whether shadow rays answer as occluded while no structures are built, and whether
             // they are built.
             "VICTORY_SHADOW_RAYS_LIT",
+            "VICTORY_WAVE_WIDE_REFUSED",
             "VICTORY_BVH_BUILDER",
             "VICTORY_LDS_LOOP_ATOMICS",
             "VICTORY_LDS_BOUNDS",
