@@ -8712,9 +8712,8 @@ impl<'a> Lower<'a> {
     /// the host's heap).
     ///
     /// Tables too: a view that does not begin on 16 bytes cannot be raw, and
-    /// a pixel program of the main pass (a5a500000000001b, stopped at in the
-    /// device losses of runs n03 and n04) reads a structured one of 8 byte
-    /// elements at 8 as raw bytes per lane.
+    /// a pixel program may read a structured view of 8-byte elements, placed
+    /// at 8, as raw bytes per lane (a device loss otherwise).
     fn raw_twin(&mut self, src: &Source, index: V, sampler: bool, props: (u32, u32)) -> (V, bool) {
         // Raw and constant buffers (DXIL resource kinds 11 and 13).
         const RAW: u32 = 11;
@@ -14413,9 +14412,8 @@ mod tests {
             usage: 0,
             half: true,
         };
-        // a character mesh program a5a5000000000001 and its pixel
-        // shader a5a5000000000031: TEXCOORD6 is one value at register 4
-        // column 3; parameter 3 (rows 6 and 7) carries it in dword 3.
+        // A mesh program and pixel shader pair where TEXCOORD6 is one value at
+        // register 4 column 3; parameter 3 (rows 6 and 7) carries it in dword 3.
         let sig = vec![
             element(1, 2, 0, 4),
             element(2, 3, 0, 4),
@@ -14451,7 +14449,7 @@ mod tests {
         assert_eq!(at(9, 4), Some((10, 0)));
         assert_eq!(at(12, 3), Some((12, 3)));
         assert_eq!(at(12, 4), None);
-        // The common layout (a5a5000000000015): TEXCOORD7 is two values at
+        // A common layout: TEXCOORD7 is two values at
         // register 1 columns 2-3; parameter 0 is TEXCOORD0, TEXCOORD1,
         // TEXCOORD7.
         let sig = vec![

@@ -206,13 +206,12 @@ thread_local! {
 /// depth-stencil test too (DXIL shader flag ForceEarlyDepthStencil). Without
 /// it the host tests after the program wherever the program writes to
 /// unordered views or discards, and its writes to unordered views land for
-/// pixels the depth test then rejects. The title's transparent pass (glass)
-/// keeps its nearest depth and motion with 64-bit atomics into a texture that
-/// a later full-screen draw writes into the scene depth and motion vectors
-/// with the depth test off: glass behind a character's hair took the hair's
-/// place there, and the heat-haze and in-scattering pass
-/// (a5a500000000002a), which picks its effect by each pixel's distance, read
-/// those pixels at the glass's (or the world's beyond it) distance. Off by
+/// pixels the depth test then rejects. A transparent pass keeps its nearest
+/// depth and motion with 64-bit atomics into a texture that a later
+/// full-screen draw writes into the scene depth and motion vectors with the
+/// depth test off: pixels behind it took the wrong depth there, and a later
+/// full-screen pass that picks its effect by each pixel's distance read them
+/// at that wrong distance. Off by
 /// default. Part of the translation: the shader cache keys on it
 /// (`victory-gpu`'s does, while it is on).
 pub fn early_depth() -> bool {
@@ -294,7 +293,8 @@ pub fn group_sync() -> u8 {
     })
 }
 
-/// Whether the refused programs (none in this tree) take the wave-wide form on a 32-lane host
+/// Whether the programs of the title profile's `wave_wide_refused` role take the wave-wide form on a
+/// 32-lane host
 /// (`VICTORY_WAVE_WIDE_REFUSED=0`: they are refused, as before, and their dispatches dropped). Part
 /// of the translation: the shader cache keys on it.
 fn widened_from_refused() -> bool {
@@ -394,9 +394,9 @@ pub fn rdna_float() -> u32 {
 /// turn with the CPU's writes as recorded, `--no-merge`; the replay is 2 GB
 /// over the card's budget, as the game runs near it). In two of four replays
 /// the title's pipelines took 50.7 -> 40.3 and 44.4 -> 36.5 ms with all four
-/// bits: the volumetric light gather (`a5a500000000000e`)
+/// bits: a volumetric light gather
 /// 5.0 -> 1.2 and 3.3 -> 0.9 ms (MAX_MIN and MED3 alone: 4.6 -> 0.8), the
-/// tiled lighting (`a5a5000000000020`) 4.1 -> 0.2 and 2.6 ->
+/// tiled lighting pass 4.1 -> 0.2 and 2.6 ->
 /// 0.2 ms (LEGACY with ZERO_SIGN, its own code alone); in the other two the
 /// old forms ran fast too (30.8 -> 31.5 and 32.1 -> 30.7 ms, no pipeline off
 /// by more than its noise): the cost of the old forms depends on where the
@@ -664,11 +664,9 @@ fn prepare(container: &[u8]) -> Result<Prepared<'_>, ShaderError> {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
         })?;
-    // The water's tile lists, a slot per lane on hosts of 32-lane waves ([`water_tile_append`]).
     // Patches of a program's code the run's title profile gives (`profile_roles`): on hosts of
     // 32-lane waves, for wave64 compute programs, each role behind its switch.
-    let profile_patched = lower::host_max_wave() == 32 && native.stage == HwStage::Cs && native.wave64 && {
-        let mut any = false;
+    if lower::host_max_wave() == 32 && native.stage == HwStage::Cs && native.wave64 {
         for (role, on) in [
             (profile_roles::TILE_LIST_APPEND, water_tile_append::on()),
             (profile_roles::TILE_LIST_LOCAL_PLAIN, water_tile_append::local_plain()),

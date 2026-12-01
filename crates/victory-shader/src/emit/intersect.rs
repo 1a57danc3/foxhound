@@ -62,7 +62,7 @@ pub(in crate::emit) fn forget_program() {
 
 /// The start of the shadow-ray programs' name in the title's shader container, as its length and
 /// FNV-1a hash (no names of the title are in this repository); it begins with the compute prefix
-/// `CS_`. The variant `a5a5000000000008` is among them.
+/// `CS_`. It covers every variant of those programs.
 const SHADOW_RAYS: (usize, u64) = (0, 0); // (the programs' name is the title profile's: none in this tree)
 
 /// Whether a program's rays are shadow rays that are to answer as occluded: a program of that
