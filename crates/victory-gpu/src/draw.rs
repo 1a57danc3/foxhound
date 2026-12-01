@@ -4617,6 +4617,18 @@ impl State {
         (served, end)
     }
 
+    /// A timestamp in front of the command of `kind` about to be recorded,
+    /// named by the bound pipeline (`VICTORY_PROFILE=1`, `crate::host::prof`).
+    fn prof_mark(&self, list: &HostList, kind: u8) {
+        if !crate::host::prof::on() {
+            return;
+        }
+        let pipeline = self.pipeline;
+        crate::host::prof::mark(list, kind, pipeline, || {
+            crate::pipeline::host_pipeline(pipeline as This).map_or_else(|| format!("{pipeline:#x}"), |p| p.name.clone())
+        });
+    }
+
     /// For the frame listing, after a dropped dispatch's line: its group
     /// counts and the compute root arguments it was recorded with (root
     /// constants as hex dwords, root views with the title buffer they
@@ -4720,6 +4732,7 @@ impl State {
                 unsafe { list.list.SetComputeRoot32BitConstant(param, threads[0], word) };
             }
         }
+        self.prof_mark(list, crate::host::prof::DISPATCH);
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
         self.buffers_written();
@@ -5313,6 +5326,7 @@ impl State {
             if x > 65_535 {
                 once!(x, "a mesh dispatch of more groups than the host takes: cut");
             }
+            self.prof_mark(list, crate::host::prof::MESH);
             // SAFETY: an open list with everything set.
             unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
             self.drew(Some(p));
@@ -5815,6 +5829,7 @@ impl State {
             if let Some(viewport) = frontend {
                 viewports(list, &[viewport]);
             }
+            self.prof_mark(list, crate::host::prof::DRAW);
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -6026,6 +6041,7 @@ impl State {
         if ran {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
+            self.prof_mark(list, crate::host::prof::INDEXED);
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -6379,6 +6395,7 @@ impl State {
                 if kind == MESH {
                     self.mesh_scissor(list, true);
                 }
+                self.prof_mark(list, if kind == DISPATCH { crate::host::prof::INDIRECT_DISPATCH } else { crate::host::prof::INDIRECT_DRAW });
                 // SAFETY: an open list with everything set; the scratch buffer and
                 // host copies are kept alive by the list, and the signature is cached.
                 unsafe {

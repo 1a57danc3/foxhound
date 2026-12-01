@@ -578,6 +578,12 @@ pub(crate) fn log() {
     );
 }
 
+/// For the memory by holder (`crate::host::prof`): the bytes of the blocks
+/// of textures (the card's) and of staging buffers (the PC's, shared).
+pub(crate) fn blocks_bytes() -> [u64; 2] {
+    [lock(&TEXTURES).blocks() as u64 * texture_block(), lock(&STAGING).blocks() as u64 * BLOCK]
+}
+
 /// For the memory line: blocks of textures and of staging buffers, in MiB.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn memory() -> [u64; 2] {

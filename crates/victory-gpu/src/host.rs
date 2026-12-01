@@ -1581,6 +1581,9 @@ const BATCHES: u32 = 8;
 
 /// A host command list and its allocator, always used together.
 pub(crate) struct HostList {
+    /// The card's time by pass: this recording's timestamps ([`prof`],
+    /// `VICTORY_PROFILE=1`).
+    prof: Mutex<prof::ListStamps>,
     allocator: ID3D12CommandAllocator,
     pub(crate) list: ID3D12GraphicsCommandList,
     pub(crate) list6: Option<ID3D12GraphicsCommandList6>,
@@ -5045,6 +5048,17 @@ pub(crate) mod awake;
 mod card_steps;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
+pub(crate) mod prof;
+
+/// Puts the profile's end stamp and resolve into a host list when dropped
+/// (`VICTORY_PROFILE=1`, [`prof::close`]).
+struct ProfClose<'a>(&'a HostList);
+
+impl Drop for ProfClose<'_> {
+    fn drop(&mut self) {
+        prof::close(self.0);
+    }
+}
 mod panel;
 mod place;
 mod send;
@@ -5475,6 +5489,7 @@ impl Host {
                 scratch: Mutex::default(),
                 states: Mutex::default(),
                 twins: Mutex::default(),
+                prof: Mutex::default(),
                 has_prelude_uploads: std::sync::atomic::AtomicBool::new(false),
                 prelude,
                 pipelines,
@@ -5752,6 +5767,7 @@ impl Host {
                 (|| -> windows::core::Result<()> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    prof::own_begin(list, prof::OWN_SEND);
                     if upcheck::on() {
                         looks = upcheck::record(self, list, &dirty);
                     }
@@ -5890,6 +5906,7 @@ impl Host {
                             }
                         }
                     }
+                    prof::own_end(list);
                     list.Close()?;
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
@@ -5972,6 +5989,7 @@ impl Host {
                 (|| -> windows::core::Result<ID3D12CommandList> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    prof::own_begin(list, prof::OWN_COMPARE);
                     // What the submission's shaders wrote, first.
                     list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
                         Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
@@ -6094,6 +6112,7 @@ impl Host {
                             CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
                         }
                     }
+                    prof::own_end(list);
                     list.Close()?;
                     list.cast()
                 })()
@@ -6674,9 +6693,11 @@ impl Host {
                 (|| -> windows::core::Result<()> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    prof::own_begin(list, prof::OWN_FETCH);
                     for &(i, lo, hi, at) in &pieces {
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
+                    prof::own_end(list);
                     list.Close()?;
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     self.card_sent();
@@ -8176,6 +8197,9 @@ impl HostList {
     pub(crate) fn close(&self) {
         let _closing = crate::timeline::span("closing a host list");
         self.left_open[0].store(0, Ordering::Release);
+        // The card's time by pass (`VICTORY_PROFILE=1`): the end stamp and
+        // the resolve (after the steps below, which record into the list).
+        let _prof = ProfClose(self);
         self.flush_indirect();
         self.twins_to_depth();
         self.textures_back();
@@ -8195,6 +8219,7 @@ impl HostList {
                 self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
             }
         }
+        drop(_prof);
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
             fail(format_args!(
@@ -8297,6 +8322,9 @@ impl HostList {
     /// Only after the list's last submission finished (every one is waited
     /// for).
     pub(crate) fn reset(&self) {
+        // Every submission of the recording has run: its stamps are read
+        // (`VICTORY_PROFILE=1`).
+        prof::harvest(self);
         // Before the epoch moves on below.
         let left_open = self.still_left_open();
         self.changed_something();
@@ -11348,6 +11376,7 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
+        prof::presented();
         #[cfg(feature = "diagnostics")]
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
         #[cfg(feature = "diagnostics")]
@@ -11726,6 +11755,7 @@ impl Meter {
                 }
             }
             crate::pool::log();
+            prof::line();
             if crate::resource::held_only() {
                 let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
                 let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));
