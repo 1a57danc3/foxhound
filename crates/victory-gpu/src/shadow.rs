@@ -192,7 +192,7 @@ pub(crate) fn cards() -> bool {
 ///   and the card was 97% busy at 3 fps; at 2048 (1,979 MB on the card) the
 ///   three heaviest took 0.19, 0.25 and 0.41 ms, all of the title's commands
 ///   27-44 ms a frame, and the release build ran gameplay at 21-25 fps
-///   (2026-11-26, three runs).
+///   (2026-11-26, logs coolfox-20261126-134258 / -140021 / -140546).
 /// - `> 12 GiB` and `< 20 GiB` (16 GB cards, whose WDDM budget is typically
 ///   ~13.5–15.2 GiB): `(4, 2048)` MiB.
 /// - `>= 20 GiB` (24–32+ GB cards): `(1, (budget_mb / 4).min(8192))` MiB,
@@ -514,10 +514,10 @@ fn window_card_most() -> u64 {
 
 /// The default of [`window_card_most`], in MiB, from the card's budget in
 /// bytes: none when it is not known; 9% of it, at most 1024 MiB, from 8 GiB
-/// on. 1024 on a 12 GB RTX card (budget 11,229 MB), with the copies of title
+/// on. 1024 on an RTX 4070 SUPER (budget 11,229 MB), with the copies of title
 /// buffers at 2048 ([`default_card_limits_mb`]), moved the reads of the
 /// title's allocator off the bus: the release build's gameplay went from
-/// 3 to 21-25 fps (2026-11-26).
+/// 3 to 21-25 fps (2026-11-26, log coolfox-20261126-140546).
 fn default_window_card_mb(local_vram_budget: Option<u64>) -> u64 {
     match local_vram_budget.map(|b| b >> 20) {
         Some(mb) if mb >= 8 * 1024 => (mb * 9 / 100).min(1024),
@@ -776,7 +776,7 @@ pub(crate) fn stale_pages(most: usize, say: &mut dyn FnMut(&Shadow, usize, usize
 /// Diagnostics (`VICTORY_WATCH_BYTES=<bytes>[,<bytes>]`, hex with `0x` or decimal): for every copy of a title
 /// buffer of exactly one of these lengths, the first 128 bytes of title memory and of the copy's CPU side, as
 /// words and as floats, whenever either changed since the last look. Written to follow two small buffers the
-/// title's CPU code and its shaders share (one capture, 2026-11-29): the table of 384 light colours and
+/// title's CPU code and its shaders share (capture opt13, 2026-11-29): the table of 384 light colours and
 /// strengths (0x1800 bytes) that scales what emissive surfaces show, whose entry for a small in-world screen held
 /// 0.55 where sunlit entries hold thousands, and the 32 bytes the exposure pass stores from a pixel shader.
 #[cfg(feature = "diagnostics")]
@@ -1962,7 +1962,7 @@ fn spin(there: impl Fn() -> bool) {
 
 /// How many threads are kept for [`wide`]: three eighths of the logical processors, 2 to 8
 /// (`VICTORY_WIDE_THREADS=<n>`, 1 to 32, in its place). A quarter of them, 2 to 6, until
-/// 2026-11-27: on 16 logical processors 4 threads; with 8, the heavy scenes measured had 13
+/// 2026-11-27: on 16 logical processors 4 threads; with 8, the first heavy scenes had 13
 /// seconds of 256 at 40 ms a frame or more in place of 28, and the stretch in which a scene
 /// streams in 38.9 ms a frame in place of 41.6 (runs v5q, v6q; gameplay not measured, the
 /// title's own threads want processors there, hence 6 of 16).
@@ -2718,8 +2718,8 @@ fn is_write_combined(start: u64, len: u64) -> bool {
 /// The write-back of shader writes (`Shadow::gpu_writes`: hashes after
 /// sends, compare passes after the lists, fetches of the pieces that differ
 /// and their merge into title memory) keeps title memory the newest for the
-/// title's CPU. Of what the gameplay frame compared (one
-/// run), seven of the eight largest ranges, about 360 of
+/// title's CPU. Of what the gameplay frame compared (log
+/// coolfox-20261126-184458), seven of the eight largest ranges, about 360 of
 /// 730 MB a frame, lie in the title's write-combined memory (protection
 /// 0x2404: 2.2 and 3.2 GB), and 36 MB a frame of it came back.
 ///
@@ -2742,7 +2742,7 @@ fn wc_no_back() -> bool {
 
 /// The smallest copy whose shader writes [`wc_no_back`] leaves on the card,
 /// in bytes (`VICTORY_WC_NO_BACK_MIN_KB`, 0 unset: all). With every copy
-/// left, heavy scenes went near black on a 12 GB RTX card (one run,
+/// left, the 4070 SUPER's heavy scenes went near black (run xd-wcnoback,
 /// 2026-11-26: small results the title reads back, such as exposure, came
 /// back stale) while most of the saving is in a few ranges of hundreds of MB.
 fn wc_no_back_min() -> u64 {
@@ -2757,8 +2757,8 @@ fn wc_no_back_min() -> u64 {
 pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a title buffer in write-combined memory gets one copy, in card
-/// memory the CPU maps (`D3D12_HEAP_TYPE_GPU_UPLOAD`: a resizable BAR, a
-/// 12 GB RTX card can have a 16 GiB one) instead of two sides
+/// memory the CPU maps (`D3D12_HEAP_TYPE_GPU_UPLOAD`: a resizable BAR, this
+/// PC's 4070 SUPER has a 16 GiB one) instead of two sides
 /// (`VICTORY_WC_BAR=1`; off by default: an experiment).
 ///
 /// Refreshes write title memory into the mapping through the bus (as they
@@ -2788,7 +2788,7 @@ fn wc_bar() -> bool {
 /// it. [`wc_no_back`] with no minimum gave near-black heavy scenes (small
 /// results the title reads back, such as exposure, came back stale), with
 /// 1,024 KB a clean picture ([`wc_no_back_min`]); `WC_BAR` had no minimum
-/// (one run, 2026-11-28: flicker, texture faults, broken faces). A
+/// (run opt1-bar, 2026-11-28: flicker, texture faults, broken faces). A
 /// clean picture with the same minimum says that was the cause, not the
 /// order of fences (title fences are set only once the host's work before
 /// them has landed: `crate::host::late_signal`).
@@ -3997,7 +3997,7 @@ impl Shadow {
     /// title's threads write the same buffers while the GPU runs (its
     /// command memory shares the big GPU heap with what shaders write), and
     /// putting back the copy's older bytes there broke the title's own
-    /// records (a fence list read as -1). Returns the bytes
+    /// records (a fence list read as -1, title+0x4e9b54a). Returns the bytes
     /// written. The range must lie in ranges declared with
     /// [`Shadow::writing`] and not yet done: `Host::execute` passes the
     /// union of a submission's ranges, each byte once, then calls
