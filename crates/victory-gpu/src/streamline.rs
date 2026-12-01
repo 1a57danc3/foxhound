@@ -214,10 +214,9 @@ fn fsr_upscaling() -> bool {
     if !FSR_UP_WANTED.load(Acquire) {
         return false;
     }
-    *READY.get_or_init(|| {
-        let (Some(dir), Some(host)) = (FSR_UP_DIR.get(), crate::host::host()) else { return false };
-        fsr_upscale::init(dir, &host.device)
-    })
+    // (Not decided before the host device exists: asked again then.)
+    let (Some(dir), Some(host)) = (FSR_UP_DIR.get(), crate::host::host()) else { return false };
+    *READY.get_or_init(|| fsr_upscale::init(dir, &host.device))
 }
 
 struct Library(windows_sys::Win32::Foundation::HMODULE);
@@ -525,11 +524,19 @@ pub fn init(asked: &Asked) -> Available {
         fsr_upscale::Asked::Auto => !available.dlss,
         fsr_upscale::Asked::Off => false,
     } && {
-        let there = asked.fidelityfx_dir.join("amd_fidelityfx_upscaler_dx12.dll").is_file();
-        if !there {
-            tracing::warn!(folder = %asked.fidelityfx_dir.display(), "FSR upscaling: no amd_fidelityfx_upscaler_dx12.dll there (VICTORY_FIDELITYFX_DIR); it stays off");
+        // Decided by a real load (signature, exports, an upscaler offered), before the title's
+        // image is set up for an upscaling of ours: a DLL that fails later would leave the title
+        // on a path it cannot run alone.
+        match fsr_upscale::probe(&asked.fidelityfx_dir) {
+            Ok(provider) => {
+                tracing::info!(folder = %asked.fidelityfx_dir.display(), provider, "FSR upscaling: AMD's PC upscaler loads here");
+                true
+            }
+            Err(why) => {
+                tracing::warn!(folder = %asked.fidelityfx_dir.display(), "FSR upscaling: {why}; it stays off");
+                false
+            }
         }
-        there
     };
     if fsr_upscale {
         let _ = FSR_UP_DIR.set(asked.fidelityfx_dir.clone());
@@ -1301,11 +1308,23 @@ fn fsr_evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
             continue;
         }
         let (resource, state) = up.resources[i];
+        // The transparency mask (slot 5) is optional for FSR: one that is no texture of ours, or
+        // cannot be made ready, is left out rather than the upscaling failing on it every frame.
+        let optional = i == 5 && !crate::resource::is_resource(resource);
+        if optional {
+            continue;
+        }
         if i != OUTPUT && crate::external::prepare_input(host, resource).is_none() {
+            if i == 5 {
+                continue;
+            }
             return fail("an input could not be prepared");
         }
         let wanted = if i == OUTPUT { plan::output_state(state) } else { plan::input_state(state) };
         let Some((texture, legal)) = crate::external::host_texture(host, resource, wanted) else {
+            if i == 5 {
+                continue;
+            }
             return fail("a texture has no host copy");
         };
         if legal != wanted {

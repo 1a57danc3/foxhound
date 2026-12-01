@@ -4928,15 +4928,23 @@ impl State {
                     continue;
                 }
                 let found = (d, heap.gpu_handle((start + offset * 4) / 32));
+                // The depth-stencil target may still be in its depth-write state at this place of
+                // the list: read by a compute pass, it is put where a shader may read it (depth read
+                // and non-pixel shader resource), as the list's later uses of it will move it on.
+                let readable = |list: &HostList| crate::list::ensure_state(list, resource as This, 0x20 | 0x40);
                 match d.Format {
                     DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT => {
                         static WIDE: AtomicU64 = AtomicU64::new(0);
                         if WIDE.fetch_add(1, Ordering::Relaxed) == 0 {
                             tracing::info!(offset, "reflections stand-in: the picture's depth taken from the frame's table, a place the miss program does not read (counted once)");
                         }
+                        readable(list);
                         return Some(found);
                     }
-                    DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT if plain.is_none() => plain = Some(found),
+                    DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT if plain.is_none() => {
+                        readable(list);
+                        plain = Some(found);
+                    }
                     _ => {}
                 }
             }

@@ -200,6 +200,42 @@ pub(crate) fn init(dir: &Path, device: &ID3D12Device) -> bool {
     }
 }
 
+/// Whether AMD's PC upscaler can serve here, asked before the host device exists (so before the
+/// title's image is set up for an upscaling of ours): its DLL in `dir`, its signature, its exports
+/// and an upscaler it offers without a device (the SDK's own FSR 3.1; FSR 4, a driver's, is
+/// asked again with the device). The provider it would take, or why not.
+pub(crate) fn probe(dir: &Path) -> Result<String, String> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    let path = std::path::absolute(dir.join(UPSCALER)).map_err(|e| e.to_string())?;
+    if !path.is_file() {
+        return Err(format!("{} is missing", path.display()));
+    }
+    super::verify_signature(&path)?;
+    let file = super::wide(&path);
+    // SAFETY: a NUL-terminated full path; its own folder and System32 only.
+    let module =
+        unsafe { LoadLibraryExW(file.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if module.is_null() {
+        return Err(format!("{UPSCALER} did not load ({})", std::io::Error::last_os_error()));
+    }
+    // (Freed again at the end: [`load`] loads it with the device.)
+    let _library = Library(module);
+    for name in [c"ffxCreateContext", c"ffxDestroyContext", c"ffxDispatch"] {
+        // SAFETY: a loaded module and a NUL-terminated name.
+        if unsafe { GetProcAddress(module, name.as_ptr().cast()) }.is_none() {
+            return Err(format!("{UPSCALER} has no {}", name.to_string_lossy()));
+        }
+    }
+    // SAFETY: as above.
+    let query = unsafe { GetProcAddress(module, c"ffxQuery".as_ptr().cast()) }.ok_or_else(|| format!("{UPSCALER} has no ffxQuery"))?;
+    // SAFETY: the export's declared signature.
+    let query = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Call>(query) };
+    let (_, name) = choose(offered(query, std::ptr::null_mut())?)?;
+    Ok(name)
+}
+
 /// Whether the PC upscaler is loaded.
 pub(crate) fn loaded() -> bool {
     FFX.get().is_some()
@@ -238,25 +274,25 @@ fn load(dir: &Path, device: &ID3D12Device) -> Result<Ffx, String> {
             std::mem::transmute::<*const c_void, Call>(find(c"ffxDispatch")?),
         )
     };
-    let provider = choose(offered(query, device)?)?;
+    let provider = choose(offered(query, device.as_raw())?)?;
     Ok(Ffx { _library: library, create, destroy, query, dispatch, provider })
 }
 
 /// The upscaler versions the SDK offers for `device`: (id, name).
-fn offered(query: Call, device: &ID3D12Device) -> Result<Vec<(u64, String)>, String> {
+fn offered(query: Call, device: *mut c_void) -> Result<Vec<(u64, String)>, String> {
     let mut count = 0u64;
     let mut ask = GetVersions {
         header: Header::new(QUERY_GET_VERSIONS),
         create_kind: CREATE_UPSCALE,
-        device: device.as_raw(),
+        device,
         count: &mut count,
         ids: std::ptr::null_mut(),
         names: std::ptr::null_mut(),
     };
     // SAFETY: a version query naming the host device.
     let code = unsafe { query(std::ptr::null_mut(), &mut ask.header) };
-    if code != OK || count == 0 {
-        return Err(format!("it offers no upscaler for this card (code {code})"));
+    if code != OK || !(1..=64).contains(&count) {
+        return Err(format!("it offers no upscaler for this card (code {code}, {count} offered)"));
     }
     let mut ids = vec![0u64; count as usize];
     let mut names = vec![std::ptr::null::<c_char>(); count as usize];
@@ -416,8 +452,10 @@ pub(crate) fn record(
 pub(crate) fn destroyed(title_context: usize) {
     let Some(ffx) = FFX.get() else { return };
     state(|s| {
-        let mut gone: Vec<Context> = std::mem::take(&mut s.retired);
-        gone.extend(s.contexts.remove(&title_context).map(|m| *m.context));
+        // (Ours for this context goes at the next such call: a list of the title's that is
+        // recorded and not yet sent may still name it; those retired before go now.)
+        let gone: Vec<Context> = std::mem::take(&mut s.retired);
+        s.retired.extend(s.contexts.remove(&title_context).map(|m| *m.context));
         for mut context in gone {
             // SAFETY: our context; nothing in flight names it.
             unsafe { (ffx.destroy)(&mut context, std::ptr::null()) };
