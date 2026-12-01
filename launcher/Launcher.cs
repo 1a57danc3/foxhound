@@ -454,6 +454,10 @@ namespace Foxhound
                     new string[] { "off", "dlaa", "quality", "balanced", "performance" },
                     new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
                     "NVIDIA RTX cards, both profiles (on Series S it takes the place of the title's own upscaling to 1080p). Needs the folder of NVIDIA's Streamline SDK (set above; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
+                new Opt("fsr", "FSR upscaling", false, "off",
+                    new string[] { "off", "auto", "3" },
+                    new string[] { "Off", "FSR (FSR 4 where the driver offers it, else FSR 3.1)", "FSR 3.1" },
+                    "AMD FSR upscales the title's scene on the PC, on any card and both profiles, in the place of the title's own (which on the Series X profile upscales nothing). Used only when DLSS is off. FSR 4 runs only where AMD's driver offers it (Radeon RX 9000 with a current driver); elsewhere FSR 3.1 runs and the log says which. Needs AMD's FidelityFX upscaler DLL (amd_fidelityfx_upscaler_dx12.dll from AMD's FidelityFX SDK) in the fidelityfx folder beside victory.exe; it is not shipped here. With it, AMD FSR 3 frame generation also works on the Series X profile."),
                 new Opt("framegen", "Frame Generation", false, "0",
                     card.Rtx50 ? new string[] { "0", "1", "3", "4", "fsr", "lossless" } : new string[] { "0", "1", "fsr", "lossless" },
                     card.Rtx50
@@ -555,6 +559,7 @@ namespace Foxhound
             "VICTORY_SPARE_WARM_MB", "VICTORY_LOW_SPARE_MB", "VICTORY_TITLE_SPARE_MB",
             "VICTORY_NEUTRAL_PENDING",
             "VICTORY_AMBIENT_FILTER",
+            "VICTORY_FSR_PC", "VICTORY_FSR_VERSION",
             "VICTORY_DSTORAGE_LOG", "VICTORY_DSTORAGE_LOG_MEM_KB", "VICTORY_DSTORAGE_TRACE", "VICTORY_DSTORAGE_WORKERS", "VICTORY_DSTORAGE_PRIORITY",
             "VICTORY_DSTORAGE_IO", "VICTORY_DSTORAGE_HALF", "VICTORY_DSTORAGE_RETRIES", "VICTORY_DSTORAGE_STAGING_MB", "VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB", "VICTORY_ASK_NEAR", "VICTORY_LIST_UPLOAD_FLOOR", "VICTORY_FILE_BUFFERED", "VICTORY_FIT_BARS", "VICTORY_FIT_AS",
             "VICTORY_STALE_TEXTURES", "VICTORY_FLIP_REQUEUE", "VICTORY_TEXTURE_LOOK_MS", "VICTORY_NEUTRAL_ALPHA",
@@ -597,6 +602,13 @@ namespace Foxhound
             if (res == "3440") env["VICTORY_NATIVE_ULTRAWIDE"] = "1";
             else if (res == "1440") env["VICTORY_NATIVE_1440P"] = "1";
             string dlss = s.Get("dlss", "balanced");
+            // FSR on the PC: the title's upscaling, when DLSS is not on (the layer takes one or the other).
+            string fsr = s.Get("fsr", "off");
+            if (fsr != "off" && !(dlss != "off" && DlssUsable(s, card)))
+            {
+                env["VICTORY_FSR_PC"] = "1";
+                if (fsr == "3") env["VICTORY_FSR_VERSION"] = "3";
+            }
             if (dlss != "off" && DlssUsable(s, card))
             {
                 env["VICTORY_DLSS"] = "1";
@@ -842,7 +854,7 @@ namespace Foxhound
             picks.Add(new KeyValuePair<string, string>("ambient", "0.8"));
             // v0.8.2 fixed the water's dark blocks: its lighting is on again for everyone.
             picks.Add(new KeyValuePair<string, string>("water", "light"));
-            if (card.Amd) notes.Add("AMD card: no DLSS; the game's own FidelityFX upscaling is used. AMD FSR 3 frame generation can be turned on by hand (smoother, some artefacts in rain and on edges).");
+            if (card.Amd) notes.Add("AMD card: no DLSS; set FSR upscaling (FSR 4 where the driver offers it) and, if you like, AMD FSR 3 frame generation (smoother, some artefacts in rain and on edges). Both need AMD's FidelityFX DLLs in the fidelityfx folder.");
             if (generate) notes.Add("Frame rate 30 with Frame Generation: 60 frames a second are shown.");
             if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB of RAM: the tested PC has 32 GB, and the game uses about 48 GB of memory in all. The page file must cover the rest (Play warns when it cannot).", ram));
             if (threads < 12) notes.Add(string.Format("{0} processor threads (tested: 16): the processor is the limit in busy scenes, expect under 30 fps there.", threads));

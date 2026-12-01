@@ -472,10 +472,12 @@ pub fn init(asked: &Asked) -> Available {
     // FSR 3 frame generation needs the title's upscaling to run: on Series X that is DLSS's (the
     // title's own FidelityFX takes the Series S sizes only). DLAA is no upscaling of the title's
     // (VIctory-NVIDIA 2c28b27d): the scene at the output's size gives no upscale to take inputs from.
-    let fsr_needs_dlss = asked.fsr_framegen && !asked.series_s && (!available.dlss || asked.mode == Mode::Dlaa);
+    // FSR on PC (`VICTORY_FSR_PC=1`, `victory_hle::modules::fidelityfx_pc`) upscales on Series X too.
+    let fsr_pc = std::env::var("VICTORY_FSR_PC").is_ok_and(|v| v.trim() == "1") && !available.dlss;
+    let fsr_needs_dlss = asked.fsr_framegen && !asked.series_s && !fsr_pc && (!available.dlss || asked.mode == Mode::Dlaa);
     if fsr_needs_dlss {
         tracing::warn!(
-            "FSR 3 frame generation stays off: on Series X it needs DLSS upscaling (Quality, Balanced or Performance, not DLAA), which is off or did not start; on a card without DLSS (AMD, Intel, NVIDIA before RTX) choose the Series S profile, where the title's own upscaling feeds it"
+            "FSR 3 frame generation stays off: on Series X it needs DLSS upscaling (Quality, Balanced or Performance, not DLAA), which is off or did not start; on a card without DLSS (AMD, Intel, NVIDIA before RTX) choose the Series S profile, where the title's own upscaling feeds it, or FSR on PC as the upscaler"
         );
     }
     let fsr_framegen = asked.fsr_framegen && !fsr_needs_dlss && fsr::init(&asked.fidelityfx_dir);
@@ -647,6 +649,18 @@ fn default_adapter() -> Option<(String, windows::Win32::Foundation::LUID)> {
         let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
         Some((String::from_utf16_lossy(&desc.Description[..len]), desc.AdapterLuid))
     }
+}
+
+/// The folder of AMD's FidelityFX DLLs (`VICTORY_FIDELITYFX_DIR`, else `fidelityfx` beside the
+/// executable), for a host library (`victory_hle::modules::fidelityfx_pc`).
+pub fn fidelityfx_dir() -> PathBuf {
+    fsr::dir_from_env()
+}
+
+/// [`verify_signature`], for a host library's DLL (AMD's FidelityFX upscaler,
+/// `victory_hle::modules::fidelityfx_pc`).
+pub fn signed(path: &Path) -> Result<(), String> {
+    verify_signature(path)
 }
 
 /// The Authenticode signature of `path` (NVIDIA signs its DLLs), checked

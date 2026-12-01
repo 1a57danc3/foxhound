@@ -142,7 +142,7 @@ pub struct Interpose<'a> {
 impl ImportResolver for Interpose<'_> {
     fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution {
         let found = self.inner.resolve(dll, symbol);
-        if !dll.eq_ignore_ascii_case(LOADER_DLL) || !(streamline::serving() || fsr_reset()) {
+        if !dll.eq_ignore_ascii_case(LOADER_DLL) || !(streamline::serving() || fsr_reset() || super::fidelityfx_pc::chosen()) {
             return found;
         }
         match (&found, symbol) {
@@ -210,7 +210,9 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
     // With DLSS taking the upscalings, the title's own context only has to
     // exist (for its queries and our bookkeeping): it is made at a size its
     // shipping tables accept, and DLSS gets the sizes the title asked for.
-    let shipping = streamline::upscaling().then(|| shipping_sizes(asked.max_render, asked.max_output)).flatten();
+    // (FSR on PC takes them as DLSS does: `super::fidelityfx_pc`.)
+    let pc = !streamline::upscaling() && super::fidelityfx_pc::serving();
+    let shipping = (streamline::upscaling() || pc).then(|| shipping_sizes(asked.max_render, asked.max_output)).flatten();
     let clamped = shipping.is_some();
     let code = if let Some((render, output)) = shipping {
         let mut fitted = asked;
@@ -257,6 +259,10 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
         "FidelityFX: the title made its upscaler"
     );
     contexts(|c| c.insert(handle, created));
+    if pc {
+        // SAFETY: the title's description as it asked, read above; the same layout.
+        super::fidelityfx_pc::create(handle, unsafe { std::mem::transmute::<CreateUpscale, super::fidelityfx_pc::CreateUpscale>(asked) });
+    }
     code
 }
 
@@ -267,6 +273,7 @@ extern "C" fn ffxDestroyContext(context: *mut *mut c_void, memory: *const c_void
         let handle = unsafe { *context } as usize;
         if contexts(|c| c.remove(&handle)).is_some() {
             streamline::upscaler_destroyed(handle);
+            super::fidelityfx_pc::destroy(handle);
         }
     }
     // SAFETY: the title's own function, with its arguments.
@@ -332,7 +339,23 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
         unsafe { at.write(was) };
         r
     };
-    match streamline::upscale(&up) {
+    let taken = streamline::upscale(&up);
+    // FSR on PC (never with DLSS): ours records the upscaling; frame generation's inputs were noted
+    // above as they are for the title's own. Nothing runs rather than the title's own on a
+    // context made smaller than asked.
+    if !matches!(taken, Taken::Dlss) && super::fidelityfx_pc::serving() {
+        // SAFETY: the title's description, read above as an upscaling; the same layout.
+        let pc = unsafe { desc.cast::<super::fidelityfx_pc::Dispatch>().read() };
+        if super::fidelityfx_pc::dispatch(handle, &pc) {
+            return OK;
+        }
+        if created.clamped {
+            once!(warn, "FSR on PC did not take an upscaling on a context made smaller than asked; none ran");
+            return OK;
+        }
+        // (At the Series S sizes the title's own can run in its place.)
+    }
+    match taken {
         Taken::Dlss => OK,
         Taken::Noted => own(),
         Taken::No(why) if created.clamped => {
