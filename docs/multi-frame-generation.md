@@ -30,6 +30,9 @@ Its usual way in is as a stand-in for a system DLL (`winmm.dll`, `version.dll`, 
 beside the executable. Here that executable is `victory.exe` (the launcher starts it), and
 then:
 
+**Recommended:** put the DLL into `%LOCALAPPDATA%\victory\mods` under its own name
+instead of renaming it to a system DLL beside `victory.exe` (why: see below).
+
 1. Turn DLSS on and Frame Generation on in the launcher (the Streamline folder must be set).
 2. In the game, Backspace opens the unlocker's menu; choose its mode there.
 
