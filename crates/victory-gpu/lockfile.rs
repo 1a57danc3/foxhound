@@ -54,7 +54,7 @@ pub(crate) fn built_from(lock: &str, root: &str) -> String {
     let mut lines: Vec<String> = all
         .iter()
         .zip(&seen)
-        .filter(|(_, &s)| s)
+        .filter(|(_, s)| **s)
         .map(|(p, _)| format!("{} {} {}", p.name, p.version, p.checksum))
         .collect();
     lines.sort();

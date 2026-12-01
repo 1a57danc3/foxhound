@@ -48,7 +48,7 @@ fn main() {
     let lock_path = root.join("Cargo.lock");
     println!("cargo:rerun-if-changed={}", lock_path.display());
     println!("cargo:rerun-if-changed=lockfile.rs");
-    let lock = std::fs::read_to_string(&lock_path).unwrap_or_default().replace('', "");
+    let lock = std::fs::read_to_string(&lock_path).unwrap_or_default().replace('\r', "");
     let packages = built_from(&lock, "victory-shader");
     hash.update(b"Cargo.lock: the translator's packages");
     hash.update(&(packages.len() as u64).to_le_bytes());
