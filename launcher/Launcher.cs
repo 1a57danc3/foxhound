@@ -603,7 +603,7 @@ namespace Foxhound
             };
         }
 
-        // The switch set tested on an RTX 4070 SUPER (see scripts\play-foxhound.ps1 for what each is).
+        // The switch set tested on a 12 GB RTX card (see scripts\play-foxhound.ps1 for what each is).
         static readonly string[] Base = {
             "VICTORY_THIN=1", "VICTORY_JOIN_PARTS=8", "VICTORY_RELAY=2", "VICTORY_RELAY_COPY=1", "VICTORY_WIDE_BACK=1",
             "VICTORY_CARD_REHASH_RUNS=1", "VICTORY_JOIN_COPIES=1", "VICTORY_CARD_STEPS=2", "VICTORY_CARD_AWAKE=1",
@@ -615,7 +615,7 @@ namespace Foxhound
             // A frame's texture passes within 8 ms together; helpers woken at each submission's start (PR #13).
             "VICTORY_TEXSPK_PASS_MS=8", "VICTORY_PASSES_HOT=1",
             // Submissions prepared while the one before is sent, the write watch asked beside the first steps,
-            // card steps' slots on the sender (v0.8.2; measured with DLSS Balanced and 60 fps on an RTX 4070 SUPER).
+            // card steps' slots on the sender (v0.8.2; measured with DLSS Balanced and 60 fps on a 12 GB RTX card).
             "VICTORY_SUBMIT_SPLIT=1", "VICTORY_ASK_FIRST=1", "VICTORY_OFF_LINE=1",
             // Write faults open guarded blocks without the guards' lock (issue #8): the title's threads
             // waited 13-17 ms a frame for it; frame time 2-3 % lower (runs mem5/mem6).
@@ -855,7 +855,7 @@ namespace Foxhound
 
     // The "Recommended settings" button: looks at the graphics card (model, memory), the monitor (pixels, refresh
     // rate), the RAM, the processor's threads and Windows' GPU scheduling, and picks the lists' values for the
-    // highest frame rate that keeps the picture. Measured on one PC only (RTX 4070 SUPER 12 GB, 1440p, 32 GB,
+    // highest frame rate that keeps the picture. Measured on one PC only (a 12 GB RTX card, 1440p, 32 GB,
     // 16 threads): what is chosen for other hardware follows the rules below, not tests, and the window says so.
     static class Recommended
     {
@@ -1030,7 +1030,7 @@ namespace Foxhound
                 text.Append("\nNotes\n");
                 foreach (string note in notes) text.Append("- ").Append(note).Append("\n");
             }
-            text.Append("\nMeasured on one PC (RTX 4070 SUPER 12 GB, 1440p). For other hardware these are rules, not test results.");
+            text.Append("\nMeasured on one PC (a 12 GB RTX card, 1440p). For other hardware these are rules, not test results.");
             if (changes == 0)
             {
                 if (quiet) return false;
