@@ -37,6 +37,8 @@ pub mod dxgi;
 #[cfg(windows)]
 pub mod external;
 pub mod fence;
+#[cfg(windows)]
+pub(crate) mod fetchmem;
 pub mod frame;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod book;
