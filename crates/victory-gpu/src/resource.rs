@@ -2169,6 +2169,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             KINDS[5].fetch_add(host.bytes, Relaxed);
         }
         KINDS[6].fetch_add(1, Relaxed);
+        pc_idle_back(this as usize);
         *made = Some((std::sync::Arc::new(host), twin));
         // Slots the title wrote with views of it while it had no host copy
         // are made before the next submission runs.
@@ -2977,6 +2978,56 @@ fn pc_sweep_budget(ram_idle_ms: u64, pressured: bool) -> (u64, u64) {
     }
 }
 
+/// Since the start: textures in the PC's memory let go as idle ([`let_go_pc_idle`]), their
+/// bytes, and those of them made again within a minute of going.
+static PC_IDLE: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// The textures [`let_go_pc_idle`] let go and when (`crate::host::now_ms`), until they are made
+/// again or a minute has passed: for the count of those that came back.
+static PC_IDLE_GONE: std::sync::Mutex<Vec<(usize, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Title texture `at` got a host copy: counted if [`let_go_pc_idle`] let its last one go within
+/// the last minute (the cost of that sweep: a texture uploaded again).
+fn pc_idle_back(at: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if PC_IDLE[0].load(Relaxed) == 0 {
+        return;
+    }
+    let mut gone = PC_IDLE_GONE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = gone.iter().position(|&(was, _)| was == at) {
+        let (_, when) = gone.swap_remove(i);
+        if crate::host::now_ms() < when + 60_000 {
+            PC_IDLE[2].fetch_add(1, Relaxed);
+        }
+    }
+}
+
+/// Notes what a turn of [`let_go_pc_idle`] let go (`gone`, `bytes`) and says the counts, at most
+/// every five seconds and only when something went since the last line; `in_pc`: the textures
+/// in the PC's memory now.
+fn pc_idle_said(gone: &[usize], bytes: u64, in_pc: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    static SAID: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+    let now = crate::host::now_ms();
+    if !gone.is_empty() {
+        PC_IDLE[0].fetch_add(gone.len() as u64, Relaxed);
+        PC_IDLE[1].fetch_add(bytes, Relaxed);
+        let mut list = PC_IDLE_GONE.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|&(_, when)| now < when + 60_000);
+        list.extend(gone.iter().map(|&at| (at, now)));
+    }
+    let went = PC_IDLE[0].load(Relaxed);
+    if went != SAID[1].load(Relaxed) && now >= SAID[0].load(Relaxed) + 5000 {
+        SAID[0].store(now, Relaxed);
+        SAID[1].store(went, Relaxed);
+        tracing::info!(
+            "idle textures in the PC's memory let go, since the start: {went} ({} MB), {} of them made again within a minute; {in_pc} textures in the PC's memory now",
+            PC_IDLE[1].load(Relaxed) >> 20,
+            PC_IDLE[2].load(Relaxed)
+        );
+    }
+}
+
 /// Evicts idle host copies placed in the PC's memory (`IN_PC_LIST`) based on
 /// system-RAM idle policy (`ram_idle_ms` / `residency::pressured`), independent
 /// of whether local VRAM has spare room for [`back_to_card`].
@@ -2993,6 +3044,7 @@ fn let_go_pc_idle(all: &std::collections::BTreeSet<usize>) {
         crate::residency::pressured(),
     );
     let (mut went, mut bytes) = (0u64, 0u64);
+    let mut gone: Vec<usize> = Vec::new();
     list.retain(|&at| {
         if !all.contains(&at) {
             return false;
@@ -3032,11 +3084,17 @@ fn let_go_pc_idle(all: &std::collections::BTreeSet<usize>) {
             KINDS[3].fetch_add(host.bytes, Relaxed);
             went += 1;
             bytes += host.bytes;
+            gone.push(at);
             crate::host::retire(host);
         }
         false
     });
-    IN_PC_LIST.lock().unwrap_or_else(|e| e.into_inner()).extend(list);
+    let in_pc = {
+        let mut all_in_pc = IN_PC_LIST.lock().unwrap_or_else(|e| e.into_inner());
+        all_in_pc.extend(list);
+        all_in_pc.len()
+    };
+    pc_idle_said(&gone, bytes, in_pc);
     if went > 0 {
         crate::host::trail(|| {
             format!(
