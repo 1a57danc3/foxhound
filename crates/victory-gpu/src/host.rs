@@ -3176,6 +3176,29 @@ const LIST_UPLOAD_MAX_BUCKET: u64 = 16 << 20;
 const LIST_UPLOAD_POOL_LIMIT: u64 = 64 << 20;
 const LIST_UPLOAD_POOL_PRESSURED: u64 = 16 << 20;
 
+/// What the pool of list upload buffers keeps while the PC's memory is
+/// short: all of [`LIST_UPLOAD_POOL_LIMIT`] (`VICTORY_LIST_UPLOAD_FLOOR=0`:
+/// 16 MB, as before). The buffers lists in flight use come back the next
+/// frame; cut to 16 MB they were made anew for as long as the pressure
+/// held, and pressure once said stays said for most of a session here (the
+/// PC stands at its ceiling within five minutes).
+///
+/// Port of the AMD build's eb7ca478 (eikkapine), GPL-3.0: its figure is 330
+/// committed buffers a second remade under pressure. The spare chunks' half
+/// of that change is here already (`VICTORY_SPARE_WARM_MB`).
+fn list_upload_pool_pressured() -> u64 {
+    static FLOOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *FLOOR.get_or_init(|| std::env::var_os("VICTORY_LIST_UPLOAD_FLOOR").is_none_or(|v| v != "0")) {
+        LIST_UPLOAD_POOL_LIMIT
+    } else {
+        LIST_UPLOAD_POOL_PRESSURED
+    }
+}
+
+/// List upload buffers made because the pool had none of the size, since
+/// the last line that says so.
+static LIST_UPLOADS_MADE: AtomicU64 = AtomicU64::new(0);
+
 static LIST_UPLOAD_POOL: Mutex<(Vec<ListUpload>, u64)> = Mutex::new((Vec::new(), 0));
 
 fn take_list_upload(host: &Host, size: u64, shared: bool) -> Option<ListUpload> {
@@ -3189,6 +3212,7 @@ fn take_list_upload(host: &Host, size: u64, shared: bool) -> Option<ListUpload> 
         }
     }
     let make_size = if alloc_size <= LIST_UPLOAD_MAX_BUCKET { alloc_size } else { size };
+    LIST_UPLOADS_MADE.fetch_add(1, Ordering::Relaxed);
     let (buffer, data) = if shared { host.shared_buffer(make_size)? } else { host.upload_buffer(make_size)? };
     name(&buffer, || format!("list upload {make_size:#x}"));
     Some(ListUpload { buffer, data: data as usize, size: make_size, shared })
@@ -3199,7 +3223,7 @@ fn give_list_uploads(uploads: Vec<ListUpload>) {
         return;
     }
     let limit = if crate::residency::pressured() {
-        LIST_UPLOAD_POOL_PRESSURED
+        list_upload_pool_pressured()
     } else {
         LIST_UPLOAD_POOL_LIMIT
     };
@@ -11444,6 +11468,12 @@ impl Meter {
                     crate::descriptor::host::STALE[2].load(Ordering::Relaxed),
                     crate::descriptor::host::STALE[3].load(Ordering::Relaxed),
                     crate::descriptor::host::STALE[4].load(Ordering::Relaxed)
+                );
+                tracing::info!(
+                    "list upload buffers made since the last such line because the pool had none of the size \
+                     (VICTORY_LIST_UPLOAD_FLOOR): {}; the PC's memory is short now: {}",
+                    LIST_UPLOADS_MADE.swap(0, Ordering::Relaxed),
+                    crate::residency::pressured()
                 );
                 // What the queue's room test (`crate::resource::room`) weighs.
                 if let Some([budget, used, blocks, buffers, targets, line]) =
