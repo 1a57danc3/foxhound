@@ -139,7 +139,37 @@ pub(crate) struct Translated {
     /// Whether it stores through a view it picks from the heap by an index,
     /// once asked (`crate::picked`).
     pub(crate) picks: std::sync::atomic::AtomicU8,
+    /// Its host code, taken out of `host` ([`Shader::dxil`]): let go once a
+    /// pipeline of it is made, with `VICTORY_DROP_DXIL=1`, and read again
+    /// from the shader cache when one is made next ([`Shader::let_dxil_go`]).
+    dxil: Mutex<Option<Arc<Vec<u8>>>>,
 }
+
+#[cfg(windows)]
+impl Translated {
+    /// `host` with its code taken out into [`Translated::dxil`].
+    fn of(mut host: victory_shader::emit::HostShader, threads: Option<[u32; 3]>, used: Vec<victory_shader::UsedResource>, tables: crate::draw::TablePlan, stores: bool, stores_by_address: bool) -> Translated {
+        let dxil = Mutex::new(Some(Arc::new(std::mem::take(&mut host.dxil))));
+        Translated { host, threads, used, tables, stores, stores_by_address, picks: Default::default(), dxil }
+    }
+}
+
+/// Whether a translated shader's host code is let go once a pipeline of it
+/// is made and read again from the shader cache when needed
+/// (`VICTORY_DROP_DXIL=1`; off by default). Upstream measured some 585 MB
+/// of host code kept for shaders that were translated ahead and whose
+/// pipelines were made long before. After El1xr f7ec2efbf (Kyle Pelham,
+/// `VICTORY_DROP_DXIL_AHEAD`), GPL-3.0.
+#[cfg(windows)]
+fn drop_dxil() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DROP_DXIL").is_some_and(|v| v == "1"))
+}
+
+/// Since the start: host code let go ([`Shader::let_dxil_go`]) and read
+/// again ([`Shader::dxil`]), bytes each.
+#[cfg(windows)]
+pub(crate) static DXIL_DROPPED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 #[cfg(windows)]
 impl Shader {
@@ -156,13 +186,16 @@ impl Shader {
                     let _ = std::fs::create_dir_all(&dir);
                     let stem = format!("{}.{}", self.hash, self.stage);
                     let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+                    if let Ok(t) = &done
+                        && let Some(code) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                    {
+                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), code.as_slice());
                     }
                 }
                 if let Ok(t) = &done {
+                    let len = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |c| c.len());
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    KEPT[3].fetch_add(len as u64, std::sync::atomic::Ordering::Relaxed);
                 }
                 match &done {
                     Ok(t) => tracing::info!(
@@ -187,6 +220,40 @@ impl Shader {
 
 #[cfg(windows)]
 impl Shader {
+    /// Its translation's host code: kept, or read again from the shader
+    /// cache (translated again if the cache has lost it) when it was let
+    /// go ([`Shader::let_dxil_go`]).
+    pub(crate) fn dxil(&self) -> Option<Arc<Vec<u8>>> {
+        let t = self.translated()?;
+        let mut held = t.dxil.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(code) = held.as_ref() {
+            return Some(code.clone());
+        }
+        if self.container.is_empty() {
+            return None;
+        }
+        let code = Arc::new(crate::shader_cache::host_shader(&self.container).ok()?.dxil);
+        DXIL_DROPPED[1].fetch_add(code.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        KEPT[3].fetch_add(code.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        *held = Some(code.clone());
+        Some(code)
+    }
+
+    /// With `VICTORY_DROP_DXIL=1` and the shader cache open: lets the host
+    /// code go once a pipeline of it is made (a pipeline being made holds
+    /// its own reference to it). Not for shaders made by linking, which
+    /// have no container to read it again from.
+    pub(crate) fn let_dxil_go(&self) {
+        if !drop_dxil() || self.container.is_empty() || !crate::shader_cache::open() {
+            return;
+        }
+        let Some(t) = self.translated.get().and_then(Option::as_ref) else { return };
+        if let Some(code) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            DXIL_DROPPED[0].fetch_add(code.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            KEPT[3].fetch_sub((code.len() as u64).min(KEPT[3].load(std::sync::atomic::Ordering::Relaxed)), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// The console programs of the container; `None` if they are not known.
     pub(crate) fn programs(&self) -> Option<Vec<victory_shader::NativeProgram>> {
         use victory_shader::{Container, FourCC};
@@ -224,15 +291,7 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         .map(|p| p.used)
         .unwrap_or_default();
     let tables = crate::draw::TablePlan::new(&used, &host.root_indexed_views);
-    Ok(Translated {
-        host,
-        threads,
-        used,
-        tables,
-        stores,
-        stores_by_address,
-        picks: Default::default(),
-    })
+    Ok(Translated::of(host, threads, used, tables, stores, stores_by_address))
 }
 
 /// The compute pipelines of the console's ray-tracing structure builder
@@ -501,15 +560,7 @@ pub(crate) fn translate_linked(
             let mesh = Shader::from_translated(
                 ms.stage,
                 ms.hash.clone(),
-                Translated {
-                    host: ms_host,
-                    threads: ms_orig.threads,
-                    used: ms_used,
-                    tables: ms_tables,
-                    stores: ms_orig.stores,
-                    stores_by_address: ms_orig.stores_by_address,
-                    picks: Default::default(),
-                },
+                Translated::of(ms_host, ms_orig.threads, ms_used, ms_tables, ms_orig.stores, ms_orig.stores_by_address),
             );
             let pixel = match (ps, ps_host) {
                 (Some(p), Some(host)) => {
@@ -519,15 +570,7 @@ pub(crate) fn translate_linked(
                     Some(Shader::from_translated(
                         p.stage,
                         p.hash.clone(),
-                        Translated {
-                            host,
-                            threads: ps_orig.threads,
-                            used: ps_used,
-                            tables: ps_tables,
-                            stores: ps_orig.stores,
-                            stores_by_address: ps_orig.stores_by_address,
-                            picks: Default::default(),
-                        },
+                        Translated::of(host, ps_orig.threads, ps_used, ps_tables, ps_orig.stores, ps_orig.stores_by_address),
                     ))
                 }
                 _ => None,
