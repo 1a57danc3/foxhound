@@ -6488,8 +6488,9 @@ pub(crate) fn find_any(address: u64, len: u64) -> Option<Arc<Shadow>> {
 /// repeat only where the card cannot have changed the bytes.
 ///
 /// Held whole by one copy, that copy is asked. Otherwise any copy at either
-/// end, or starting inside the range, counts as one that may have written
-/// it: a range over several copies is not taken apart.
+/// end, or starting inside the range (a buffer's copy or a window outside
+/// buffers), counts as one that may have written it: a range over several
+/// copies is not taken apart.
 pub fn card_may_have_written(address: u64, len: u64) -> bool {
     let end = address.saturating_add(len.max(1));
     if let Some(copy) = peek(address, len) {
@@ -6499,6 +6500,7 @@ pub fn card_may_have_written(address: u64, len: u64) -> bool {
         return true;
     }
     buffers_read().range((address, 0)..(end, 0)).any(|(_, e)| e.shadow.is_some())
+        || LOOSE.read().unwrap_or_else(|e| e.into_inner()).range((address, 0)..(end, 0)).next().is_some()
 }
 
 /// The copy [`find`] gives for a range inside a title buffer, if it was made.
