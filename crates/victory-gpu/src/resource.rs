@@ -1884,8 +1884,11 @@ static TARGETS_AT: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
 /// the lock is let go the title can drop its last reference while the
 /// caller's alias copy still reads it (a use after free, or a copy from the
 /// next texture made at that address). One already being released is not
-/// returned. `VICTORY_ALIAS_PIN=0`: not pinned, as before. After
-/// VIctory-NVIDIA 74d6f24 / MiniVI e447cc180 (fxceless fork PR #1336).
+/// returned. The pin is a keep-alive of ours beside the title's count
+/// (`object::keep`): the title's `AddRef` and `Release` answer as before.
+/// `VICTORY_ALIAS_PIN=0`: not pinned, as before. After VIctory-NVIDIA
+/// 74d6f24 / MiniVI e447cc180 (fxceless fork PR #1336), which took a title
+/// reference instead.
 #[cfg(windows)]
 pub(crate) fn alias_of(this: This) -> Option<Held> {
     static PIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1894,7 +1897,7 @@ pub(crate) fn alias_of(this: This) -> Option<Held> {
         if !pin {
             return Some(Held(other, false));
         }
-        crate::object::add_ref_alive(other).then_some(Held(other, true))
+        crate::object::keep(other).then_some(Held(other, true))
     })
     .flatten()
 }
@@ -1907,8 +1910,8 @@ pub(crate) fn is_aliased(this: This) -> bool {
     alias_with(this, |_| ()).is_some()
 }
 
-/// A title texture [`alias_of`] found, kept alive by a reference of ours
-/// (when pinned) that goes when this is dropped.
+/// A title texture [`alias_of`] found, kept alive by a keep-alive of ours
+/// (when pinned) that ends when this is dropped.
 #[cfg(windows)]
 pub(crate) struct Held(This, bool);
 
@@ -1924,7 +1927,7 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         if self.1 {
-            crate::object::release_boxed::<Resource>(self.0);
+            crate::object::unkeep::<Resource>(self.0);
         }
     }
 }
