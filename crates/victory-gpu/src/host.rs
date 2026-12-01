@@ -1072,6 +1072,7 @@ pub(crate) fn dlss_out_of_memory() {
     if !*ON.get_or_init(|| std::env::var_os("VICTORY_DLSS_SHED").is_none_or(|v| v != "0")) {
         return;
     }
+    DLSS_FINE.store(0, Ordering::Relaxed);
     let stepped = DLSS_SHED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, dlss_shed_next);
     match stepped {
         Ok(was) => tracing::warn!(
@@ -1093,6 +1094,36 @@ pub(crate) fn dlss_out_of_memory() {
 /// [`DLSS_SHED`] after one more step, `None` at the most.
 fn dlss_shed_next(shed: u64) -> Option<u64> {
     (shed < DLSS_SHED_MOST).then_some(shed + DLSS_SHED_STEP)
+}
+
+/// Upscalings in a row that DLSS did without running out of memory, while
+/// some of the budget is taken off ([`DLSS_SHED`]).
+static DLSS_FINE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// So many upscalings in a row without "out of VRAM" (about a minute at 30
+/// a second) give one step of [`DLSS_SHED`] back.
+const DLSS_GIVE_BACK_AFTER: u64 = 1800;
+
+/// DLSS did an upscaling: after [`DLSS_GIVE_BACK_AFTER`] of them in a row
+/// with some of the budget taken off, a step of it is given back. Taken off
+/// for good, four seconds of failures (a burst while a scene loads) left the
+/// card 2,048 MB short for the rest of the session (review N4, 2026-12-01),
+/// and textures with it. A step comes off again at the next run of failures.
+pub(crate) fn dlss_memory_fine() {
+    if DLSS_SHED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if DLSS_FINE.fetch_add(1, Ordering::Relaxed) + 1 < DLSS_GIVE_BACK_AFTER {
+        return;
+    }
+    DLSS_FINE.store(0, Ordering::Relaxed);
+    if let Ok(was) = DLSS_SHED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| s.checked_sub(DLSS_SHED_STEP)) {
+        tracing::info!(
+            "DLSS has had its memory for {DLSS_GIVE_BACK_AFTER} upscalings: {} MB of the budget given back, {} MB still taken off",
+            DLSS_SHED_STEP >> 20,
+            (was - DLSS_SHED_STEP) >> 20
+        );
+    }
 }
 
 /// The host if it has been made (never makes it).

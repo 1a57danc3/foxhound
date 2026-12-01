@@ -1327,6 +1327,7 @@ fn record(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pre_exp
         return Err(format!("slEvaluateFeature: {} ({code})", abi::result_name(code)));
     }
     OUT_OF_VRAM_RUN.store(0, Relaxed);
+    crate::host::dlss_memory_fine();
     if let Some(began) = began {
         spent(T_UPSCALE, began);
     }
