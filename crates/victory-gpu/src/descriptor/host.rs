@@ -783,6 +783,8 @@ pub(crate) struct Spans {
     rule: Rule,
     by_start: std::collections::BTreeMap<u64, (u64, std::collections::BTreeSet<u32>)>,
     by_slot: std::collections::HashMap<u32, u64>,
+    /// The longest span noted so far, for [`Spans::covering`].
+    longest: u64,
     /// The level each slot's view starts at, and where what it is read from
     /// ends ([`Spans::shows`]).
     first: std::collections::HashMap<u32, (u32, u64)>,
@@ -923,6 +925,7 @@ impl Spans {
             }
         }
         self.by_start.entry(start).or_insert_with(|| (end, Default::default())).1.insert(index);
+        self.longest = self.longest.max(end - start);
         self.by_slot.insert(index, start);
         stale
     }
@@ -968,9 +971,27 @@ impl Spans {
         }
     }
 
-    /// The slots whose texture's memory overlaps `[start, end)`.
+    /// The starts of every span that reaches into `[start, end)` at full size: those that start
+    /// inside, and all that start before it and reach past `start` (not only the nearest one, as
+    /// [`Spans::overlapping`] takes: a texture can cover a written range with other spans starting
+    /// between its start and the range).
+    fn covering(&self, start: u64, end: u64) -> Vec<u64> {
+        self.by_start
+            .range(start.saturating_sub(self.longest)..start)
+            .filter(|(_, span)| span.0 > start)
+            .chain(self.by_start.range(start..end))
+            .map(|(at, _)| *at)
+            .collect()
+    }
+
+    /// The slots whose texture's memory overlaps `[start, end)`. With `VICTORY_SPANS_COVER=1`
+    /// every texture that covers it at full size ([`Spans::covering`]); else, as before, the
+    /// nearest one before it ([`Spans::overlapping`]). Review item R2, off until measured: the
+    /// wider look costs a walk back over the longest span on every notice.
     fn slots_in(&self, start: u64, end: u64) -> Vec<u32> {
-        self.overlapping(start, end)
+        static COVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let cover = *COVER.get_or_init(|| std::env::var_os("VICTORY_SPANS_COVER").is_some_and(|v| v == "1"));
+        if cover { self.covering(start, end) } else { self.overlapping(start, end) }
             .iter()
             .filter_map(|at| self.by_start.get(at))
             .flat_map(|span| span.1.iter().copied())
@@ -7391,6 +7412,19 @@ mod tests {
             assert!(spans.note(504, 0, 0x20000, true).is_empty());
             assert!(spans.by_slot.is_empty(), "{rule:?}");
         }
+    }
+
+    /// A texture that covers a range at full size is found even when another span starts
+    /// between its start and the range ([`Spans::covering`]); the nearest-only look misses it.
+    #[test]
+    fn every_span_that_covers_a_range_is_found() {
+        let mut spans = Spans { rule: Rule::Never, ..Default::default() };
+        // A big texture, and a small one inside its first bytes' block that starts later.
+        assert!(spans.note(1, 0x10_0000, 0x50_0000, true).is_empty());
+        spans.by_start.entry(0x10_8000).or_insert_with(|| (0x10_9000, Default::default())).1.insert(2);
+        spans.by_slot.insert(2, 0x10_8000);
+        assert_eq!(spans.overlapping(0x20_0000, 0x20_1000), [] as [u64; 0]);
+        assert_eq!(spans.covering(0x20_0000, 0x20_1000), [0x10_0000]);
     }
 
     /// `VICTORY_STALE_TEXTURES=0`: nothing is ever stale, and a view that
