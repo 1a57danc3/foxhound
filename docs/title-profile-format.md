@@ -65,12 +65,12 @@ A role names what the engine does with a shader, never what the title calls it:
 | `bake_geometry` | treats it as the geometry stage of a bake |
 | `interface_composite` | takes the picture before it as the scene without the interface (frame generation) |
 | `scene_kernel_64` | runs it 64 lanes wide |
-| `leave_out` | does not run it by default |
+| `leave_out` | does not run it by default (`VICTORY_LEAVE_OUT` adds hashes) |
 | `early_pipeline` | makes its pipeline early |
 | `face_shapes` | gives it the blend-shape map made at creation |
 | `ambient.*` | uses it for the stand-in for indirect light (each sub-role one input) |
-| `water.*` | applies the water fixes to it |
-| `pass.*` | counts it in the pass listing under that number |
+| `water.*` | applies the water fixes to it; `water.leave_out`: does not run it with `VICTORY_WATER_LEAVE_OUT=1` (the launcher's water setting "nopatches") |
+| `pass.*` | counts it in the culling census under that number (`pass.0` to `pass.8`) |
 
 The translator's roles (`scene_kernel_64`, `wave_wide`, `wave_wide_refused`, `tile_list_append`, `tiled_light_writers`, `tile_list_local_plain`, `shadow_rays`) and code patches decide how shaders are translated: the profile's translation key (a digest of those alone, with the format number) is part of the shader cache's key, so a profile that changes a translation translates anew, and one that changes only other roles does not. The run and the shader commands (`victory shaders`, `victory warm`) read the same profile in the same way.
 

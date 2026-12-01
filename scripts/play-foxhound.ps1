@@ -54,7 +54,7 @@ $settings = @{
     # A frame's texture passes within 8 ms together; helpers woken at each submission's start (PR #13)
     VICTORY_TEXSPK_PASS_MS = '8'; VICTORY_PASSES_HOT = '1'
     VICTORY_SUBMIT_SPLIT = '1'; VICTORY_ASK_FIRST = '1'; VICTORY_OFF_LINE = '1'
-    # Write faults without the guards' lock (issue #8): title threads waited 13-17 ms a frame; 2-3 % faster
+    # Write faults without the guards' lock (issue #8): the program's threads waited 13-17 ms a frame; 2-3 % faster
     VICTORY_FAULT_UNLOCKED = '1'
     # Stores into guarded memory done beside the guard; blocks written again and again left open for 50 ms
     # (2026-11-28: waits for the guards 8.7 -> 2.5 ms a frame, changes of protection 14.3 -> 8.7 ms)
@@ -70,7 +70,6 @@ $settings = @{
     # Pixel programs keep the console's early depth test
     VICTORY_EARLY_DEPTH = '1'
     # Left out: the decal heap's defragmentation (5.6 ms of GPU a frame) and the heat-haze pass (smeared blocks)
-    VICTORY_LEAVE_OUT = 'a5a5000000000002,a5a500000000002a'
     # Pipelines the program makes are written down, so `victory warm` can make them ahead
     VICTORY_PIPELINE_BOOK = '1'
 }

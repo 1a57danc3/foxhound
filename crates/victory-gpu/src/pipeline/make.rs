@@ -60,32 +60,40 @@ fn named(shaders: &[Arc<Shader>], name: crate::ambient::Name) -> bool {
     shaders.iter().any(|s| s.stage == "compute" && crate::ambient::holds(&s.container, name))
 }
 
-/// The ray-tracing hit resolve and the screen probes' ray activation, by name
-/// length and FNV-1a hash ([`crate::ambient::Name`]).
-const RT_RESOLVE: crate::ambient::Name = crate::ambient::Name { len: 20, fnv: 0x6854_1240_ea05_c84a };
-const ACTIVATE_RAYS: crate::ambient::Name = crate::ambient::Name { len: 28, fnv: 0x4a10_5f92_c2a3_8ecc };
+/// Whether `shaders` hold a compute program the title profile names for
+/// `role` ([`crate::title::name`]; none without one).
+fn named_role(shaders: &[Arc<Shader>], role: &str) -> bool {
+    crate::title::name(role).is_some_and(|name| named(shaders, name))
+}
 
-/// Shader hashes whose pipelines are left out in every build
-/// (`VICTORY_LEAVE_OUT=<16 hex digits>[,..]`; `VICTORY_SKIP_PIPELINES` does
-/// the same in diagnostics builds only). The decal heap's
-/// the decal heap's defragmentation (a5a5000000000002), translatable for
-/// 32-lane hosts through host waves that meet by spinning, took 11.85 ms of
-/// the card a frame in the first gameplay area (timing run, 2026-11-26).
+/// Shader hashes whose pipelines are left out in every build: those of the
+/// title profile's `leave_out` role, those of its `water.leave_out` role with
+/// `VICTORY_WATER_LEAVE_OUT=1`, and those named in `VICTORY_LEAVE_OUT=<16 hex
+/// digits>[,..]` (`VICTORY_SKIP_PIPELINES` does the same in diagnostics builds
+/// only). A program a 32-lane host runs only through waves that meet by
+/// spinning took 11.85 ms of the card a frame in a timing run (2026-11-26).
 fn leave_out() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        std::env::var("VICTORY_LEAVE_OUT")
+        let mut all: Vec<String> = std::env::var("VICTORY_LEAVE_OUT")
             .unwrap_or_default()
             .split(',')
             .map(|h| h.trim().to_ascii_lowercase())
             .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-            .collect()
+            .collect();
+        all.extend(crate::title::hashes("leave_out"));
+        if std::env::var_os("VICTORY_WATER_LEAVE_OUT").is_some_and(|v| v == "1") {
+            all.extend(crate::title::hashes("water.leave_out"));
+        }
+        all.sort();
+        all.dedup();
+        all
     })
 }
 
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
-        return Some("named in VICTORY_LEAVE_OUT, left out");
+        return Some("named in VICTORY_LEAVE_OUT or the title profile, left out");
     }
     static SKIP_RT_RESOLVE: OnceLock<bool> = OnceLock::new();
     let skip_rt = *SKIP_RT_RESOLVE.get_or_init(|| {
@@ -97,7 +105,7 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
         // clogging the cold compiler queue; skip unless VICTORY_RT_RESOLVE=1.
         std::env::var_os("VICTORY_RT_RESOLVE").is_none_or(|v| v == "0")
     });
-    if skip_rt && named(shaders, RT_RESOLVE) {
+    if skip_rt && named_role(shaders, "rt_resolve") {
         return Some("shades ray-tracing hits without BVH, left out");
     }
     // The screen probes' ray activation runs without the structure builder
@@ -109,26 +117,17 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     static SKIP_ACTIVATE_RAYS: OnceLock<bool> = OnceLock::new();
     let skip_activate =
         *SKIP_ACTIVATE_RAYS.get_or_init(|| std::env::var_os("VICTORY_ACTIVATE_RAYS").is_some_and(|v| v == "0"));
-    if skip_activate && named(shaders, ACTIVATE_RAYS) {
+    if skip_activate && named_role(shaders, "probe_ray_activation") {
         return Some("ray activation shader without BVH, left out");
     }
     None
 }
 
-/// Confirmed first-scene producers. Prepare these at creation even on a cold
-/// launch so heavy scene lighting, tiling, and bakes never miss their first frame.
+/// Confirmed first-scene producers (the title profile's `scene_input` role)
+/// and the bake's pixel shaders (`bake`). Prepare these at creation even on a
+/// cold launch so first scenes and bakes never miss their first frame.
 fn scene_input(shaders: &[Arc<Shader>]) -> bool {
-    shaders.iter().any(|s| {
-        matches!(
-            s.hash.as_str(),
-            "a5a5000000000034"
-                | "a5a5000000000004"
-                | "a5a5000000000043"
-                | "a5a5000000000044"
-                | "a5a5000000000016"
-                | "a5a500000000001a"
-        ) || crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str())
-    })
+    shaders.iter().any(|s| crate::title::plays(&s.hash, "scene_input") || crate::title::plays(&s.hash, "bake"))
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -296,8 +295,6 @@ const COMPUTE_LATE_MS: u64 = 400;
 /// first frames make what later frames read).
 const COMPUTE_EARLY_FRAMES: u64 = 180;
 
-/// The program that makes the faces' shape map, by its hash.
-const FACE_SHAPES: &str = "a5a5000000000026";
 
 /// `VICTORY_PIPELINE_WAIT_ALL` (on; `0`: off): every draw waits for its pipeline as passes over
 /// the screen do ([`screen_budget`], 10 s a frame, shared by all threads), instead of being dropped
@@ -395,7 +392,7 @@ fn wait(p: &Pending, frame: u64) {
     // (Every draw waits as a pass over the screen does: `wait_all`.)
     let screen = !compute && (p.screen || (p.graphics.is_some() && wait_all())) && screens_first();
     // (A once-only compute pass keeps the whole of its own budget, not shared with others.)
-    let once = compute && (frame < COMPUTE_EARLY_FRAMES || p.shaders.iter().any(|s| s.hash == FACE_SHAPES));
+    let once = compute && (frame < COMPUTE_EARLY_FRAMES || p.shaders.iter().any(|s| crate::title::plays(&s.hash, "face_shapes")));
     let (bucket, budget) = if compute {
         (2, if once { compute_budget() } else { compute_budget().min(Duration::from_millis(COMPUTE_LATE_MS)) })
     } else if screen {

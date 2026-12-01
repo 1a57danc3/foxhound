@@ -1574,7 +1574,17 @@ pub fn upscaler_destroyed(context: usize) {
 /// frame, after the scene's composite into the same texture) and bound from
 /// frame 3 on in the 1440p runs with DLSS; `draw::State::native_frontend_viewport`
 /// (DexNom's) names the same draw.
-const INTERFACE_COMPOSITE: [&str; 2] = ["a5a5000000000003", "a5a500000000003b"];
+/// Whether `pipeline` is the interface composite: it holds every shader of
+/// the title profile's `interface_composite` role (and there is one). Without
+/// a profile, never: the picture before the interface is then not told apart.
+pub(crate) fn interface_composite(pipeline: &crate::pipeline::host::HostPipeline) -> bool {
+    let wanted = crate::title::hashes("interface_composite");
+    if wanted.is_empty() {
+        crate::title::without("telling the picture before the interface apart (frame generation)");
+        return false;
+    }
+    wanted.iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash))
+}
 
 /// Whether draws are looked at for the colour without the interface: frame
 /// generation runs on our swap chain and `VICTORY_FRAMEGEN_HUDLESS` is not 0.
@@ -1638,7 +1648,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Before a draw of `pipeline` into `target` alone (no depth), with frame
 /// generation: if `target` is a texture the title presents and the draw is
-/// the title's interface composite ([`INTERFACE_COMPOSITE`]; `triangle`: one
+/// the interface composite ([`interface_composite`]; `triangle`: one
 /// triangle, one instance), the target as it is now, the frame without the
 /// interface, is copied into a texture of ours, recorded into `list` in
 /// front of the draw; the present after the list's submission tags it as
@@ -1656,7 +1666,7 @@ pub(crate) fn before_target_draw(
     if !SHOWN.iter().any(|s| s.load(Relaxed) == shown) {
         return;
     }
-    let composite = triangle && INTERFACE_COMPOSITE.iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash));
+    let composite = triangle && interface_composite(pipeline);
     if !composite {
         HUD_COUNTS[HUD_OTHERS].fetch_add(1, Relaxed);
         static SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());

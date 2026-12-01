@@ -93,6 +93,7 @@ mod shadow;
 mod tiles;
 #[cfg(windows)]
 mod tilepool;
+mod title;
 pub mod signature;
 #[cfg(windows)]
 pub mod streamline;

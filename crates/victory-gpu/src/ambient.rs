@@ -103,35 +103,48 @@ pub(crate) fn holds(container: &[u8], name: Name) -> bool {
     starts(container, name).next().is_some()
 }
 
-/// The names the stand-in follows.
+/// The names the stand-in follows, from the title profile's `ambient.*`
+/// roles (`resolve`, `radiance`, `air`, `miss`); a role the profile does not
+/// name is followed by nothing.
 struct Names {
-    resolve: Name,
-    radiance: Name,
-    air: Name,
+    resolve: Option<Name>,
+    radiance: Option<Name>,
+    air: Option<Name>,
     /// Followed by the eight hex digits of a variant's hash and `_`.
-    miss: Name,
+    miss: Option<Name>,
 }
 
-const TITLE: Names = Names {
-    resolve: Name { len: 31, fnv: 0x29db_9b1e_7101_035a },
-    radiance: Name { len: 27, fnv: 0xbf86_bed2_7f1e_1975 },
-    air: Name { len: 41, fnv: 0x5e42_4180_d956_b43c },
-    miss: Name { len: 11, fnv: 0x7471_fc99_f17a_0d35 },
-};
+/// The title profile's names, read once.
+fn title_names() -> &'static Names {
+    static NAMES: std::sync::OnceLock<Names> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let names = Names {
+            resolve: crate::title::name("ambient.resolve"),
+            radiance: crate::title::name("ambient.radiance"),
+            air: crate::title::name("ambient.air"),
+            miss: crate::title::name("ambient.miss"),
+        };
+        if names.resolve.is_none() && names.radiance.is_none() && names.air.is_none() && names.miss.is_none() {
+            crate::title::without("the stand-in for indirect light and reflections");
+        }
+        names
+    })
+}
 
 /// The program's part in this, by its name in the container.
 pub(crate) fn role(container: &[u8]) -> Option<Role> {
-    role_in(container, &TITLE)
+    role_in(container, title_names())
 }
 
 fn role_in(container: &[u8], names: &Names) -> Option<Role> {
-    if holds(container, names.resolve) {
+    let holds = |name: Option<Name>| name.is_some_and(|name| holds(container, name));
+    if holds(names.resolve) {
         Some(Role::Resolve)
-    } else if holds(container, names.radiance) {
+    } else if holds(names.radiance) {
         Some(Role::Radiance)
-    } else if holds(container, names.air) {
+    } else if holds(names.air) {
         Some(Role::Air)
-    } else if is_miss(container, names.miss) {
+    } else if names.miss.is_some_and(|name| is_miss(container, name)) {
         Some(Role::Miss)
     } else {
         None
@@ -1000,10 +1013,10 @@ mod tests {
     fn roles_by_name() {
         let name = |n: &[u8]| Name { len: n.len(), fnv: fnv1a(n) };
         let names = Names {
-            resolve: name(b"CS_Test_Resolve"),
-            radiance: name(b"CS_Test_Radiance"),
-            air: name(b"CS_Test_Air"),
-            miss: name(b"CS_TestMiss_"),
+            resolve: Some(name(b"CS_Test_Resolve")),
+            radiance: Some(name(b"CS_Test_Radiance")),
+            air: Some(name(b"CS_Test_Air")),
+            miss: Some(name(b"CS_TestMiss_")),
         };
         let role = |c: &[u8]| role_in(c, &names);
         assert_eq!(role(b"..CS_Program36.."), Some(Role::Resolve));

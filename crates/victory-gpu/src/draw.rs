@@ -336,29 +336,18 @@ struct BakeSync {
     keep: Vec<std::sync::Arc<crate::resource::HostTexture>>,
 }
 
-/// The pixel shaders of the title's decoration bake (the title:
-/// the decoration bakes), by the first 16 hex digits of their hash as the
-/// frame listings print it. They draw into a 256x256 corner of 2048x2048
-/// targets and name no texture in a table.
-pub(crate) const BAKE_PIXEL_SHADERS: [&str; 7] = [
-    "a5a500000000003f",
-    "a5a500000000000a",
-    "a5a500000000003e",
-    "a5a5000000000013",
-    "a5a5000000000046",
-    "a5a5000000000040",
-    "a5a5000000000047",
-];
-
-/// Geometry stages shared by every texture compositor / decoration bake
-/// permutation of the title's (a full-screen triangle and a projection mesh),
-/// catching pixel-shader permutations beyond `BAKE_PIXEL_SHADERS`.
-const BAKE_GEOMETRY_SHADERS: [&str; 2] = ["a5a5000000000009", "a5a5000000000041"];
-
-/// Whether `shader` is a program of the title's decoration bake, by its hash.
+/// Whether `shader` is a program of a bake: a pixel shader of the title
+/// profile's `bake` role (they draw into a corner of a large target and name
+/// no texture in a table) or a geometry stage of its `bake_geometry` role
+/// (shared by every permutation, catching pixel shaders the profile does not
+/// list). Without a profile, none.
 fn bake_shader(shader: &crate::pipeline::Shader) -> bool {
     let h = shader.hash.as_str();
-    BAKE_PIXEL_SHADERS.contains(&h) || BAKE_GEOMETRY_SHADERS.contains(&h)
+    let bake = crate::title::plays(h, "bake") || crate::title::plays(h, "bake_geometry");
+    if !bake && victory_profile::shaders("bake").is_empty() {
+        crate::title::without("bake uploads");
+    }
+    bake
 }
 
 /// Whether a draw with the title pipeline `pipeline` bound gets the pass of
@@ -5380,17 +5369,16 @@ impl State {
     /// shot has no such rectangle (run 187, frame 1414). The line shows
     /// the frame in which that changes.
     fn walls_census(&self, p: &HostPipeline, compute: bool) {
-        const CULL: [(&str, &str); 9] = [
-            ("a5a5000000000021", "tree"),
-            ("a5a500000000002d", "tree_imposter"),
-            ("a5a500000000002f", "grass"),
-            ("a5a500000000000c", "prop"),
-            ("a5a5000000000048", "prop_nocull"),
-            ("a5a500000000001f", "simple"),
-            ("a5a500000000000f", "slod"),
-            ("a5a500000000002e", "meshlet_args"),
-            ("a5a500000000001e", "depth_pyramid_cpu_occlusion"),
-        ];
+        // The culling programs: the title profile's `pass.0` to `pass.8`.
+        static CULL: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+        let cull = CULL.get_or_init(|| {
+            (0..9)
+                .filter_map(|i| {
+                    let role = format!("pass.{i}");
+                    crate::title::hashes(&role).into_iter().next().map(|h| (h, role))
+                })
+                .collect()
+        });
         type Census = (u64, std::collections::BTreeMap<[i32; 4], u32>, [u32; 9]);
         static CENSUS: std::sync::Mutex<Census> =
             std::sync::Mutex::new((u64::MAX, std::collections::BTreeMap::new(), [0; 9]));
@@ -5407,7 +5395,7 @@ impl State {
                     .map(|(r, n)| format!("{} {} {} {} x{n}", r[0], r[1], r[2], r[3]))
                     .collect();
                 let counts = census.2;
-                let culling: Vec<String> = CULL
+                let culling: Vec<String> = cull
                     .iter()
                     .zip(counts)
                     .filter(|(_, n)| *n > 0)
@@ -5427,8 +5415,8 @@ impl State {
             census.2 = [0; 9];
         }
         if compute {
-            for (i, c) in CULL.iter().enumerate() {
-                if p.stages.iter().any(|s| s.shader.hash.as_str() == c.0) {
+            for (i, c) in cull.iter().enumerate() {
+                if p.stages.iter().any(|s| s.shader.hash == c.0) {
                     census.2[i] += 1;
                 }
             }
@@ -5929,9 +5917,7 @@ impl State {
             return None;
         }
         let pipeline = crate::pipeline::host_pipeline(self.pipeline as This)?;
-        if !pipeline.stages.iter().any(|stage| stage.shader.hash == "a5a5000000000003")
-            || !pipeline.stages.iter().any(|stage| stage.shader.hash == "a5a500000000003b")
-        {
+        if !crate::streamline::interface_composite(pipeline) {
             return None;
         }
         let Root::Table(table) = self.roots_ref(false).first()? else {
