@@ -362,7 +362,38 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     note_protection(asked, kind, flags, at as usize, size);
     big_call(format_args!("valloc:{kind:x}:{:x}", base as usize), at as usize, size);
+    if !at.is_null() && kind & MEM_COMMIT != 0 {
+        TITLE_COMMITTED.fetch_add(size, Ordering::Relaxed);
+    }
     at
+}
+
+/// The title's own memory, for [`XMemGetWorkingSetStatistics`] with
+/// `VICTORY_XMEM_USED=title`: the physical pages it holds now (a count),
+/// and the bytes it committed through [`XMemVirtualAlloc`] since the start
+/// (frees not taken off: an upper bound; the title asks at its start only).
+static TITLE_PAGES: AtomicUsize = AtomicUsize::new(0);
+static TITLE_COMMITTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether [`XMemGetWorkingSetStatistics`] tells the title its own use
+/// (`VICTORY_XMEM_USED=title`; unset: all our process has committed, as
+/// before).
+///
+/// The title asks some sixteen times within its first frames and never again,
+/// and was told 8.5 to 8.7 GB used of a limit of 13.8 GB: the layer's own
+/// memory and the card's heaps (charged to commit whole) included. A title
+/// that sizes what it streams by that answer begins with little room. Told
+/// its own pages and commit instead (at most the process's), it is told what
+/// a console would. After victory-tapin 5244fd49 and 3dba942c, whose figure
+/// on an 8 GB card was over budget for 155 of 272 s before, 0 of 292 s after.
+fn used_is_title() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var("VICTORY_XMEM_USED").is_ok_and(|v| v.trim() == "title"));
+    *ON
+}
+
+/// The title's own use as [`used_is_title`] counts it, at most `process`.
+fn title_own_use(pages: usize, committed: usize, process: usize) -> usize {
+    pages.saturating_mul(PAGE).saturating_add(committed).min(process)
 }
 
 /// A memory call of the title's answered with a failure, for the streaming
@@ -1100,6 +1131,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         committed: (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
         backing,
     });
+    TITLE_PAGES.fetch_add(n, Ordering::Relaxed);
     let mut table = page_table_mut();
     let first = table.next_page;
     table.next_page += n * FRAMES;
@@ -1138,6 +1170,7 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     // Dropped without the lock: the last page of a section unmaps its window.
     let gone: Vec<Slice> = numbers.iter().filter_map(|number| table.pages.remove(number)).collect();
     drop(table);
+    let _ = TITLE_PAGES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(gone.len())));
     // Page numbers that were not the title's (freed twice, or never given):
     // dropped, and the call still answers done, as before. Said and counted.
     let unknown = numbers.len() - gone.len();
@@ -3100,9 +3133,10 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     let told = *TOLD.get_or_init(|| {
         std::env::var("VICTORY_TITLE_USED_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()).map(|mb| mb << 20)
     });
+    let own = title_own_use(TITLE_PAGES.load(Ordering::Relaxed), TITLE_COMMITTED.load(Ordering::Relaxed), counters.PagefileUsage);
     let stats = WorkingSet {
         title_limit: gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed),
-        title_used: told.unwrap_or(counters.PagefileUsage),
+        title_used: told.unwrap_or(if used_is_title() { own } else { counters.PagefileUsage }),
         gpu_optimal_limit: gpu_optimal,
         ..Default::default()
     };
@@ -3126,6 +3160,8 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
             limit_mb = stats.title_limit >> 20,
             used_mb = stats.title_used >> 20,
             process_mb = counters.PagefileUsage >> 20,
+            title_own_mb = own >> 20,
+            title = used_is_title(),
             "the title asks how much memory it uses"
         );
     }
@@ -3327,6 +3363,15 @@ mod tests {
         if std::env::var_os("VICTORY_TITLE_AVAIL_MB").is_none() {
             assert!(status.ullTotalPhys > 0 && status.ullAvailPhys <= status.ullTotalPhys);
         }
+    }
+
+    /// The title's own use: its pages and commit, never more than the
+    /// process's.
+    #[test]
+    fn the_title_s_own_use_is_its_pages_and_commit_at_most_the_process_s() {
+        assert_eq!(title_own_use(16, 1 << 20, 1 << 30), 16 * PAGE + (1 << 20));
+        assert_eq!(title_own_use(1 << 20, 1 << 30, 1 << 30), 1 << 30);
+        assert_eq!(title_own_use(0, 0, 5), 0);
     }
 
     #[test]
