@@ -4706,7 +4706,11 @@ impl Shadow {
                     bytes += m as u64;
                 }
                 if let Some(was) = was {
-                    crate::host::upcheck::note(self.id, at, &was, held);
+                    // What goes up is the runs alone: the words between them
+                    // are not sent, and are not looked at.
+                    for &(r, m) in &runs {
+                        crate::host::upcheck::note(self.id, at + r, &was[r..r + m], &held[r..r + m], "dwords under shader writes");
+                    }
                 }
                 return Ok(Some((runs, bytes)));
             }
@@ -5143,7 +5147,12 @@ impl Shadow {
                     self.changed_runs(at - start, runs);
                     self.card_changed_runs(runs.iter().map(|&(a, len)| (at - start + a, at - start + a + len)));
                     if let Some(was) = was {
-                        crate::host::upcheck::note(self.id, at - start, &was, held);
+                        // What goes up: the runs alone (a page taken whole is
+                        // one run).
+                        let path = if whole { "a page never taken, whole" } else { "dwords the title changed" };
+                        for &(a, len) in runs.iter() {
+                            crate::host::upcheck::note(self.id, at - start + a, &was[a..a + len], &held[a..a + len], path);
+                        }
                     }
                     stat_checked += n as u64;
                     if runs.is_empty() {
@@ -5182,7 +5191,7 @@ impl Shadow {
                 let was = self.card_held(a, b - a);
                 // SAFETY: inside the mapping, as above.
                 crate::host::copy_mapped(unsafe { self.data.add(a) }, (start + a) as *const u8, b - a, false);
-                crate::host::upcheck::note(self.id, a, &was, &self.card_held(a, b - a));
+                crate::host::upcheck::note(self.id, a, &was, &self.card_held(a, b - a), "a range copied whole");
             });
         } else {
             crate::host::copy_mapped(at, from as *const u8, to - from, false);

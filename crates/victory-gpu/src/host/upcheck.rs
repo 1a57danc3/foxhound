@@ -96,6 +96,8 @@ pub(crate) struct Taken {
     at: usize,
     was: Vec<u8>,
     new: Vec<u8>,
+    /// Which way of a refresh took it.
+    path: &'static str,
 }
 
 /// Refreshes since the last send, per copy (by its number).
@@ -105,8 +107,11 @@ static NOTED: Mutex<BTreeMap<u64, Vec<Taken>>> = Mutex::new(BTreeMap::new());
 const MOST: usize = 128 << 20;
 
 /// Offsets `[at, at + was.len())` of `copy`'s CPU side held `was` and hold
-/// `new` from here on. (Whole words: a word only partly in it is left out.)
-pub(crate) fn note(copy: u64, at: usize, was: &[u8], new: &[u8]) {
+/// `new` from here on, and go up to the card as they are: only bytes that
+/// are sent may be noted, or words the card wrote and nothing sends count as
+/// sent over. `path`: which way of a refresh took them, for the lines.
+/// (Whole words: a word only partly in it is left out.)
+pub(crate) fn note(copy: u64, at: usize, was: &[u8], new: &[u8], path: &'static str) {
     let skip = at.wrapping_neg() & 3;
     let n = was.len().min(new.len()).saturating_sub(skip) & !3;
     if n == 0 {
@@ -126,15 +131,15 @@ pub(crate) fn note(copy: u64, at: usize, was: &[u8], new: &[u8]) {
             t.new[a - t.at..b - t.at].copy_from_slice(&new[a - at..b - at]);
         }
     }
-    noted.push(Taken { at, was, new });
+    noted.push(Taken { at, was, new, path });
 }
 
 /// A submission's look at what it sends up, until it has run.
 pub(super) struct Looks {
     found: (ID3D12Resource, usize),
     _bytes: ID3D12Resource,
-    /// Per answer: the copy, and the bytes looked at.
-    of: Vec<(std::sync::Arc<Shadow>, usize)>,
+    /// Per answer: the copy, the bytes looked at, and the way they were taken.
+    of: Vec<(std::sync::Arc<Shadow>, usize, &'static str)>,
 }
 
 /// Per copy, since the last line: sends looked at, their bytes, words an
@@ -148,7 +153,7 @@ struct Stale {
     some: Vec<String>,
 }
 
-static STALE: Mutex<BTreeMap<(u64, u64), Stale>> = Mutex::new(BTreeMap::new());
+static STALE: Mutex<BTreeMap<(u64, u64, &'static str), Stale>> = Mutex::new(BTreeMap::new());
 
 /// Records the looks at what `dirty` sends up into `list`, ahead of the
 /// sends.
@@ -206,14 +211,14 @@ pub(super) fn record(
     Some(Looks {
         found: (found, answers as usize),
         _bytes: bytes,
-        of: all.into_iter().map(|(s, t)| (s, t.was.len())).collect(),
+        of: all.into_iter().map(|(s, t)| (s, t.was.len(), t.path)).collect(),
     })
 }
 
 impl Looks {
     /// Whether `shadow` was looked at: it is left in `COPY_DEST`.
     pub(super) fn hold(&self, shadow: &Shadow) -> bool {
-        self.of.iter().any(|(s, _)| s.id() == shadow.id())
+        self.of.iter().any(|(s, ..)| s.id() == shadow.id())
     }
 
     /// The submission has run: what it found is counted.
@@ -221,9 +226,9 @@ impl Looks {
         // SAFETY: the mapping holds an answer for each; the card has run.
         let answers = unsafe { std::slice::from_raw_parts(self.found.1 as *const [u32; 4], self.of.len()) };
         let mut stale = STALE.lock().unwrap_or_else(|e| e.into_inner());
-        for ((shadow, bytes), &[words, at, card, cpu]) in self.of.iter().zip(answers) {
+        for ((shadow, bytes, path), &[words, at, card, cpu]) in self.of.iter().zip(answers) {
             let (start, len) = shadow.span();
-            let e = stale.entry((start, len)).or_default();
+            let e = stale.entry((start, len, *path)).or_default();
             e.looked += 1;
             e.bytes += *bytes as u64;
             if words > 0 {
@@ -239,7 +244,7 @@ impl Looks {
 }
 
 /// Once a second: what was found since.
-fn line(stale: &mut BTreeMap<(u64, u64), Stale>) {
+fn line(stale: &mut BTreeMap<(u64, u64, &'static str), Stale>) {
     static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let said = SAID.load(Ordering::Relaxed);
@@ -257,11 +262,20 @@ fn line(stale: &mut BTreeMap<(u64, u64), Stale>) {
         sum(|s| s.sends),
         sum(|s| s.words),
     );
+    // By the way they were taken: which way of a refresh sends older values.
+    let mut by_path: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    for ((.., path), s) in &all {
+        let e = by_path.entry(*path).or_default();
+        e.0 += s.sends;
+        e.1 += s.words;
+    }
+    let by_path: Vec<String> = by_path.into_iter().map(|(path, (sends, words))| format!("{path}: {sends} pieces, {words} words")).collect();
+    tracing::info!("up-copy check, older values by the way a refresh took them: {}", by_path.join("; "));
     let mut worst: Vec<_> = all.into_iter().filter(|(_, s)| s.words > 0).collect();
     worst.sort_by_key(|(_, s)| std::cmp::Reverse(s.words));
-    for ((start, len), s) in worst.into_iter().take(12) {
+    for ((start, len, path), s) in worst.into_iter().take(12) {
         tracing::warn!(
-            "up-copy check: older values sent up to {start:#x}+{len:#x}: {} words in {} pieces: {}",
+            "up-copy check: older values sent up to {start:#x}+{len:#x} by {path}: {} words in {} pieces: {}",
             s.words,
             s.sends,
             s.some.join(", ")
@@ -661,7 +675,7 @@ mod tests {
     fn notes_are_cut_to_whole_words() {
         // Bytes 5..18 of a copy: the words at 8 and 12.
         let (was, new): (Vec<u8>, Vec<u8>) = ((5..18).collect(), (105..118).collect());
-        note(u64::MAX, 5, &was, &new);
+        note(u64::MAX, 5, &was, &new, "a test");
         let noted = NOTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&u64::MAX).expect("noted");
         let [t] = &noted[..] else { panic!("one piece") };
         assert_eq!((t.at, &t.was[..], &t.new[..]), (8, &was[3..11], &new[3..11]));
@@ -829,7 +843,8 @@ mod tests {
         settle_now(WHY_SYNC);
         let undone = card(host, &shadow)[(5 << 16) + 512] == 0;
         let stale = STALE.lock().unwrap_or_else(|e| e.into_inner());
-        let found = stale.get(&shadow.span()).map_or(0, |s| s.words);
+        let span = shadow.span();
+        let found: u64 = stale.iter().filter(|((a, b, _), _)| (*a, *b) == span).map(|(_, s)| s.words).sum();
         eprintln!("undone on the card: {undone}; the check found {found} words");
         assert_eq!((undone, found), (true, 16));
     }
@@ -934,7 +949,8 @@ mod tests {
         }
         eprintln!("read another submission's value (round, submission, whose + 1): {wrong:?}");
         let stale = STALE.lock().unwrap_or_else(|e| e.into_inner());
-        let found = stale.get(&shadow.span()).map_or(0, |s| s.words);
+        let span = shadow.span();
+        let found: u64 = stale.iter().filter(|((a, b, _), _)| (*a, *b) == span).map(|(_, s)| s.words).sum();
         eprintln!("the check at sends found {found} words");
         assert!(wrong.is_empty());
         assert_eq!(found, 0);
