@@ -334,6 +334,12 @@ impl Module {
     }
 
     /// A function declaration (or `main` with `body`), found by name.
+    /// Whether a function of `name` is declared (tests).
+    #[cfg(test)]
+    pub fn has_function(&self, name: &str) -> bool {
+        self.func_ids.contains_key(name)
+    }
+
     pub fn function(&mut self, name: &str, ty: Ty, attr: Option<Attr>, body: bool) -> V {
         if let Some(&i) = self.func_ids.get(name) {
             return V::Func(i);
