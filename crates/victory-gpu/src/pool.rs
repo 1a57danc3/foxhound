@@ -56,6 +56,28 @@ fn pack() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_PACK").is_some_and(|v| v == "1"))
 }
+/// Whether a texture goes into the newest block of the card's memory that has
+/// a place for it, and into a new block when none of the newest has, while
+/// the card has room (`VICTORY_POOL_ARRIVAL=1`; off unless set). Only when the
+/// card has no room do the holes of older blocks take new textures.
+///
+/// Why: a block goes back to the card only when no texture is left in it,
+/// and a texture is put wherever a hole fits it, so every block ends up
+/// holding textures of every age: 95 blocks in a city drive, about 3 GB
+/// free inside them, 40 of them under a quarter used, none going back.
+/// Textures that arrive together (one area streamed in) leave together; kept
+/// together by their time of arrival, the blocks of an area left behind
+/// empty out whole. What it risks: more blocks while the card has room (the
+/// holes of older blocks wait), which the card's budget then counts.
+fn arrival() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_ARRIVAL").is_some_and(|v| v == "1"))
+}
+
+/// Since the start, of the card's texture blocks: pieces put in the newest
+/// block ([`arrival`]), blocks made for them, and blocks let go.
+static ARRIVALS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
 /// Bytes of a PC-memory texture block; smaller so commit pressure does not
 /// block pooling or force individual committed allocations.
 const PC_BLOCK: u64 = 16 << 20;
@@ -330,7 +352,36 @@ impl<B: Clone> Pool<B> {
         }
         self.rested(now);
         let mut found = None;
-        if pack_fullest {
+        // By time of arrival: the newest block with a place, else a new one
+        // (while the card has room: `allow_grow`), else as below.
+        let by_arrival = arrival() && allow_grow && self.block_size == 0;
+        if by_arrival {
+            let newest = self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| b.as_ref().filter(|b| ripe.is(b) && !b.free.whole(block_size)).map(|b| (b.since, i)))
+                .max();
+            found = newest.and_then(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
+            if found.is_none() {
+                // An empty block kept, or a new one.
+                found = self.blocks.iter_mut().enumerate().find_map(|(i, b)| {
+                    let b = b.as_mut().filter(|b| ripe.is(b) && b.free.whole(block_size))?;
+                    Some((i, b.free.take(len, align)?))
+                });
+                if found.is_none()
+                    && let Some(memory) = self.grow(now, &mut make)
+                {
+                    let i = self.add(memory, ripe.started);
+                    ARRIVALS[1].fetch_add(1, Ordering::Relaxed);
+                    found = self.blocks[i].as_mut().and_then(|b| Some((i, b.free.take(len, align)?)));
+                }
+            }
+            if found.is_some() {
+                ARRIVALS[0].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if found.is_none() && pack_fullest {
             // The ripe block with the fewest free bytes that has a place.
             let fullest = self
                 .blocks
@@ -339,7 +390,7 @@ impl<B: Clone> Pool<B> {
                 .filter_map(|(i, b)| b.as_ref().filter(|b| ripe.is(b) && b.free.place(len, align).is_some()).map(|b| (b.free.1, i)))
                 .min();
             found = fullest.and_then(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
-        } else {
+        } else if found.is_none() {
             for (i, block) in self.blocks.iter_mut().enumerate() {
                 if let Some(block) = block
                     && ripe.is(block)
@@ -449,6 +500,9 @@ impl<B: Clone> Pool<B> {
                     spare += 1;
                     if spare > most {
                         *block = None;
+                        if self.block_size == 0 {
+                            ARRIVALS[2].fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -507,7 +561,7 @@ pub(crate) fn log() {
     tracing::info!(
         "texture blocks: {blocks} of {} MB ({}), {} MB held by textures, {} MB free in them and {} MB resting before reuse; {empty} blocks \
          empty, {thin} under a quarter used; longest free range {} KB a block on average; since the start {} textures put in free \
-         space of card blocks for want of room, {} found none (VICTORY_PC_HOLES={})",
+         space of card blocks for want of room, {} found none (VICTORY_PC_HOLES={}); {} put in the newest block, {} blocks made for          them (VICTORY_POOL_ARRIVAL={}), {} blocks given back",
         texture_block() >> 20,
         if pack() { "pieces from the fullest block, VICTORY_POOL_PACK=1" } else { "pieces from the first block with room" },
         HELD.load(Ordering::Relaxed) >> 20,
@@ -517,6 +571,10 @@ pub(crate) fn log() {
         HOLES_USED[0].load(Ordering::Relaxed),
         HOLES_USED[1].load(Ordering::Relaxed),
         u8::from(holes_first()),
+        ARRIVALS[0].load(Ordering::Relaxed),
+        ARRIVALS[1].load(Ordering::Relaxed),
+        u8::from(arrival()),
+        ARRIVALS[2].load(Ordering::Relaxed),
     );
 }
 
