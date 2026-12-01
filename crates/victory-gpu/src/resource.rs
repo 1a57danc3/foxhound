@@ -2304,7 +2304,23 @@ pub(crate) fn targets_room_kept() -> u64 {
     let (last, since) = targets_seen(last, since, targets, now);
     GREW[0].store(last, Relaxed);
     GREW[1].store(since, Relaxed);
-    targets_kept(most, targets, now.saturating_sub(since), settle)
+    // The targets count as made from this many bytes on, or from half of
+    // the reserve if that is less (`VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB`,
+    // 1,024; 3,072 or more: half of the reserve, as before). Series X with
+    // DLSS balanced and frame generation (2026-12-01, a 12 GB RTX card, two
+    // starts of 95 s standing still): 259 to 291 MB of targets before the
+    // world, 1,428 to 1,544 MB in it, at or under half of 3,072, so 1,528 to
+    // 1,644 MB stayed kept for targets that never came and the queue said
+    // "no room" in 7 of 25 and 11 of 20 looks, with 8.3 to 9.2 GB in use of
+    // a budget of 10.1 GB.
+    static MADE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let made = *MADE.get_or_init(|| {
+        std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_MADE_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(1024 << 20, |mb| mb.min(8192) << 20)
+    });
+    targets_kept(most, made, targets, now.saturating_sub(since), settle)
 }
 
 /// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of
@@ -2324,11 +2340,12 @@ fn targets_seen(last: u64, since: u64, targets: u64, now: u64) -> (u64, u64) {
 }
 
 /// What [`targets_room_kept`] keeps of `most`: what the targets do not
-/// hold yet, or nothing once they hold half of it or more and have not
-/// grown for `settle` ms (`still_ms`; `settle` 0: always kept).
+/// hold yet, or nothing once they hold `made` bytes or half of it (the
+/// less of the two) and have not grown for `settle` ms (`still_ms`;
+/// `settle` 0: always kept).
 #[cfg(any(windows, test))]
-fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
-    if settle > 0 && targets >= most / 2 && still_ms >= settle {
+fn targets_kept(most: u64, made: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
+    if settle > 0 && targets >= made.min(most / 2) && still_ms >= settle {
         0
     } else {
         most.saturating_sub(targets)
@@ -5930,14 +5947,15 @@ float4 lit() : SV_Target { return 1.0; }
     fn room_for_targets_is_given_up_once_they_settle() {
         const MIB: u64 = 1 << 20;
         let most = 3072 * MIB;
+        let made = 1024 * MIB;
         // Before the world: kept, however long.
-        assert_eq!(targets_kept(most, 652 * MIB, 60_000, 20_000), 2420 * MIB);
+        assert_eq!(targets_kept(most, made, 652 * MIB, 60_000, 20_000), 2420 * MIB);
         // The world's first frames: still growing.
-        assert_eq!(targets_kept(most, 2083 * MIB, 5_000, 20_000), 989 * MIB);
+        assert_eq!(targets_kept(most, made, 2083 * MIB, 5_000, 20_000), 989 * MIB);
         // Settled: nothing kept.
-        assert_eq!(targets_kept(most, 2432 * MIB, 20_000, 20_000), 0);
+        assert_eq!(targets_kept(most, made, 2432 * MIB, 20_000, 20_000), 0);
         // `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS=0`: kept as before.
-        assert_eq!(targets_kept(most, 2432 * MIB, 600_000, 0), 640 * MIB);
+        assert_eq!(targets_kept(most, made, 2432 * MIB, 600_000, 0), 640 * MIB);
 
         // Growth of 64 MiB restarts the clock; less does not.
         assert_eq!(targets_seen(2000 * MIB, 1_000, 2050 * MIB, 9_000), (2000 * MIB, 1_000));
@@ -5949,9 +5967,14 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(targets_seen(last, since, 2400 * MIB, 30_000), (2400 * MIB, 30_000));
 
         // Series S (1,536 MB): its targets settle at 1,325 MB and the room is
-        // given up; with 3,072 it was kept for good.
-        assert_eq!(targets_kept(1536 * MIB, 1325 * MIB, 20_000, 20_000), 0);
-        assert_eq!(targets_kept(most, 1325 * MIB, 600_000, 20_000), 1747 * MIB);
+        // given up; with 3,072 and "made" at half of it, it was kept for good.
+        assert_eq!(targets_kept(1536 * MIB, made, 1325 * MIB, 20_000, 20_000), 0);
+        assert_eq!(targets_kept(most, most, 1325 * MIB, 600_000, 20_000), 1747 * MIB);
+        // Series X with DLSS: targets settle at 1,428 to 1,544 MB, at or
+        // under half of 3,072: given up from 1,024 MB on, kept before the
+        // world (259 to 652 MB).
+        assert_eq!(targets_kept(most, made, 1428 * MIB, 20_000, 20_000), 0);
+        assert_eq!(targets_kept(most, made, 291 * MIB, 600_000, 20_000), 2781 * MIB);
     }
 
     /// A placed texture viewed from a later level has a host copy of that
