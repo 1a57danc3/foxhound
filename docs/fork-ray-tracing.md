@@ -1,7 +1,7 @@
 # Ray tracing in this fork: how console titles trace rays and what has been built
 
 Status, 2026-11-25, midday: **with `VICTORY_BVH_BUILDER=1` rooms get their
-indirect light** (runs light-10, light-11, n19), for some 40 ms more of the
+indirect light** (three runs), for some 40 ms more of the
 card's time a frame (an interior scene: 75 of 90 ms busy against 34 of 64). Off by
 default. **`VICTORY_AMBIENT=1`** puts an estimate of that light in its place
 for next to nothing (below).
@@ -107,20 +107,20 @@ dispatches, faults and what came.
 
 ## Known gaps
 
-- Dynamic structures overlap each other (8 of 65 good in run light-10, 48 of
-  275 in light-15). Part of the cause, run light-11's trace (`VICTORY_BVH_TRACE=1`): the program asks for a new
+- Dynamic structures overlap each other (8 of 65 good in one run, 48 of
+  275 in another). Part of the cause, one run's trace (`VICTORY_BVH_TRACE=1`): the program asks for a new
   structure's compacted size, reads it one or two frames later without looking
   whether it is there, takes memory of that size and has the structure copied
   into it. Our submissions land up to two frames late; the program read what the
   slot held before, another structure's size, and the copy wrote over the
   neighbours. Waiting for a submission that asks (`VICTORY_BVH_SIZES_WAIT=1`)
-  did not mend it and costs some 20 ms a frame (light-15): the program asks in
+  did not mend it and costs some 20 ms a frame: the program asks in
   every frame, and what it read was as old as before. Open.
 - What a structure that was written over says of its size sent the builder's
   copy of it through gigabytes of other structures; bounded now
   (`VICTORY_BVH_BOUNDS`). Pages touched that are not there: 2,500 a frame
   before, 90 after (an interior scene).
-- The card's time in that scene with the builder (timing run light-13, title's
+- The card's time in that scene with the builder (one timing run, the program's
   commands 84 ms): the builder's copy for updates 13.3 ms in 63 dispatches
   (before the bound), traces 24 ms (the visibility-buffer trace 7.9, screen
   probes 6.4, irradiance
@@ -175,7 +175,7 @@ fork's constant.
 | `VICTORY_AMBIENT=<share>` | the estimate, 1 all of it (unset: the program's own) |
 | `VICTORY_AMBIENT=constant:<level>` | the same light everywhere |
 | `VICTORY_AMBIENT_SHADE=<strength>,<metres>` | the creases (1,0.6) |
-| `VICTORY_AMBIENT_AIR=<multiple>` | what the air scatters is bounded by a multiple of the light around (off: the brown veil in the day room stays with it, light-14) |
+| `VICTORY_AMBIENT_AIR=<multiple>` | what the air scatters is bounded by a multiple of the light around (off: a brown veil can stay in lit interiors) |
 
 It is off while the builder runs.
 
