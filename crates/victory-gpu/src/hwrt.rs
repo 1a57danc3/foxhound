@@ -38,6 +38,55 @@ pub fn card_can(caps: CardCaps) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// What [`start`] decided: whether the route runs, and the structures' budget in bytes.
+static STARTED: std::sync::OnceLock<(bool, u64)> = std::sync::OnceLock::new();
+
+/// At the host device's creation, with the route asked for: whether the card can take it
+/// (`caps`: the ray-tracing tier as 10/11 and the shader model), and the budget from its maker and
+/// memory of its own (`card`: PCI vendor id, bytes; `None` for a software adapter, which cannot).
+/// Said once either way.
+pub(crate) fn start(caps: CardCaps, card: Option<(u32, u64)>) {
+    let decided = match (card_can(caps), card) {
+        (Ok(()), Some((vendor, own))) => {
+            let vendor = vendor_of(vendor);
+            // (Own memory stands for DXGI's local budget until the first memory line: about
+            // 0.92 of it, so the tier comes out the same.)
+            let budget = budget(own / 100 * 92, vendor);
+            tracing::info!(?vendor, budget_mb = budget >> 20, "hardware ray tracing: on (VICTORY_HW_RT); structures' budget");
+            (true, budget)
+        }
+        (Ok(()), None) => {
+            tracing::warn!("hardware ray tracing asked for, but the device is on a software adapter: off");
+            (false, 0)
+        }
+        (Err(why), _) => {
+            tracing::warn!(tier = caps.tier, "hardware ray tracing asked for, but {why}: off, the title's own path runs");
+            (false, 0)
+        }
+    };
+    let _ = STARTED.set(decided);
+}
+
+/// Whether hardware ray tracing runs (asked for, and the card can).
+pub fn enabled() -> bool {
+    STARTED.get().is_some_and(|s| s.0)
+}
+
+/// The structures' budget in bytes (0 when the route does not run).
+pub fn budget_bytes() -> u64 {
+    STARTED.get().map_or(0, |s| s.1)
+}
+
+/// The maker of a PCI vendor id.
+pub fn vendor_of(id: u32) -> Vendor {
+    match id {
+        0x10de => Vendor::Nvidia,
+        0x1002 | 0x1022 => Vendor::Amd,
+        0x8086 => Vendor::Intel,
+        _ => Vendor::Other,
+    }
+}
+
 /// The card's maker, for the structures' budget (AMD's take about twice the bytes per triangle).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vendor {
@@ -260,6 +309,14 @@ mod tests {
         assert!(card_can(CardCaps { tier: 11, shader_model: 0x66 }).is_ok());
         assert!(card_can(CardCaps { tier: 10, shader_model: 0x66 }).is_err());
         assert!(card_can(CardCaps { tier: 11, shader_model: 0x64 }).is_err());
+    }
+
+    #[test]
+    fn vendors_by_pci_id() {
+        assert_eq!(vendor_of(0x10de), Vendor::Nvidia);
+        assert_eq!(vendor_of(0x1002), Vendor::Amd);
+        assert_eq!(vendor_of(0x8086), Vendor::Intel);
+        assert_eq!(vendor_of(0x1414), Vendor::Other);
     }
 
     #[test]

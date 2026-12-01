@@ -1383,6 +1383,8 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         let mut device: Option<ID3D12Device> = None;
+        // The card's maker and memory of its own, for hardware ray tracing's budget (`crate::hwrt`).
+        let mut card: Option<(u32, u64)> = None;
         // Whether the device is on a software adapter, which may advertise a
         // feature it does not enforce.
         let software;
@@ -1413,6 +1415,7 @@ fn create() -> windows::core::Result<Host> {
                         && desc.DedicatedVideoMemory > 0
                 });
                 if on_card {
+                    card = adapter.GetDesc1().ok().map(|desc| (desc.VendorId, desc.DedicatedVideoMemory as u64));
                     tracing::info!(adapter = %name, own_memory_mb = own >> 20, "host device on the card with the most memory of its own (VICTORY_ADAPTER names another)");
                 }
             }
@@ -1426,6 +1429,17 @@ fn create() -> windows::core::Result<Host> {
         }
         let device = device.ok_or_else(windows::core::Error::empty)?;
         require_direct_heaps(&device);
+        // Hardware ray tracing, if asked for: whether this card can, and its structures' budget.
+        if crate::hwrt::asked() {
+            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+            // SAFETY: the feature query writes the structure of the given size.
+            let tier = unsafe {
+                device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut options).cast(), size_of_val(&options) as u32)
+            }
+            .map_or(0, |()| options.RaytracingTier.0 as u32);
+            // (Shader model 6.6 was required just above: 6.5 is there.)
+            crate::hwrt::start(crate::hwrt::CardCaps { tier, shader_model: 0x66 }, card.filter(|_| !software));
+        }
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
         crate::replay::record::from_env(&device);
