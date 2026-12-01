@@ -527,7 +527,15 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
 /// Gives a pending block-compressed SRV the same neutral sample as a deferred
 /// upload. Zero-filled samples can appear green in a material that decodes
 /// centered chroma. Other view formats retain their typed nulls.
+///
+/// `VICTORY_NEUTRAL_PENDING=0`: the typed null for these too, as before, so one build shows both
+/// sides.
 fn streaming_fallback(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_NEUTRAL_PENDING").is_none_or(|v| v != "0")) {
+        null_for(view, at);
+        return None;
+    }
     let format = match view {
         View::Shader(_, Some(desc)) => DXGI_FORMAT(desc[0] as i32),
         View::Placed(false, resource, desc) if resource[0] != 1 => DXGI_FORMAT(desc[0] as i32),
