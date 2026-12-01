@@ -6486,11 +6486,19 @@ pub(crate) fn find_any(address: u64, len: u64) -> Option<Arc<Shadow>> {
 /// writing there. No copy is made by asking. Conservative ("ever", not
 /// "since"): for DirectStorage's `VICTORY_DSTORAGE_SAME`, which skips a
 /// repeat only where the card cannot have changed the bytes.
+///
+/// Held whole by one copy, that copy is asked. Otherwise any copy at either
+/// end, or starting inside the range, counts as one that may have written
+/// it: a range over several copies is not taken apart.
 pub fn card_may_have_written(address: u64, len: u64) -> bool {
     let end = address.saturating_add(len.max(1));
-    [(address, len), (address, 1), (end - 1, 1)].into_iter().any(|(at, n)| {
-        peek(at, n).is_some_and(|copy| copy.written() || copy.writes_pending_in(address as usize, end as usize))
-    })
+    if let Some(copy) = peek(address, len) {
+        return copy.written() || copy.writes_pending_in(address as usize, end as usize);
+    }
+    if peek(address, 1).is_some() || peek(end - 1, 1).is_some() {
+        return true;
+    }
+    buffers_read().range((address, 0)..(end, 0)).any(|(_, e)| e.shadow.is_some())
 }
 
 /// The copy [`find`] gives for a range inside a title buffer, if it was made.
