@@ -1286,34 +1286,86 @@ fn kept_ranges() -> (bool, usize) {
 /// ([`HostHeap::texture_slots_remapped`]). Called with the runtime's own
 /// locks held: this locks one mutex of its own and calls nothing.
 pub(crate) fn remapped(at: usize, len: usize) {
+    // While this thread changes many mappings at once ([`remapped_gathered`])
+    // the range waits for the queue until the end of them.
+    let kept = GATHERED.with_borrow_mut(|kept| match kept {
+        Some(kept) => {
+            kept.push((at, len));
+            true
+        }
+        None => false,
+    });
+    if !kept {
+        record_ranges([(at, len)]);
+    }
+}
+
+thread_local! {
+    /// The ranges [`remapped`] keeps for the queue while this thread is in
+    /// [`remapped_gathered`]; `None` outside it.
+    static GATHERED: std::cell::RefCell<Option<Vec<(usize, usize)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f`, which changes many mappings of title memory on this thread
+/// (`VICTORY_MAP_ONCE=1`, the GPU's page-mapping copies): the ranges it
+/// tells [`remapped`] of go into the queue at its end, in order, under one
+/// taking of the queue's lock rather than one a range (the lock
+/// DirectStorage's workers take for every request they write). Nothing reads
+/// the queue for what `f` changes before the title has its call back: the
+/// texture pass that takes them runs at a later submission. Inside another
+/// such call: as that one. After VIctory-NVIDIA 59605c93 (duckey-dev).
+pub(crate) fn remapped_gathered<R>(f: impl FnOnce() -> R) -> R {
+    /// At the end (or a panic): what was kept, into the queue.
+    struct Flush;
+    impl Drop for Flush {
+        fn drop(&mut self) {
+            if let Some(kept) = GATHERED.with_borrow_mut(Option::take) {
+                record_ranges(kept);
+            }
+        }
+    }
+    if GATHERED.with_borrow(Option::is_some) {
+        return f();
+    }
+    GATHERED.with_borrow_mut(|kept| *kept = Some(Vec::new()));
+    let _flush = Flush;
+    f()
+}
+
+/// Records ranges in order, as [`remapped`] did each, taking the queue's
+/// lock once (for the first range that touches made memory).
+fn record_ranges(spans: impl IntoIterator<Item = (usize, usize)>) {
     use std::sync::atomic::Ordering::Relaxed;
     // Ranges kept until a pass takes them ([`kept_ranges`]).
     let (keep, most) = kept_ranges();
-    let (start, end) = (at as u64, at.saturating_add(len) as u64);
-    if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
-        return;
-    }
-    let mut ranges = REMAPPED.lock().unwrap_or_else(|e| e.into_inner());
-    STALE[1].fetch_add(1, Relaxed);
-    // Pages are mapped one after the other.
-    if let Some(last) = ranges.last_mut()
-        && last.1 == start
-    {
-        last.1 = end;
-        return;
-    }
-    if ranges.len() >= most {
-        if keep {
-            join(&mut ranges);
+    let mut ranges = None;
+    for (at, len) in spans {
+        let (start, end) = (at as u64, at.saturating_add(len) as u64);
+        if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
+            continue;
+        }
+        let ranges = ranges.get_or_insert_with(|| REMAPPED.lock().unwrap_or_else(|e| e.into_inner()));
+        STALE[1].fetch_add(1, Relaxed);
+        // Pages are mapped one after the other.
+        if let Some(last) = ranges.last_mut()
+            && last.1 == start
+        {
+            last.1 = end;
+            continue;
         }
         if ranges.len() >= most {
-            // No pass runs (no shader that picks textures by index is bound):
-            // the slots there are looked at when they are due, as before.
-            STALE[2].fetch_add(ranges.len() as u64, Relaxed);
-            ranges.clear();
+            if keep {
+                join(ranges);
+            }
+            if ranges.len() >= most {
+                // No pass runs (no shader that picks textures by index is bound):
+                // the slots there are looked at when they are due, as before.
+                STALE[2].fetch_add(ranges.len() as u64, Relaxed);
+                ranges.clear();
+            }
         }
+        ranges.push((start, end));
     }
-    ranges.push((start, end));
 }
 
 /// Ranges of memory, those that touch made one (DexNom/VIctory 921d8d3b:

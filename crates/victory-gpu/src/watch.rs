@@ -3614,6 +3614,13 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 /// next write to it an access violation nobody takes (`on_write` finds it
 /// neither guarded nor writable) and a kernel read into it fail, so the
 /// write access is given back.
+/// Runs `f`, which changes many mappings of title memory on this thread: the
+/// texture pass's notes of them are recorded at its end, at once
+/// (`VICTORY_MAP_ONCE`, `crate::descriptor::host::remapped_gathered`).
+pub fn title_memory_notes_gathered<R>(f: impl FnOnce() -> R) -> R {
+    crate::descriptor::host::remapped_gathered(f)
+}
+
 pub fn title_memory_remapped(at: usize, len: usize) {
     crate::texback::remapped(at, len);
     open(&mut title_memory_changed(at, len), at, at.saturating_add(len));

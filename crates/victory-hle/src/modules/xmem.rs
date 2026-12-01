@@ -1929,6 +1929,13 @@ fn alias_as(to: u64, from: u64, len: u64, runs_in_one: bool, lazy: bool) -> bool
     // before the views, as there).
     let _changing = victory_gpu::title_memory_remapping();
     let mut physical = physical();
+    alias_held(&mut physical, to, from, len, runs_in_one, lazy)
+}
+
+/// [`alias_as`] with the change of mapping and [`PHYSICAL`] held by the
+/// caller.
+fn alias_held(physical: &mut Physical, to: usize, from: usize, len: usize, runs_in_one: bool, lazy: Option<Soft>) -> bool {
+    let mut physical = physical;
     unmap(&mut physical, to, len);
     if from == 0 {
         return true;
@@ -2077,12 +2084,51 @@ fn alias_runs() -> bool {
     *ON
 }
 
+/// Whether a page-mapping copy of many ranges (`CopyPageMappingsBatchX`,
+/// [`map_aliases`]) takes its locks once for all of them rather than once a
+/// range (`VICTORY_MAP_ONCE=1`; off by default: a range at a time, as
+/// before). After VIctory-NVIDIA 59605c93 (duckey-dev, PR #3850; there the
+/// worst frame while the world streams went from 300-555 ms to 170-210 ms).
+///
+/// Each range took the change of mapping (`victory_gpu::title_memory_remapping`,
+/// which waits for every read of title memory in place to end) and
+/// [`PHYSICAL`] again, and its notes for the texture pass took that queue's
+/// lock again, against the DirectStorage workers that take it for every
+/// request; while the title streams its render thread stood in such calls,
+/// every other title thread waiting. With it: the change and [`PHYSICAL`]
+/// once for the call, each range done as [`alias_held`] did it alone, in
+/// order (the first that fails ends the call, as before), and the notes into
+/// the queue at the end, at once (`victory_gpu::title_memory_notes_gathered`).
+/// With several mapping threads only the notes are gathered. What it costs:
+/// readers of title memory in place wait for the whole call, not a range.
+fn map_once() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_MAP_ONCE").is_some_and(|v| v == "1"));
+    *ON
+}
+
+/// [`map_aliases`] a range after the other, as [`map_alias`] would each:
+/// with [`map_once`], under the locks taken once for them all.
+fn one_after_another(ranges: &[(u64, u64, u64)]) -> bool {
+    if !map_once() {
+        return ranges.iter().all(|&(to, from, len)| alias(to, from, len));
+    }
+    let (runs_in_one, lazy) = (alias_runs(), (soft_views() & SOFT_COPIES != 0).then_some(Soft::NotedCopies));
+    victory_gpu::title_memory_notes_gathered(|| {
+        let _busy = Busy::begin();
+        let _changing = victory_gpu::title_memory_remapping();
+        let mut physical = physical();
+        ranges
+            .iter()
+            .all(|&(to, from, len)| alias_held(&mut physical, to as usize, from as usize, len as usize, runs_in_one, lazy))
+    })
+}
+
 /// [`map_alias`] of many ranges, in order.
 pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
     let _costed = Costed::begin(None);
     lift_thread();
     if side_by_side() <= 1 {
-        return ranges.iter().all(|&(to, from, len)| alias(to, from, len));
+        return one_after_another(ranges);
     }
     // By the page: the address, and the one whose page it is to show.
     let pages: Vec<(usize, Option<usize>)> = ranges
@@ -2092,8 +2138,17 @@ pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
         })
         .collect();
     if pages.iter().any(|p| p.0 % PAGE != 0 || p.1.is_some_and(|from| from % PAGE != 0)) {
-        return ranges.iter().all(|&(to, from, len)| alias(to, from, len));
+        return one_after_another(ranges);
     }
+    if map_once() {
+        // The texture pass's notes of every group at the end, at once.
+        return victory_gpu::title_memory_notes_gathered(|| map_aliases_by_page(&pages));
+    }
+    map_aliases_by_page(&pages)
+}
+
+/// [`map_aliases`] by groups of pages under the locks, side by side.
+fn map_aliases_by_page(pages: &[(usize, Option<usize>)]) -> bool {
     let mut ok = true;
     let mut at = 0;
     while at < pages.len() {
