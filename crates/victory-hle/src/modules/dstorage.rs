@@ -1955,7 +1955,9 @@ fn execute_inner(request: &Request, options: u64, fail: &dyn Fn(HRESULT, &str) -
 /// sizes and options; the same destination
 /// (the same address, or the same page numbers and offset in the first); none
 /// of those pages stopped being shown at an address since the read before
-/// (xmem's let-go counts, kept with this on); a destination that one view
+/// (xmem's let-go counts, kept with this on); no copy of ours on the card
+/// that holds it was ever written by shaders or may be written now
+/// (`victory_gpu::card_may_have_written`); a destination that one view
 /// shows (pages of one run) or an address; and its bytes hashing (BLAKE3) to
 /// what the read before left. A piece is hashed from its second read on: a
 /// first read is only noted. A line every 10 s: requests and bytes skipped,
@@ -1999,8 +2001,22 @@ mod same {
 
     static LEFT: Mutex<Option<HashMap<Key, Left>>> = Mutex::new(None);
     /// Requests skipped, bytes skipped, repeats run (destination changed,
-    /// its pages let go, bytes differ, not one view), hashing nanoseconds.
-    static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    /// its pages let go, bytes differ, not one view), hashing nanoseconds,
+    /// repeats run as the card may have written there.
+    static COUNTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+    /// Whether the card may have written the destination in a copy of ours
+    /// (`victory_gpu::card_may_have_written`): title memory then need not
+    /// hold what the card has, and the read's write would have made the
+    /// copy be taken again from title memory.
+    fn card_wrote(to: &To, len: usize) -> bool {
+        match to {
+            To::Address(at) => victory_gpu::card_may_have_written(*at as u64, len as u64),
+            To::Pages(pages, offset) => super::super::xmem::shown_at(pages, *offset, len)
+                .iter()
+                .any(|&(at, bytes)| victory_gpu::card_may_have_written(at as u64, bytes as u64)),
+        }
+    }
 
     fn key(r: &Request) -> Key {
         // SAFETY: a file object we created (not a memory source: the
@@ -2079,6 +2095,8 @@ mod same {
             2
         } else if let_go(&to, len) != left_let_go {
             3
+        } else if card_wrote(&to, len) {
+            7
         } else if let Some(want) = left_hash {
             match hash(&to, len) {
                 Some(now) if now == want => {
@@ -2142,11 +2160,12 @@ mod same {
         }
         let c = COUNTS.each_ref().map(|n| n.load(Ordering::Relaxed));
         tracing::info!(
-            "dstorage: repeats into a destination holding what they would get (VICTORY_DSTORAGE_SAME), since the start: {} completed at once ({} MB not read); run anyway: {} to another destination, {} whose pages were let go, {} whose bytes differ, {} not shown by one view; hashing {} ms in all",
+            "dstorage: repeats into a destination holding what they would get (VICTORY_DSTORAGE_SAME), since the start: {} completed at once ({} MB not read); run anyway: {} to another destination, {} whose pages were let go, {} the card may have written, {} whose bytes differ, {} not shown by one view; hashing {} ms in all",
             c[0],
             c[1] >> 20,
             c[2],
             c[3],
+            c[7],
             c[4],
             c[5],
             c[6] / 1_000_000
