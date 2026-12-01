@@ -956,21 +956,37 @@ pub(crate) fn ask_more(ranges: &[(usize, usize)]) -> bool {
         ask_once(ranges);
         return true;
     };
-    merge_ahead(&mut held);
+    let walk_once = copy_walk_once();
+    if walk_once {
+        merge_ahead(&mut held);
+    }
     // (Outside the journal's lock: `published` has locks of its own, so the held ranges, in
-    // order and joined, are looked through first. After pull request 291.)
+    // order and joined, are looked through first. After pull request 291.
+    // `VICTORY_COPY_WALK_ONCE=0`: the published bits first, then each held range, as before.)
     let all_held = ranges.iter().all(|&(start, end)| {
         if start >= end {
             return true;
         }
         let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-        interval_contains(&held, first, last) || published(start, end)
+        if walk_once {
+            interval_contains(&held, first, last) || published(start, end)
+        } else {
+            published(start, end) || held.iter().any(|&(a, b)| a <= first && last <= b)
+        }
     });
     if all_held {
         return false;
     }
     ask_rest(ranges);
     true
+}
+
+/// Whether a submission walks its lists' copy steps once and looks through the held ranges in
+/// order before the published bits (on by default; `VICTORY_COPY_WALK_ONCE=0`: each walk and
+/// look as before). Not part of any translation.
+pub(crate) fn copy_walk_once() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_WALK_ONCE").is_none_or(|v| v != "0"))
 }
 
 /// Whether one of `sorted`, ranges of pages `[a, b)` in order that neither meet nor touch

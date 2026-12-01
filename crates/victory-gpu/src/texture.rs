@@ -1614,6 +1614,25 @@ impl Staging {
         if alone && !exact && last.hash.is_some() {
             return 0;
         }
+        // `VICTORY_TEXTURE_ONE_QUERY=0`: the write watch is asked first and the guards after, each
+        // with a list of its own, as before (on by default: one query answers both).
+        static ONE_QUERY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let one_query = *ONE_QUERY.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_ONE_QUERY").is_none_or(|v| v != "0"));
+        if !one_query && !alone && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, false)) {
+            if !exact && last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked) {
+                return 0;
+            }
+            last.asked = now;
+            // Read through the copy, which stands unmapped pages: memory of
+            // big pools is too slow to ask page by page.
+            with_read(size, |read| {
+                crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
+                self.detile(read);
+            });
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::TexWatched, size as u64);
+            return size;
+        }
         // View memory has no write-watch, and a texture there was hashed
         // whole at every check: 229 MB and 51 ms a frame in a gameplay view
         // where two textures change (run 58). It is guarded now, as buffers
@@ -1629,9 +1648,17 @@ impl Staging {
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
         let mut guard_frame = 0u64;
+        let asked = last.asked;
         if !alone
-            && let Some((now, any_written, guarded)) =
-                waited(1, || crate::watch::writes_since(start, start + size, last.asked, allow_guard))
+            && let Some((now, any_written, guarded)) = if one_query {
+                waited(1, || crate::watch::writes_since(start, start + size, asked, allow_guard))
+            } else if allow_guard {
+                // (As before: guarded memory only; the watched kind was answered above.)
+                waited(1, || crate::watch::writes(start, start + size, true))
+                    .map(|(now, written)| (now, !(asked != 0 && written.iter().all(|&(_, w)| w <= asked)), true))
+            } else {
+                None
+            }
         {
             if !guarded {
                 if !exact && !any_written {

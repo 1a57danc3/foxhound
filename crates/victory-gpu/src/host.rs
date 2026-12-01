@@ -7592,7 +7592,13 @@ impl Host {
             batch.copy_spans(runs);
             let ranges: Vec<(usize, usize)> = batch.spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)).collect();
             SPLIT[8].fetch_add(ahead.so_far(), Ordering::Relaxed);
-            let guarded = if crate::watch::guard_first() { batch.guarded.clone() } else { Vec::new() };
+            let guarded = if !crate::watch::guard_first() {
+                Vec::new()
+            } else if crate::watch::copy_walk_once() {
+                batch.guarded.clone()
+            } else {
+                guarded_refreshes(runs)
+            };
             let first = crate::watch::ask_first(ranges, guarded);
             ahead.part(0);
             first
@@ -7715,7 +7721,7 @@ impl Host {
             // card, made since, is walked now, if the other lists' steps are as many as then
             // (steps are only ever added). After pull request 291.
             let others: usize = runs.iter().skip(usize::from(own.is_some())).map(|l| l.deferred().copies.len()).sum();
-            if asked_first.is_some() && batch.spans_steps == others {
+            if crate::watch::copy_walk_once() && asked_first.is_some() && batch.spans_steps == others {
                 if let Some(own) = &own {
                     batch.copy_spans_first(own.list());
                 }
@@ -7747,7 +7753,11 @@ impl Host {
             }
             // The view memory its lists refresh, guarded in one go (`crate::watch::guard_ahead`):
             // the refreshes then find it published.
-            crate::watch::guard_ahead(&batch.guarded);
+            if crate::watch::copy_walk_once() {
+                crate::watch::guard_ahead(&batch.guarded);
+            } else {
+                crate::watch::guard_ahead(&guarded_refreshes(runs));
+            }
             split.part(0);
             stage.next("submit: title bytes under flights' writes");
             // Behind flights: the title wrote memory that a flight's shaders
@@ -10386,6 +10396,23 @@ struct Batch {
     /// [`Batch::refresh_front`]'s walk over the steps.
     ranges: Vec<(usize, usize)>,
     touches: Vec<Touch>,
+}
+
+/// The ranges `(start, end)` the steps of `runs` refresh of copies of view memory, which they guard
+/// ([`crate::shadow::Shadow::guarded_copy`]): what [`crate::watch::guard_ahead`] guards in one go,
+/// walked again (`VICTORY_COPY_WALK_ONCE=0`, as before).
+fn guarded_refreshes(runs: &[&HostList]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for list in runs {
+        for step in &list.deferred().copies {
+            if let Step::Refresh(shadow, at, len) = step
+                && shadow.guarded_copy()
+            {
+                out.push((*at, *at + *len));
+            }
+        }
+    }
+    out
 }
 
 /// The refreshes among a list's steps: copy, title address, bytes.

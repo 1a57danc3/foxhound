@@ -552,6 +552,9 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the title's own 30 fps setting patched to a higher rate |
 | `VICTORY_BVH_BUILDER` | off | the title's ray tracing (slow, broken) |
 | `VICTORY_INT_NATIVE` | on | integer bit-field extracts and min/max/med3 are translated to native DXIL operations; `=0` keeps the compare-and-select forms (a translation change: shaders are translated again) |
+| `VICTORY_COPY_WALK_ONCE` | on | a submission walks its lists' copy steps once and looks through held ranges before the published bits; `=0` walks and looks as before |
+| `VICTORY_TEXTURE_ONE_QUERY` | on | a texture's refresh asks the write watch and the guards in one query; `=0` asks each with a list of its own, as before |
+| `VICTORY_BY_ADDRESS_ALIVE` | on | the card's limit for copies found by address counts the bytes alive; `=0` counts every copy ever placed, as before |
 
 ## How it works, and the findings
 

@@ -6601,6 +6601,13 @@ pub(crate) fn small_buffer_in(address: u64, len: u64, most: u64) -> bool {
 /// had.
 static BY_ADDRESS_CARD: AtomicU64 = AtomicU64::new(0);
 
+/// Whether the card's limit for [`by_address`] copies counts the bytes alive (on by default;
+/// `VICTORY_BY_ADDRESS_ALIVE=0`: a running total of every copy placed or tried, as before).
+fn by_address_alive() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BY_ADDRESS_ALIVE").is_none_or(|v| v != "0"))
+}
+
 /// Reserves `len` bytes of [`BY_ADDRESS_CARD`] within `most` and makes the
 /// card's buffer with `make`; the reservation is undone when the limit is
 /// passed or `make` gives nothing.
@@ -6672,8 +6679,17 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     });
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
     let (staging, data) = host.shared_buffer(len)?;
-    let on_card = if room { by_address_card(len, most, || host.uav_buffer(len)) } else { None };
-    let counted = if on_card.is_some() { len } else { 0 };
+    let alive = by_address_alive();
+    let on_card = if !room {
+        None
+    } else if alive {
+        by_address_card(len, most, || host.uav_buffer(len))
+    } else {
+        // As before: a running total of all ever placed or tried.
+        static USED: AtomicU64 = AtomicU64::new(0);
+        if USED.fetch_add(len, Ordering::Relaxed) + len <= most { host.uav_buffer(len) } else { None }
+    };
+    let counted = if alive && on_card.is_some() { len } else { 0 };
     if on_card.is_none() {
         by_address_in_pc(len, room, most);
     }
