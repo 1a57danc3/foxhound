@@ -27,6 +27,7 @@ use windows_sys::Win32::System::ProcessStatus::{
     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
     PROCESS_MEMORY_COUNTERS,
 };
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::core::BOOL;
 
@@ -3023,6 +3024,66 @@ pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
     moved.into()
 }
 
+/// What a test tells the title as its free memory (`told_status`): the
+/// profile's title memory as the total, `available` of it free (a figure
+/// above the total is the total), and the load in percent to match.
+fn status_told(limit: u64, available: u64) -> (u64, u64, u32) {
+    let available = available.min(limit);
+    let load = if limit == 0 { 0 } else { 100 - (available * 100 / limit) as u32 };
+    (limit, available, load)
+}
+
+/// The title's own `GlobalMemoryStatusEx`. Windows answers for the PC: all
+/// its memory, what is free of it at this moment, the load in percent. A
+/// console answers for the title's share. Passed on as Windows gives it,
+/// with a line at the first call and at every doubling of the count that
+/// says how often the title asks and what it was told: a title that sizes
+/// its streaming by the free figure is told less and less on a PC whose
+/// memory fills up, and less from the start on a PC with less.
+///
+/// `VICTORY_TITLE_AVAIL_MB=<MiB>`, a test's figure: that much is told as
+/// free, of the profile's title memory as the total. A constant, so for a
+/// test only: to see in one start whether what the title reads again and
+/// again follows the figure.
+extern "system" fn title_memory_status(out: *mut MEMORYSTATUSEX) -> BOOL {
+    // SAFETY: the title's own argument.
+    let ok = unsafe { GlobalMemoryStatusEx(out) };
+    if ok == 0 || out.is_null() {
+        return ok;
+    }
+    // SAFETY: checked non-null, and Windows filled it.
+    let status = unsafe { &mut *out };
+    let pc = (status.ullTotalPhys, status.ullAvailPhys, status.dwMemoryLoad);
+    static TOLD: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let told = *TOLD.get_or_init(|| {
+        std::env::var("VICTORY_TITLE_AVAIL_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).map(|mb| mb << 20)
+    });
+    if let Some(available) = told {
+        let (gpu_optimal, standard) = victory_gpu::console::current().title_memory();
+        let (total, available, load) = status_told((gpu_optimal + standard) as u64, available);
+        status.ullTotalPhys = total;
+        status.ullAvailPhys = available;
+        status.dwMemoryLoad = load;
+    }
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    if asked.is_power_of_two() {
+        tracing::info!(
+            asked,
+            total_mb = status.ullTotalPhys >> 20,
+            available_mb = status.ullAvailPhys >> 20,
+            load_percent = status.dwMemoryLoad,
+            pc_total_mb = pc.0 >> 20,
+            pc_available_mb = pc.1 >> 20,
+            pc_load_percent = pc.2,
+            pagefile_available_mb = status.ullAvailPageFile >> 20,
+            test_figure = told.is_some(),
+            "the title asks the memory status (VICTORY_TITLE_AVAIL_MB: a test's figure for what is free)"
+        );
+    }
+    ok
+}
+
 /// The title's own `VirtualFree`. What the GPU side noted of the memory goes
 /// first: the address may be other memory's the moment it is free.
 extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u32) -> BOOL {
@@ -3071,9 +3132,10 @@ pub(crate) fn module() -> HleModule {
     ];
     HleModule {
         name: "xmem",
-        dlls: &["xmem.dll", "kernel32.dll", "kernelbase.dll", "api-ms-win-core-memory-*"],
+        dlls: &["xmem.dll", "kernel32.dll", "kernelbase.dll", "api-ms-win-core-memory-*", "api-ms-win-core-sysinfo-*"],
         exports: soft.then_some(asks).into_iter().flatten().chain([
             crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
+            crate::HleExport { name: "GlobalMemoryStatusEx", address: title_memory_status as *const () as usize },
             hle_export!(XMemAlloc),
             hle_export!(XMemFree),
             hle_export!(XMemAllocDefault),
@@ -3103,6 +3165,29 @@ mod tests {
         let process = unsafe { GetCurrentProcess() };
         assert_eq!(XMemVirtualQuery(process, address, &mut info), 1);
         info
+    }
+
+    /// A test's figure for the title's free memory: of the profile's title
+    /// memory, never more than it, with the load to match.
+    #[test]
+    fn a_test_s_free_memory_is_told_of_the_profile_s_total() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(status_told(12 * GIB, 9 * GIB), (12 * GIB, 9 * GIB, 25));
+        assert_eq!(status_told(12 * GIB, 0), (12 * GIB, 0, 100));
+        assert_eq!(status_told(12 * GIB, 64 * GIB), (12 * GIB, 12 * GIB, 0));
+        assert_eq!(status_told(0, GIB), (0, 0, 0));
+    }
+
+    /// The title's call is answered, as Windows answers, and counted.
+    #[test]
+    fn the_memory_status_is_passed_on() {
+        // SAFETY: plain data; zero is a valid value.
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        assert_eq!(title_memory_status(&mut status), 1);
+        if std::env::var_os("VICTORY_TITLE_AVAIL_MB").is_none() {
+            assert!(status.ullTotalPhys > 0 && status.ullAvailPhys <= status.ullTotalPhys);
+        }
     }
 
     #[test]
