@@ -157,5 +157,7 @@ pub(super) fn note(p: &Program, digest: &[u8; 16]) {
             )
         })
         .collect();
-    tracing::info!(program = %id, outside_loops = outside, "ray-tracing census: {}", described.join("; "));
+    // (The translator has no logger of its own: stderr, as its other diagnostics; the run's log
+    // takes it.)
+    eprintln!("ray-tracing census: program {id}, outside loops {outside}: {}", described.join("; "));
 }
