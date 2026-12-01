@@ -4061,14 +4061,16 @@ impl<'a> Lower<'a> {
 
     /// A float a pixel program exports to a colour target, or a store writes to a typed
     /// image, with NaN made 0 and an infinity made +-65504, so that one bad pixel does not
-    /// stay in a history the title blends into every frame (`VICTORY_NAN_GUARD`, on unless
-    /// `0`; part of the translation). `strict` (float targets): every NaN. Otherwise only
-    /// the NaN the GPU makes (0x7FC00000, either sign) and the infinities: a typed store may
+    /// stay in a history the title blends into every frame (`VICTORY_NAN_GUARD=1`; off until
+    /// an A/B on one view shows it helps; part of the translation). `strict` (float targets):
+    /// every NaN, so a title that packs an integer into such a target (a -1 sentinel) has it
+    /// changed: one reason it is off. Otherwise only the NaNs GPUs make (0x7FC00000 and
+    /// 0x7FFFFFFF, either sign) and the infinities: a typed store may
     /// carry an integer's bits, and other NaN patterns are common integers. After
     /// VIctory-xmem 109cdb56 (lobomfz).
     fn nan_guard(&mut self, f: V, strict: bool) -> V {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var_os("VICTORY_NAN_GUARD").is_none_or(|v| v != "0")) {
+        if !*ON.get_or_init(|| std::env::var_os("VICTORY_NAN_GUARD").is_some_and(|v| v == "1")) {
             return f;
         }
         let c = self.cur;
@@ -4079,8 +4081,13 @@ impl<'a> Lower<'a> {
         let nan = if strict {
             self.s.m.cmp(c, pred::IUGT, abs, inf_bits)
         } else {
+            // (0x7FC00000 is the NaN of AMD's hardware and of the standard; NVIDIA's makes
+            // 0x7FFFFFFF.)
             let quiet = self.s.m.i32(0x7FC0_0000);
-            self.s.m.cmp(c, pred::EQ, abs, quiet)
+            let all = self.s.m.i32(0x7FFF_FFFF);
+            let a = self.s.m.cmp(c, pred::EQ, abs, quiet);
+            let b = self.s.m.cmp(c, pred::EQ, abs, all);
+            self.s.m.bin(c, Bin::Or, a, b)
         };
         let inf = self.s.m.cmp(c, pred::EQ, abs, inf_bits);
         let sign_bit = self.s.m.i32(0x8000_0000);

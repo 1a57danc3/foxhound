@@ -708,7 +708,12 @@ impl HostPipeline {
         } else {
             false
         };
-        let state = g.describe();
+        let mut state = g.describe();
+        // (A pipeline made with alpha to coverage turned off has a name of its own in the
+        // library: `VICTORY_ALPHA_TO_COVERAGE=0`.)
+        if g.blend.AlphaToCoverageEnable.as_bool() && std::env::var_os("VICTORY_ALPHA_TO_COVERAGE").is_some_and(|v| v == "0") {
+            state.push_str(" alpha-to-coverage-off");
+        }
         if mesh.is_some() {
             // "triangles": the stream names its topology since it did not
             // load from the library without one (see `mesh_pipeline`); a
