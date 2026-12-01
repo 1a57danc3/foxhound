@@ -17,7 +17,7 @@ use crate::gfx10::{Dpp, Fields, NULL, Operand};
 use crate::io::{Barycentric, Export, Input, Interp, Io, Target};
 use crate::ir::{EXEC, Exit, Inst, Program, Reg, Value};
 use crate::native::{HwStage, NativeProgram, ResourceType, RootType, StageIo, Usage, UsedResource};
-use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source};
+use crate::resource::{Address, BvhNodes, CODE, MEMORY, Resources, Role, Site, Source};
 use crate::structure::{Atom, Bool, LaneExit, Structured};
 
 /// The ray-tracing node test (`image_bvh_intersect_ray`), a child module so
@@ -83,6 +83,9 @@ pub(crate) struct Lowered {
     /// Whether the program declares D3D12's early depth-stencil test.
     #[cfg(test)]
     pub early_depth: bool,
+    /// Whether the program counts the lanes the loop limit stops ([`Lower::count_cut_lanes`]).
+    #[cfg(test)]
+    pub counts_cut_lanes: bool,
 }
 
 pub(crate) struct Parts<'a> {
@@ -473,6 +476,11 @@ struct Lower<'a> {
     trips: HashMap<usize, u32>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// The last iteration count made ([`Lower::count_iteration`]): its value and the limit.
+    last_count: Option<(V, V)>,
+    /// Blocks run by a lane that left a loop of a walk over title memory at [`LOOP_LIMIT`]
+    /// ([`Lower::count_cut_lanes`] fills them).
+    cut_exits: Vec<usize>,
 }
 
 /// One look in the directory of title memory ([`Lower::memory_near`]): what
@@ -2304,6 +2312,8 @@ impl<'a> Lower<'a> {
             counters: HashMap::new(),
             trips: HashMap::new(),
             abort: None,
+            last_count: None,
+            cut_exits: Vec::new(),
         }
     }
 
@@ -3007,6 +3017,9 @@ impl<'a> Lower<'a> {
             self.exit(b)?;
         }
         self.fill_phis()?;
+        let counts_cut_lanes = self.count_cut_lanes();
+        #[cfg(not(test))]
+        let _ = counts_cut_lanes;
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
@@ -3026,6 +3039,8 @@ impl<'a> Lower<'a> {
             wave_ops: self.s.flags & flags::WAVE_OPS != 0,
             #[cfg(test)]
             early_depth: self.s.flags & flags::EARLY_DEPTH_STENCIL != 0,
+            #[cfg(test)]
+            counts_cut_lanes,
             dxil: self.s.finish(),
             user_data,
             samplers: self.samplers,
@@ -14069,14 +14084,42 @@ impl<'a> Lower<'a> {
                 };
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
-                let (t, f) = (self.edge(b, taken), self.edge(b, not_taken));
+                let (mut t, mut f) = (self.edge(b, taken), self.edge(b, not_taken));
+                // In a walk over title memory, a lane leaving a loop because of the limit (not
+                // its own exit) passes a block of its own on the way out, where it is counted:
+                // e (stopped?) -> cut -> j, or e -> j; j -> the exit as before. Nothing else
+                // changes: the lane goes on after the loop as it did.
+                let mut exit_from = None;
+                let counted = back(self, taken) != back(self, not_taken);
+                if counted && self.walks_title_memory() {
+                    let (next, limit) = self.last_count.expect("a back edge was counted");
+                    let (e, cut, j) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+                    let stopped = self.s.m.cmp(e, pred::IUGE, next, limit);
+                    self.s.m.tag(stopped, Tag::Counter);
+                    self.s.m.terminate(e, Term::CondBr(stopped, cut, j));
+                    self.s.m.terminate(cut, Term::Br(j));
+                    let (to, via) = if back(self, taken) { (not_taken, f) } else { (taken, t) };
+                    self.s.m.terminate(j, Term::Br(via));
+                    // The exit's phis take what comes from `j` (an edge block of the exit's own
+                    // stays its last block before it, now after `j`).
+                    if Some(via) == self.block[to] {
+                        self.edges.insert((b, to), j);
+                    }
+                    if back(self, taken) {
+                        f = e;
+                    } else {
+                        t = e;
+                    }
+                    exit_from = Some((to, if Some(via) == self.block[to] { j } else { via }));
+                    self.cut_exits.push(cut);
+                }
                 for (to, via) in [(taken, t), (not_taken, f)] {
                     if !back(self, to) {
                         // From an edge block, or from here.
-                        let from = if Some(via) == self.block[to] {
-                            self.cur
-                        } else {
-                            via
+                        let from = match exit_from {
+                            Some((exit, from)) if exit == to => from,
+                            _ if Some(via) == self.block[to] => self.cur,
+                            _ => via,
                         };
                         self.enter_loop(b, to, from);
                     }
@@ -14175,7 +14218,38 @@ impl<'a> Lower<'a> {
             .push((next, c));
         let over = self.s.m.cmp(c, p, next, limit);
         self.s.m.tag(over, Tag::Counter);
+        self.last_count = Some((next, limit));
         over
+    }
+
+    /// Whether the program walks title memory with the node test (a structure read by address):
+    /// its loops' exits at [`LOOP_LIMIT`] are counted ([`Lower::count_cut_lanes`]).
+    fn walks_title_memory(&self) -> bool {
+        self.x.res.bvh.iter().any(|n| matches!(n.1, BvhNodes::Memory { .. }))
+    }
+
+    /// A program with the faults buffer (one that reads title memory by address: the structure
+    /// builder and the walks of its structures) counts the lanes the loop limit stops, in the
+    /// buffer's dword [`super::shader::FAULTS_CUT_LANES`], for the log: a lane leaving the program
+    /// at a loop's unconditional back edge ([`Lower::abort_block`]), and in a walk over title
+    /// memory a lane leaving a loop through its exit because of the limit (`exit`). Other
+    /// programs are left as they are (no buffer is added for it). Not in pixel programs, whose
+    /// stopped lanes discard.
+    fn count_cut_lanes(&mut self) -> bool {
+        use super::shader::{FAULTS_CUT_LANES, SLOT_FAULTS};
+        let blocks: Vec<usize> = self.abort.into_iter().chain(self.cut_exits.iter().copied()).collect();
+        if blocks.is_empty() || self.s.pixel || !self.s.root_uavs.iter().any(|r| r.0 == SLOT_FAULTS) {
+            return false;
+        }
+        let faults = self.s.root_uav_handle(SLOT_FAULTS);
+        let i32t = self.s.t.i32;
+        let (iu, add, one) = (self.s.m.undef(i32t), self.s.m.i32(0), self.s.m.i32(1));
+        let byte = self.s.m.i32(FAULTS_CUT_LANES * 4);
+        // (Each block holds nothing but its branch or return: this goes before it.)
+        for a in blocks {
+            self.s.op(a, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[faults, add, byte, iu, iu, one]);
+        }
+        true
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.

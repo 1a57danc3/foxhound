@@ -767,6 +767,42 @@ fn a_descriptor_of_numbers_is_title_memory_read_through_the_directory() {
     }
 }
 
+/// `words` with the node test in a loop whose count comes from data (s30 up to s0, a root
+/// constant), as a walk's does: no count the translation can know.
+fn looped(words: &[u32]) -> Vec<u32> {
+    let at = words.iter().position(|&w| w == 0xF19C_9F07 || w == 0xF198_9F07).expect("the node test");
+    let mut w = words[..at].to_vec();
+    w.push(0xBE9E_0380); // s_mov_b32 s30, 0
+    w.extend_from_slice(&words[at..at + 5]); // the node test (5 dwords)
+    w.extend([
+        0x801E_811E, // s_add_u32 s30, s30, 1
+        0xBF07_001E, // s_cmp_lg_u32 s30, s0
+        0xBF85_FFF8, // s_cbranch_scc1 back to the node test (8 dwords back)
+    ]);
+    w.extend_from_slice(&words[at + 5..]);
+    w
+}
+
+/// `native`, lowered (whether it counts the lanes the loop limit stops).
+fn counts_cut_lanes(native: &NativeProgram) -> bool {
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("tracked");
+    let io = io::raise(&p, native).expect("io::raise");
+    let parts = lower::Parts { native, p: &p, st: &st, io: &io, res: &res, inputs: Vec::new(), outputs: Vec::new(), prims: Vec::new(), mesh_stride: 0 };
+    lower::lower(&parts).expect("lowers").counts_cut_lanes
+}
+
+#[test]
+fn a_walk_over_title_memory_counts_the_lanes_the_loop_limit_stops() {
+    // In a loop, over title memory (the faults buffer is there): counted.
+    assert!(counts_cut_lanes(&native(&looped(&program(true, WHOLE)))));
+    // Not in a loop: nothing is stopped, nothing counted.
+    assert!(!counts_cut_lanes(&native(&program(true, WHOLE))));
+    // In a loop over a buffer of the table (no faults buffer): none is added for it.
+    assert!(!counts_cut_lanes(&native(&looped(&program(true, Descriptor::Table)))));
+}
+
 #[test]
 fn a_structure_that_returns_triangle_ids_is_refused_by_name() {
     // Triangle return mode 0 (bit 24 of dword 3 clear): the last two

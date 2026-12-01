@@ -78,8 +78,14 @@ pub const MEMORY_PAGES: u32 = 1 << 21;
 /// In a directory entry's first dword: shaders do not store there by address
 /// (a title buffer the structure builder has not been given to write).
 pub const MEMORY_READ_ONLY: u32 = 1 << 31;
-/// Dwords of the [`SLOT_FAULTS`] buffer.
+/// Dwords of the [`SLOT_FAULTS`] buffer's page notes.
 pub const MEMORY_FAULTS: u32 = 4096;
+/// The [`SLOT_FAULTS`] buffer's dword after the notes: lanes of programs that have the buffer cut
+/// short by the loop limit (`lower.rs` `count_iteration`), added to by each such lane, read and
+/// cleared by the host for the log.
+pub const FAULTS_CUT_LANES: u32 = MEMORY_FAULTS;
+/// Dwords the host makes the [`SLOT_FAULTS`] buffer with: the notes and the count.
+pub const FAULTS_DWORDS: u32 = MEMORY_FAULTS + 1;
 /// `RootType::Other` code of a user-data dword the host computes: the view
 /// heap slot of the memory copies' views ([`SLOT_MEMORY`]).
 pub const USER_MEMORY_BASE: u32 = 0x100;

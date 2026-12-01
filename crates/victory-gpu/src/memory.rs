@@ -69,7 +69,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use victory_shader::emit::{MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
+use victory_shader::emit::{FAULTS_CUT_LANES, FAULTS_DWORDS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
 use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::descriptor::host::HostHeap;
@@ -227,10 +227,10 @@ impl Memory {
         let entries = crate::upload::reserve(bytes as usize)?;
         let directory = crate::shadow::by_address(entries as u64, bytes)?;
         crate::host::name(&directory.buffer, || "title memory by address: directory".into());
-        let (faults, data) = host.shared_buffer(u64::from(MEMORY_FAULTS) * 4)?;
+        let (faults, data) = host.shared_buffer(u64::from(FAULTS_DWORDS) * 4)?;
         crate::host::name(&faults, || "title memory by address: faults".into());
         // SAFETY: a fresh mapping of at least that many bytes.
-        unsafe { std::ptr::write_bytes(data, 0, MEMORY_FAULTS as usize * 4) };
+        unsafe { std::ptr::write_bytes(data, 0, FAULTS_DWORDS as usize * 4) };
         // SAFETY: a live buffer.
         let gpu = unsafe { faults.GetGPUVirtualAddress() };
         tracing::info!("title memory by address: a shader reads or writes through raw addresses");
@@ -693,6 +693,18 @@ impl Memory {
 
     /// The pages shaders found empty since the last frame.
     fn take_faults(&mut self) {
+        // Lanes the loop limit stopped (a walk cut short, say): said every 5 s when there were any.
+        // SAFETY: inside the faults' mapping (FAULTS_DWORDS); the GPU may be adding, and what it
+        // adds between the read and the clearing is lost (a count for the log, not a rule).
+        let cut = unsafe {
+            let at = self.faults.1.add(FAULTS_CUT_LANES as usize);
+            let n = at.read_volatile();
+            if n != 0 {
+                at.write_volatile(0);
+            }
+            n
+        };
+        cut_lanes(cut);
         let mut pages = Vec::new();
         for i in 1..MEMORY_FAULTS as usize {
             // SAFETY: inside the faults' mapping; the GPU may be writing,
@@ -1306,6 +1318,32 @@ mod dump {
             }
             self.dump.due = Some((self.frame + 12, copies));
         }
+    }
+}
+
+/// Lanes stopped by the loop limit, `n` more: a line every 5 s when there were any since the last.
+fn cut_lanes(n: u32) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SINCE: AtomicU64 = AtomicU64::new(0);
+    static ALL: AtomicU64 = AtomicU64::new(0);
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if n != 0 {
+        SINCE.fetch_add(u64::from(n), Ordering::Relaxed);
+        ALL.fetch_add(u64::from(n), Ordering::Relaxed);
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if last.is_some_and(|t| now.duration_since(t).as_secs() < 5) {
+        return;
+    }
+    *last = Some(now);
+    let since = SINCE.swap(0, Ordering::Relaxed);
+    if since != 0 {
+        tracing::warn!(
+            lanes = since,
+            run = ALL.load(Ordering::Relaxed),
+            "translated loops cut short at the loop limit (a walk of title memory, a count read too early)"
+        );
     }
 }
 
