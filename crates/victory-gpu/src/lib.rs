@@ -146,3 +146,76 @@ pub use watch::{
     title_memory_reading, title_memory_remapped, title_memory_remapping, title_memory_splitting, title_memory_unmapping,
     title_memory_written, use_lazy_views, use_soft_views, writing as kernel_will_write,
 };
+
+/// What of the lock file the translator's fingerprint takes (`build.rs`), here for its tests.
+#[cfg(test)]
+#[path = "../lockfile.rs"]
+mod lockfile;
+
+#[cfg(test)]
+mod lockfile_tests {
+    const LOCK: &str = r#"
+[[package]]
+name = "victory-shader"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "zlib-rs",
+]
+
+[[package]]
+name = "thiserror"
+version = "2.0.1"
+checksum = "aa"
+dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.1"
+checksum = "bb"
+
+[[package]]
+name = "zlib-rs"
+version = "0.4.0"
+checksum = "cc"
+
+[[package]]
+name = "victory-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
+name = "anyhow"
+version = "1.0.0"
+checksum = "dd"
+"#;
+
+    /// The translator's packages, however deep, and nothing else.
+    #[test]
+    fn only_the_translators_packages_count() {
+        let got = super::lockfile::built_from(LOCK, "victory-shader");
+        assert_eq!(got, "thiserror 2.0.1 aa
+thiserror-impl 2.0.1 bb
+victory-shader 0.1.0 
+zlib-rs 0.4.0 cc");
+    }
+
+    /// A dependency added to another crate, or another crate's dependency changed, leaves the
+    /// translator's packages as they were; a change of one of them does not.
+    #[test]
+    fn another_crates_dependencies_do_not_count() {
+        let before = super::lockfile::built_from(LOCK, "victory-shader");
+        let added = LOCK.replace(" \"anyhow\",
+", " \"anyhow\",
+ \"victory-shader\",
+").replace("checksum = \"dd\"", "checksum = \"ee\"");
+        assert_ne!(added, LOCK);
+        assert_eq!(super::lockfile::built_from(&added, "victory-shader"), before);
+        let changed = LOCK.replace("checksum = \"cc\"", "checksum = \"ff\"");
+        assert_ne!(super::lockfile::built_from(&changed, "victory-shader"), before);
+    }
+}
