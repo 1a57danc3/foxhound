@@ -149,8 +149,9 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     tracing::info!(path = name, iid = iid_text(iid), "dstorage: file opened");
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    let identity = file_identity(&kept, &file);
     let files = Files::new(file, Io::chosen());
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files });
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files, identity });
     if stream_log::on() {
         stream_log::line(format_args!("F\t{:x}\t{kept}", file as usize));
     }
@@ -278,6 +279,36 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     files: Files,
+    /// What file this is, for [`same`]: a number of its own for every open,
+    /// with the path it was opened by, its size and its last write time
+    /// hashed in. A file object's address (or a handle) comes again after a
+    /// close; this does not.
+    identity: u64,
+}
+
+/// [`File::identity`] for a file opened by `path` now.
+fn file_identity(path: &str, file: &std::fs::File) -> u64 {
+    static OPENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let open = OPENS.fetch_add(1, Ordering::Relaxed) + 1;
+    let meta = file.metadata().ok();
+    let written = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut h = blake3::Hasher::new();
+    h.update(&open.to_le_bytes());
+    h.update(&(path.len() as u64).to_le_bytes());
+    h.update(path.as_bytes());
+    h.update(&meta.map_or(0, |m| m.len()).to_le_bytes());
+    h.update(&written.to_le_bytes());
+    u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap_or([0; 8]))
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        same::closed(self.identity);
+    }
 }
 
 /// How files are read (`VICTORY_DSTORAGE_IO`).
@@ -1915,11 +1946,13 @@ fn execute_inner(request: &Request, options: u64, fail: &dyn Fn(HRESULT, &str) -
 /// `VICTORY_DSTORAGE_SAME=1` (off): a request for a piece read before, into
 /// the same destination, whose bytes there still hash to what the read before
 /// left, completes at once without reading or inflating anything. The result
-/// is byte for byte what the read would write. The title reads a fixed set of
-/// pieces again every streaming cycle (44 % of the bytes read in the city,
+/// is byte for byte what the read would write. A title may read a fixed set of
+/// pieces again every streaming cycle (44 % of the bytes read in one run,
 /// 2026-12-02), most into pages that held them all the while.
 ///
-/// Guards: the same file, offset, sizes and options; the same destination
+/// Guards: the same file (its identity of this open: a reused object address
+/// or handle never matches, and a file's entries go when it is closed), offset,
+/// sizes and options; the same destination
 /// (the same address, or the same page numbers and offset in the first); none
 /// of those pages stopped being shown at an address since the read before
 /// (xmem's let-go counts, kept with this on); a destination that one view
@@ -1944,8 +1977,9 @@ mod same {
         })
     }
 
-    /// File, offset, source and destination sizes, options.
-    type Key = (usize, u64, u32, u32, u64);
+    /// The file's identity ([`File::identity`]), offset, source and
+    /// destination sizes, options.
+    type Key = (u64, u64, u32, u32, u64);
 
     /// What a destination held after the read before.
     struct Left {
@@ -1969,7 +2003,25 @@ mod same {
     static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
     fn key(r: &Request) -> Key {
-        (r.source as usize, r.offset, r.source_size, r.destination_size, r.options)
+        // SAFETY: a file object we created (not a memory source: the
+        // callers return before); the title keeps it open until completion.
+        let identity = unsafe { &*r.source.cast::<Instance<File>>() }.state.identity;
+        key_of(identity, r)
+    }
+
+    fn key_of(identity: u64, r: &Request) -> Key {
+        (identity, r.offset, r.source_size, r.destination_size, r.options)
+    }
+
+    /// The file whose identity is `identity` is closed: its entries go
+    /// (another open, even of the same path, has its own identity).
+    pub(super) fn closed(identity: u64) {
+        if !on() {
+            return;
+        }
+        if let Some(map) = LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            map.retain(|k, _| k.0 != identity);
+        }
     }
 
     /// The bytes a request writes.
@@ -2070,6 +2122,17 @@ mod same {
         map.insert(k, Left { to, let_go, hash });
     }
 
+    #[cfg(test)]
+    pub(super) fn noted(identity: u64) -> usize {
+        LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |m| m.keys().filter(|k| k.0 == identity).count())
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_for_test(identity: u64, r: &Request) {
+        let mut left = LEFT.lock().unwrap_or_else(|e| e.into_inner());
+        left.get_or_insert_with(HashMap::new).insert(key_of(identity, r), Left { to: To::Address(r.destination as usize), let_go: (0, 0), hash: None });
+    }
+
     fn line() {
         static SAID: AtomicU64 = AtomicU64::new(0);
         let now = stream_log::now();
@@ -2088,6 +2151,47 @@ mod same {
             c[5],
             c[6] / 1_000_000
         );
+    }
+}
+
+#[cfg(test)]
+mod same_tests {
+    use super::*;
+
+    /// A file opened again, at the same object address or not, never matches
+    /// what an earlier open noted: each open has its own identity, and a
+    /// closed file's entries go.
+    #[test]
+    fn a_reused_file_object_does_not_match_the_old_file() {
+        let path = std::env::temp_dir().join(format!("victory-same-{}.bin", std::process::id()));
+        std::fs::write(&path, b"first contents").unwrap();
+        let open = || std::fs::File::open(&path).unwrap();
+        let name = path.to_string_lossy().to_string();
+        let first = file_identity(&name, &open());
+        let again = file_identity(&name, &open());
+        assert_ne!(first, again, "two opens of one path have two identities");
+        let mut out = [0u8; 16];
+        let request = Request {
+            options: 0,
+            destination: out.as_mut_ptr().cast(),
+            page_offset: 0,
+            destination_size: 16,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: 14,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        same::note_for_test(first, &request);
+        assert_eq!(same::noted(first), 1);
+        assert_eq!(same::noted(again), 0, "the later open does not see the earlier one's entry");
+        // Closed: its entries go (with the switch on; noted directly here).
+        if same::on() {
+            same::closed(first);
+            assert_eq!(same::noted(first), 0);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
 
