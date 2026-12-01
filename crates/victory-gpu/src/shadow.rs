@@ -3782,6 +3782,43 @@ mod by_address_card_tests {
 mod stale_tests {
     use super::*;
 
+    /// A marked copy (CARD_WORDS_KEPT) of two parts the kernel named, one
+    /// with a changed dword and one written with what it held: the second
+    /// goes up whole, the first by its dword (`Taken::Parts`). Over the same
+    /// bytes as one whole page (`Taken::Pages`, parts not known), the page
+    /// has a changed dword and goes by it: the reset beside it does not go up.
+    #[cfg(windows)]
+    #[test]
+    fn a_reset_in_a_kernel_part_goes_up_whole() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        for kind in [Taken::Parts, Taken::Pages] {
+            // SAFETY: plain allocations.
+            let (region, data) = unsafe {
+                (
+                    VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) as usize,
+                    VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).cast::<u8>(),
+                )
+            };
+            let copy = Shadow::unbacked(region as u64, data, (4 * PAGE) as u64, true);
+            copy.update(region, 4 * PAGE);
+            copy.take_dirty();
+            copy.mark_card_words_kept();
+            // SAFETY (all): the test's own memory.
+            unsafe {
+                ((region + 2 * PAGE + 136) as *mut u32).write_volatile(9);
+                ((region + 2 * PAGE + KERNEL_PAGE + 8) as *mut u32).write_volatile(0);
+            }
+            let to = if kind == Taken::Parts { region + 2 * PAGE + 2 * KERNEL_PAGE } else { region + 3 * PAGE };
+            copy.take(region + 2 * PAGE, to, kind);
+            let sent = copy.take_dirty();
+            let covers = |a: usize, b: usize| sent.iter().any(|&(x, y)| x <= a && b <= y);
+            assert!(covers(2 * PAGE + 136, 2 * PAGE + 140), "{kind:?}: the changed dword ({sent:?})");
+            assert!(!covers(2 * PAGE, 2 * PAGE + KERNEL_PAGE), "{kind:?}: not its part whole ({sent:?})");
+            let reset = covers(2 * PAGE + KERNEL_PAGE, 2 * PAGE + 2 * KERNEL_PAGE);
+            assert_eq!(reset, kind == Taken::Parts, "{kind:?}: the reset's part whole only where the kernel named it ({sent:?})");
+        }
+    }
+
     #[test]
     fn pages_never_taken_are_stale_written_or_not() {
         let base = 0x100;
