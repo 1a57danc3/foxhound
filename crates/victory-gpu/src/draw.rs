@@ -4929,9 +4929,11 @@ impl State {
                 }
                 let found = (d, heap.gpu_handle((start + offset * 4) / 32));
                 // The depth-stencil target may still be in its depth-write state at this place of
-                // the list: read by a compute pass, it is put where a shader may read it (depth read
-                // and non-pixel shader resource), as the list's later uses of it will move it on.
-                let readable = |list: &HostList| crate::list::ensure_state(list, resource as This, 0x20 | 0x40);
+                // the list: the one returned is put where a compute pass may read it (non-pixel
+                // shader resource, with depth read where it may be a depth target), as the list's
+                // later uses of it will move it on.
+                let state = if d.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) { 0x20 | 0x40 } else { 0x40 };
+                let readable = move |list: &HostList| crate::list::ensure_state(list, resource as This, state);
                 match d.Format {
                     DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT => {
                         static WIDE: AtomicU64 = AtomicU64::new(0);
@@ -4942,13 +4944,17 @@ impl State {
                         return Some(found);
                     }
                     DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT if plain.is_none() => {
-                        readable(list);
-                        plain = Some(found);
+                        plain = Some((found, readable));
                     }
                     _ => {}
                 }
             }
-            if target_only { None } else { plain }
+            if target_only {
+                return None;
+            }
+            let (found, readable) = plain?;
+            readable(list);
+            Some(found)
         };
         let depth = match role {
             Role::Resolve => usual_depth(DEPTH).or_else(|| {

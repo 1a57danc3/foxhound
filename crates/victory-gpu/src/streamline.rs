@@ -1328,6 +1328,9 @@ fn fsr_evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
             return fail("a texture has no host copy");
         };
         if legal != wanted {
+            if i == 5 {
+                continue;
+            }
             return fail("a texture cannot be in the state FSR needs");
         }
         textures[i] = Some((texture, legal));

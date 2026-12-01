@@ -142,7 +142,9 @@ struct State {
     contexts: HashMap<usize, Made>,
     /// Contexts made again for other sizes: let go when the title lets its
     /// own go (everything submitted has run by then).
-    retired: Vec<Context>,
+    /// Contexts of ours let go, with the presents counted when they were: freed
+    /// [`RETIRED_FRAMES`] presents later, when no list naming them is still unsent or running.
+    retired: Vec<(Context, u64)>,
 }
 
 // SAFETY: FidelityFX contexts, used under the lock.
@@ -353,9 +355,10 @@ fn context_for<'a>(ffx: &Ffx, s: &'a mut State, device: &ID3D12Device, title_con
     let fits = s.contexts.get(&title_context).is_some_and(|m| {
         m.output == camera.output && m.flags == camera.flags && m.max_render[0] >= camera.render[0] && m.max_render[1] >= camera.render[1]
     });
+    reap(ffx, s);
     if !fits {
         if let Some(old) = s.contexts.remove(&title_context) {
-            s.retired.push(*old.context);
+            s.retired.push((*old.context, crate::queue::presents_so_far()));
         }
         // The output's size bounds the render size the title may ask for.
         let max_render = [camera.output[0].max(camera.render[0]), camera.output[1].max(camera.render[1])];
@@ -447,19 +450,34 @@ pub(crate) fn record(
     })
 }
 
+/// Presents after which a context of ours that was let go is freed: a list recorded in the
+/// frame it went may be sent at that frame's end and run up to the frames in flight later.
+const RETIRED_FRAMES: u64 = 4;
+
+/// Frees the contexts let go at least [`RETIRED_FRAMES`] presents ago.
+fn reap(ffx: &Ffx, s: &mut State) {
+    let now = crate::queue::presents_so_far();
+    s.retired.retain_mut(|(context, at)| {
+        if now < *at + RETIRED_FRAMES {
+            return true;
+        }
+        // SAFETY: our context, let go presents ago; nothing in flight names it.
+        unsafe { (ffx.destroy)(context, std::ptr::null()) };
+        false
+    });
+}
+
 /// The title let its upscaler context go (everything it submitted has run):
 /// ours for it go too, with the ones made again before.
 pub(crate) fn destroyed(title_context: usize) {
     let Some(ffx) = FFX.get() else { return };
     state(|s| {
-        // (Ours for this context goes at the next such call: a list of the title's that is
-        // recorded and not yet sent may still name it; those retired before go now.)
-        let gone: Vec<Context> = std::mem::take(&mut s.retired);
-        s.retired.extend(s.contexts.remove(&title_context).map(|m| *m.context));
-        for mut context in gone {
-            // SAFETY: our context; nothing in flight names it.
-            unsafe { (ffx.destroy)(&mut context, std::ptr::null()) };
+        // (Not at once: a list of the title's that is recorded and not yet sent, or still
+        // running, may name it.)
+        if let Some(m) = s.contexts.remove(&title_context) {
+            s.retired.push((*m.context, crate::queue::presents_so_far()));
         }
+        reap(ffx, s);
     });
 }
 
