@@ -628,6 +628,14 @@ pub(crate) fn sync_heaps() {
             let mut bits: Vec<u64> = Vec::new();
             for &(from, to) in parts.chunks(pages_a_job).nth(n).unwrap_or_default() {
                 let slots = changed_slots(from, to, start as usize, step, mirrored_count);
+                // Written records wholly past the host heap's share (their
+                // slots are our per-draw tables there: not mirrored, cut
+                // above without a word): counted for VICTORY_TEXTURE_AGES.
+                let first_slot = (from - start as usize) as u64 / step;
+                if first_slot >= u64::from(mirrored_count) {
+                    let past = ((to - start as usize) as u64).div_ceil(step) - first_slot;
+                    host::texture_slots_past_share(past, ((to - start as usize) as u64).div_ceil(step).saturating_sub(1));
+                }
                 // A record that straddles the range's ends is left
                 // to the range that holds its first byte.
                 let first = ((from - start as usize) as u64).div_ceil(step).max(slots.start);

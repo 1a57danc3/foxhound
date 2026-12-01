@@ -6504,6 +6504,22 @@ mod ages {
         }
     }
 
+    /// Title view slots in written pages that lie wholly past the host heap's
+    /// share (the heap sync cuts them off: their slots are our per-draw tables),
+    /// since the last line, and the highest such slot since the start. A page
+    /// that straddles the share is not counted (its writes may all be below).
+    static PAST: AtomicU64 = AtomicU64::new(0);
+    static PAST_HIGHEST: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn past(n: u64, highest: u64) {
+        if on() {
+            PAST.fetch_add(n, Relaxed);
+            if highest > PAST_HIGHEST.load(Relaxed) {
+                PAST_HIGHEST.fetch_max(highest, Relaxed);
+            }
+        }
+    }
+
     /// Of "another dimension": (old, new) dimension pairs.
     static PAIRS: std::sync::Mutex<Vec<((u32, u32), u64)>> = std::sync::Mutex::new(Vec::new());
 
@@ -6584,13 +6600,15 @@ mod ages {
         pairs.sort_unstable_by_key(|&(_, n)| std::cmp::Reverse(n));
         let pairs: Vec<String> = pairs.iter().take(8).map(|((a, b), n)| format!("{a}->{b} x{n}")).collect();
         tracing::info!(
-            "texture ages (VICTORY_TEXTURE_AGES), the last 5 s: slots shown after the neutral texture, by frames from their write: {}; neutral texture given, by what the slot showed before: {}; of another dimension, old->new dimension: {}; host copies made: {}; highest title view slot since the start {} of a share of {}",
+            "texture ages (VICTORY_TEXTURE_AGES), the last 5 s: slots shown after the neutral texture, by frames from their write: {}; neutral texture given, by what the slot showed before: {}; of another dimension, old->new dimension: {}; host copies made: {}; highest title view slot since the start {} of a share of {} (the heap sync cuts written ranges at the share, so that one counts the cut); title view slots in written pages wholly past the share, the last 5 s: {}, the highest since the start {}",
             waited.join(", "),
             before.join(", "),
             if pairs.is_empty() { "none".to_string() } else { pairs.join(", ") },
             made.join(", "),
             HIGHEST.load(Relaxed),
-            SHARE.load(Relaxed)
+            SHARE.load(Relaxed),
+            PAST.swap(0, Relaxed),
+            PAST_HIGHEST.load(Relaxed)
         );
     }
 
@@ -6604,6 +6622,12 @@ mod ages {
             ]);
         }
     }
+}
+
+/// `n` title view slots written wholly past the host heap's share, the
+/// highest `highest` ([`ages`]).
+pub(crate) fn texture_slots_past_share(n: u64, highest: u64) {
+    ages::past(n, highest);
 }
 
 /// A host copy of title texture `this` (at title memory `address`) was
