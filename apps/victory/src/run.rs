@@ -333,6 +333,9 @@ pub fn run(
     // The title's FidelityFX calls go through ours when DLSS or frame
     // generation is on (bound as before otherwise).
     let interposed = victory_hle::modules::fidelityfx::Interpose { inner: &with_dlls };
+    // And its calls of the platform's structure-builder library go through ours for the
+    // census of hardware ray tracing (`VICTORY_HW_RT_CENSUS=1`; bound as before otherwise).
+    let interposed = victory_hle::modules::xboxbvh::Interpose { inner: &interposed };
     show(&exe_name, image.bind_imports(&interposed, policy)?);
     if execute {
         let size = image.info().size_of_image as usize;

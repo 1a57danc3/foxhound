@@ -1,0 +1,338 @@
+//! The platform's acceleration-structure builder library, `XboxBvhBuilder.dll`: a class whose
+//! methods take the D3D12 ray-tracing structures (a build's description, its inputs, prebuild
+//! and postbuild information) and record the library's own compute programs into the title's
+//! list. With `VICTORY_HW_RT_CENSUS=1` (off by default) the title's imports of it are bound to
+//! the functions here, which note what each call is given and then call the title's own library,
+//! so nothing changes in what runs: step P0 of hardware ray tracing (a census of the builds, the
+//! rehydrations of shipped structures and the copies, before host structures are built from the
+//! same inputs).
+//!
+//! Bound by the library's export names only. The public D3D12 types (the build description and
+//! its inputs, the geometry description, prebuild information) are read as Microsoft's DXR
+//! headers lay them out; the console-SDK types (`..._BATCHED_DESC2`, `..._XDXR_STREAM_DESC`) are
+//! not read here beyond their first words, logged once so their layout can be observed.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+
+use victory_loader::{ImportResolver, Provenance, Resolution};
+use victory_pe::ImportSymbol;
+
+/// The library's file name.
+pub const BUILDER_DLL: &str = "XboxBvhBuilder.dll";
+
+/// The exports interposed, by their names (C++ member functions; the object is the first
+/// argument).
+const NAMES: [&str; 7] = [
+    "?BuildRaytracingAccelerationStructure@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList4@@PEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@IPEBUD3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC@@@Z",
+    "?BuildRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList6@@IPEBUD3D12XBOX_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_BATCHED_DESC2@@@Z",
+    "?CopyRaytracingAccelerationStructure@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList4@@_K1W4D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE@@@Z",
+    "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@QEAAXPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS@@PEBUD3D12XBOX_XDXR_STREAM_DESC@@PEAUD3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO@@@Z",
+    "?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@QEAAJPEAUID3D12GraphicsCommandList8@@IPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@PEB_K@Z",
+    "?RehydrateRaytracingAccelerationStructureBatchedX@XboxBvhBuilder@@QEAAJPEAUID3D12GraphicsCommandList8@@IPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@@Z",
+    "?RehydrateRaytracingAccelerationStructureX@XboxBvhBuilder@@QEAAJPEAUID3D12Device11@@PEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@@Z",
+];
+
+/// The title's own functions, by [`NAMES`]' order.
+static ORIGINALS: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
+
+/// Calls of each kind, by [`NAMES`]' order.
+static CALLS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+
+/// Whether the census is asked for (`VICTORY_HW_RT_CENSUS=1`).
+pub fn census() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT_CENSUS").is_some_and(|v| v == "1"))
+}
+
+/// Binds the title's imports of [`BUILDER_DLL`] to the functions here while the census is on,
+/// keeping what `inner` binds them to (the title's own library) for them to call; otherwise
+/// binds as `inner` does.
+pub struct Interpose<'a> {
+    pub inner: &'a dyn ImportResolver,
+}
+
+impl ImportResolver for Interpose<'_> {
+    fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution {
+        let found = self.inner.resolve(dll, symbol);
+        if !dll.eq_ignore_ascii_case(BUILDER_DLL) || !census() {
+            return found;
+        }
+        match (&found, symbol) {
+            (&Resolution::Found { address, .. }, ImportSymbol::Name { name, .. }) => match interpose(name, address) {
+                Some(ours) => Resolution::Found { address: ours, provenance: Provenance::Hle },
+                None => found,
+            },
+            _ => found,
+        }
+    }
+}
+
+/// Keeps `original` as the title's `name` and gives ours, if we have one.
+fn interpose(name: &str, original: usize) -> Option<usize> {
+    let i = NAMES.iter().position(|n| *n == name)?;
+    ORIGINALS[i].store(original, Relaxed);
+    let ours = [
+        build as *const () as usize,
+        build_batched2 as *const () as usize,
+        copy as *const () as usize,
+        prebuild as *const () as usize,
+        rehydrate_batched2 as *const () as usize,
+        rehydrate_batched as *const () as usize,
+        rehydrate as *const () as usize,
+    ][i];
+    tracing::info!(export = i, "acceleration-structure census: the title's builder library call goes through ours (VICTORY_HW_RT_CENSUS)");
+    Some(ours)
+}
+
+fn original<F: Copy>(i: usize) -> Option<F> {
+    let address = ORIGINALS[i].load(Relaxed);
+    // SAFETY: `F` is the export's own function type at each call site; the address is the
+    // title's function, kept by `interpose`.
+    (address != 0).then(|| unsafe { std::mem::transmute_copy::<usize, F>(&address) })
+}
+
+/// The first calls of a kind are logged whole, then one in every 4,096, with the count.
+fn counted(i: usize) -> Option<u64> {
+    let n = CALLS[i].fetch_add(1, Relaxed) + 1;
+    (n <= 16 || n.is_multiple_of(4096)).then_some(n)
+}
+
+/// `D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS` (Microsoft's DXR header).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct Inputs {
+    kind: u32,
+    flags: u32,
+    count: u32,
+    layout: u32,
+    descs: u64,
+}
+
+/// `D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct BuildDesc {
+    dest: u64,
+    inputs: Inputs,
+    source: u64,
+    scratch: u64,
+}
+
+/// `D3D12_RAYTRACING_GEOMETRY_DESC` (triangles; procedural boxes share the first two words).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct GeometryDesc {
+    kind: u32,
+    flags: u32,
+    transform: u64,
+    index_format: u32,
+    vertex_format: u32,
+    index_count: u32,
+    vertex_count: u32,
+    index_buffer: u64,
+    vertex_buffer: u64,
+    vertex_stride: u64,
+}
+
+/// `D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct PrebuildInfo {
+    result_max: u64,
+    scratch: u64,
+    update_scratch: u64,
+}
+
+/// What `inputs` describe, for the log: kind (0 top level, 1 bottom level), flags, count and,
+/// for a bottom level given as an array, its first geometry.
+fn describe(inputs: &Inputs) -> String {
+    let mut s = format!("kind {} flags {:#x} count {} layout {}", inputs.kind, inputs.flags, inputs.count, inputs.layout);
+    if inputs.kind == 1 && inputs.count > 0 && inputs.descs != 0 {
+        // SAFETY: a bottom level's geometry descriptions, as the title passes them (an array, or
+        // an array of pointers to them).
+        let first = unsafe {
+            if inputs.layout == 0 {
+                (inputs.descs as *const GeometryDesc).read_unaligned()
+            } else {
+                let at = (inputs.descs as *const u64).read_unaligned();
+                if at == 0 {
+                    return s;
+                }
+                (at as *const GeometryDesc).read_unaligned()
+            }
+        };
+        s += &format!(
+            "; first geometry: kind {} flags {:#x} transform {} index format {} vertex format {} indices {} vertices {} index buffer {:#x} vertex buffer {:#x} stride {}",
+            first.kind,
+            first.flags,
+            first.transform != 0,
+            first.index_format,
+            first.vertex_format,
+            first.index_count,
+            first.vertex_count,
+            first.index_buffer,
+            first.vertex_buffer,
+            first.vertex_stride
+        );
+    }
+    s
+}
+
+/// The first `n` dwords at `at`, for a type whose layout is to be observed.
+fn words(at: *const c_void, n: usize) -> String {
+    if at.is_null() {
+        return "null".into();
+    }
+    // SAFETY: the start of a description the title passes, at least `n` dwords long (the
+    // smallest the call's types can be).
+    let words: Vec<u32> = (0..n).map(|i| unsafe { (at as *const u32).add(i).read_unaligned() }).collect();
+    words.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" ")
+}
+
+extern "system" fn build(this: *mut c_void, list: *mut c_void, desc: *const BuildDesc, posts: u32, post: *const c_void) {
+    if let Some(n) = counted(0)
+        && !desc.is_null()
+    {
+        // SAFETY: the title's description.
+        let d = unsafe { desc.read_unaligned() };
+        tracing::info!(
+            n,
+            dest = format_args!("{:#x}", d.dest),
+            source = format_args!("{:#x}", d.source),
+            postbuild = posts,
+            "acceleration-structure census: build: {}",
+            describe(&d.inputs)
+        );
+    }
+    type F = extern "system" fn(*mut c_void, *mut c_void, *const BuildDesc, u32, *const c_void);
+    if let Some(f) = original::<F>(0) {
+        f(this, list, desc, posts, post);
+    }
+}
+
+extern "system" fn build_batched2(this: *mut c_void, list: *mut c_void, count: u32, descs: *const c_void) {
+    if let Some(n) = counted(1) {
+        tracing::info!(n, count, first_words = %words(descs, 16), "acceleration-structure census: batched build (console type, layout observed)");
+    }
+    type F = extern "system" fn(*mut c_void, *mut c_void, u32, *const c_void);
+    if let Some(f) = original::<F>(1) {
+        f(this, list, count, descs);
+    }
+}
+
+extern "system" fn copy(this: *mut c_void, list: *mut c_void, dest: u64, source: u64, mode: u32) {
+    if let Some(n) = counted(2) {
+        tracing::info!(n, dest = format_args!("{dest:#x}"), source = format_args!("{source:#x}"), mode, "acceleration-structure census: copy (1 compact)");
+    }
+    type F = extern "system" fn(*mut c_void, *mut c_void, u64, u64, u32);
+    if let Some(f) = original::<F>(2) {
+        f(this, list, dest, source, mode);
+    }
+}
+
+extern "system" fn prebuild(this: *mut c_void, inputs: *const Inputs, stream: *const c_void, info: *mut PrebuildInfo) {
+    type F = extern "system" fn(*mut c_void, *const Inputs, *const c_void, *mut PrebuildInfo);
+    if let Some(f) = original::<F>(3) {
+        f(this, inputs, stream, info);
+    }
+    if let Some(n) = counted(3)
+        && !inputs.is_null()
+        && !info.is_null()
+    {
+        // SAFETY: the title's inputs, and the information its library just wrote.
+        let (i, p) = unsafe { (inputs.read_unaligned(), info.read_unaligned()) };
+        tracing::info!(
+            n,
+            result = p.result_max,
+            scratch = p.scratch,
+            update_scratch = p.update_scratch,
+            stream = %words(stream, 8),
+            "acceleration-structure census: prebuild: {}",
+            describe(&i)
+        );
+    }
+}
+
+extern "system" fn rehydrate_batched2(this: *mut c_void, list: *mut c_void, count: u32, descs: *const BuildDesc, sizes: *const u64) -> i32 {
+    if let Some(n) = counted(4) {
+        // SAFETY: the first of the title's `count` descriptions.
+        let first = (count > 0 && !descs.is_null()).then(|| unsafe { descs.read_unaligned() });
+        tracing::info!(
+            n,
+            count,
+            first = ?first.map(|d| (format!("{:#x}", d.dest), describe(&d.inputs))),
+            sizes = %words(sizes.cast(), 4),
+            "acceleration-structure census: batched rehydrate (2)"
+        );
+    }
+    type F = extern "system" fn(*mut c_void, *mut c_void, u32, *const BuildDesc, *const u64) -> i32;
+    original::<F>(4).map_or(0, |f| f(this, list, count, descs, sizes))
+}
+
+extern "system" fn rehydrate_batched(this: *mut c_void, list: *mut c_void, count: u32, descs: *const BuildDesc) -> i32 {
+    if let Some(n) = counted(5) {
+        // SAFETY: as above.
+        let first = (count > 0 && !descs.is_null()).then(|| unsafe { descs.read_unaligned() });
+        tracing::info!(n, count, first = ?first.map(|d| (format!("{:#x}", d.dest), describe(&d.inputs))), "acceleration-structure census: batched rehydrate");
+    }
+    type F = extern "system" fn(*mut c_void, *mut c_void, u32, *const BuildDesc) -> i32;
+    original::<F>(5).map_or(0, |f| f(this, list, count, descs))
+}
+
+extern "system" fn rehydrate(this: *mut c_void, device: *mut c_void, desc: *const BuildDesc) -> i32 {
+    if let Some(n) = counted(6)
+        && !desc.is_null()
+    {
+        // SAFETY: the title's description.
+        let d = unsafe { desc.read_unaligned() };
+        tracing::info!(n, dest = format_args!("{:#x}", d.dest), "acceleration-structure census: rehydrate (on the device, no list): {}", describe(&d.inputs));
+    }
+    type F = extern "system" fn(*mut c_void, *mut c_void, *const BuildDesc) -> i32;
+    original::<F>(6).map_or(0, |f| f(this, device, desc))
+}
+
+/// For the five-second line: calls of each kind so far (build, batched build, copy, prebuild,
+/// batched rehydrate 2, batched rehydrate, rehydrate).
+pub fn calls() -> [u64; 7] {
+    std::array::from_fn(|i| CALLS[i].load(Relaxed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_public_types_have_the_dxr_headers_sizes() {
+        assert_eq!(std::mem::size_of::<Inputs>(), 24);
+        assert_eq!(std::mem::size_of::<BuildDesc>(), 48);
+        assert_eq!(std::mem::size_of::<GeometryDesc>(), 56);
+        assert_eq!(std::mem::size_of::<PrebuildInfo>(), 24);
+    }
+
+    #[test]
+    fn only_the_builder_librarys_named_exports_are_interposed() {
+        assert!(interpose("?Set64BitMortonCodes@XboxBvhBuilder@@QEAAX_N@Z", 1).is_none());
+        assert!(interpose(NAMES[2], 0x1234).is_some());
+        assert_eq!(ORIGINALS[2].load(Relaxed), 0x1234);
+    }
+
+    #[test]
+    fn a_bottom_level_is_described_by_its_first_geometry() {
+        let geometry = GeometryDesc {
+            kind: 0,
+            flags: 1,
+            transform: 0,
+            index_format: 42,
+            vertex_format: 6,
+            index_count: 36,
+            vertex_count: 8,
+            index_buffer: 0x1000,
+            vertex_buffer: 0x2000,
+            vertex_stride: 12,
+        };
+        let inputs = Inputs { kind: 1, flags: 0, count: 1, layout: 0, descs: &raw const geometry as u64 };
+        let s = describe(&inputs);
+        assert!(s.contains("indices 36 vertices 8") && s.contains("stride 12"), "{s}");
+    }
+}
