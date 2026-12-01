@@ -1902,7 +1902,7 @@ impl Due {
 ///
 /// Slots looked at before (re-checks of what was uploaded, textures mapped
 /// in part) came first, up to the 4,096 a pass takes: with as many of those
-/// due, a slot never uploaded waited, and in a city drive the oldest slot due
+/// due, a slot never uploaded waited, and in a long drive the oldest slot due
 /// and not uploaded had been written thousands of frames before. After
 /// victory-tapin 1dbb8f85 (`VICTORY_QUEUE_TURNS`), whose figure was the oldest
 /// due going from 3,936 frames to 0.

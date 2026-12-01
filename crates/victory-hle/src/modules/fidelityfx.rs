@@ -321,8 +321,8 @@ struct JitterOffset {
     out_y: *mut f32,
 }
 
-/// FSR's jitter phase count: 8 times the square of the upscale ratio, at least 1 (the title
-/// divides by it). As the FidelityFX API documents it.
+/// FSR's jitter phase count: 8 times the square of the upscale ratio, at least 1 (a caller may
+/// divide by it). As the FidelityFX API documents it.
 fn jitter_phase_count(render_width: u32, display_width: u32) -> i32 {
     if render_width == 0 {
         return 8;
@@ -350,8 +350,8 @@ fn jitter_offset(index: i32, phase_count: i32) -> (f32, f32) {
 }
 
 /// A jitter query the title's own FidelityFX failed (its console build refuses a context at
-/// sizes other than its shipping ones, and then fails these too; the title does not look at the
-/// result and divides by the phase count): answered here as the API defines it. Any other
+/// sizes other than its shipping ones, and then fails these too, while its result is used
+/// all the same): answered here as the API defines it. Any other
 /// query, or one its DLL answered, is left as it was. After El1xr d370e8feb (Kyle Pelham;
 /// GPL-3.0-or-later, as this).
 ///

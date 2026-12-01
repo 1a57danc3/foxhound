@@ -3962,7 +3962,7 @@ pub(crate) fn host_tiled(this: This) -> Option<OnDemand> {
 /// their memory has arrived; the layer uploaded "what is there" and showed
 /// the title's view, so near surfaces read levels with nothing in them until
 /// the texture was uploaded again, about a second later: buildings black,
-/// then right (two city drives, 2026-12-01; some twenty textures stayed so).
+/// then right (two long drives, 2026-12-01; some twenty textures stayed so).
 pub(crate) fn partly_clamp() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_PARTLY_CLAMP").is_none_or(|v| v != "0"))

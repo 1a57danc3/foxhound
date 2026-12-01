@@ -4893,13 +4893,13 @@ impl State {
         // The picture's depth from the frame's table: the depth plane of its depth-stencil
         // target, or (unless `target_only`) any 32-bit depth of the picture's size.
         let frame_depth = |target_only: bool| {
-            // In the first heavy scenes the miss program's own places hold no depth of
-            // the picture (its usual place a 1x1 texture; run loops1: no stand-in for 80 s,
-            // reflections of the bright sky in dark rooms and on eyes). The picture's
-            // depth is still in the frame's table, at a place this program does not read
-            // (capture haze2: place 752 of table 0, the depth plane of the depth-stencil
-            // target; place 448 its stencil plane). So: every place of that table, the
-            // depth-stencil target's depth plane first, then any 32-bit depth of that size.
+            // Early in play the miss program's own places can hold no depth of the
+            // picture (its usual place a 1x1 texture: no stand-in for over a minute, the
+            // bright sky reflected in dark rooms). The picture's depth is still in the
+            // frame's table, at a place this program does not read (the depth plane of the
+            // depth-stencil target, its stencil plane at another). So: every place of that
+            // table, the depth-stencil target's depth plane first, then any 32-bit depth of
+            // that size.
             use windows::Win32::Graphics::Dxgi::Common::{
                 DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R32_TYPELESS,
                 DXGI_FORMAT_R32G8X24_TYPELESS,

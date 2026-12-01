@@ -63,7 +63,7 @@ fn pack() -> bool {
 ///
 /// Why: a block goes back to the card only when no texture is left in it,
 /// and a texture is put wherever a hole fits it, so every block ends up
-/// holding textures of every age: 95 blocks in a city drive, about 3 GB
+/// holding textures of every age: 95 blocks in a long drive, about 3 GB
 /// free inside them, 40 of them under a quarter used, none going back.
 /// Textures that arrive together (one area streamed in) leave together; kept
 /// together by their time of arrival, the blocks of an area left behind
@@ -923,7 +923,7 @@ pub(crate) static HOLES_USED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 ///
 /// "No room" is about the card's memory in use, which a texture put in a
 /// block already made does not change. In a 21-minute session (2026-11-30,
-/// RTX 4070 SUPER, budget 10,891 MB, a city drive at the end) the card stood
+/// a 12 GB RTX card, budget 10,891 MB) the card stood
 /// at 11.0-11.7 GB with 91 texture blocks, of which 4.0-4.2 GB were free and
 /// 1.6-1.8 GB held, while 407,000 textures (43 GB in all) were made in the
 /// PC's memory: the card read them over the bus, its time a frame rose from

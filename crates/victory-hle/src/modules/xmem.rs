@@ -379,9 +379,9 @@ static TITLE_COMMITTED: AtomicUsize = AtomicUsize::new(0);
 /// (`VICTORY_XMEM_USED=title`; unset: all our process has committed, as
 /// before).
 ///
-/// The title asks some sixteen times within its first frames and never again,
-/// and was told 8.5 to 8.7 GB used of a limit of 13.8 GB: the layer's own
-/// memory and the card's heaps (charged to commit whole) included. A title
+/// A title may ask only a few times, early, and never again; one was told
+/// 8.5 to 8.7 GB used of a limit of 13.8 GB: the layer's own memory and the
+/// card's heaps (charged to commit whole) included. A title
 /// that sizes what it streams by that answer begins with little room. Told
 /// its own pages and commit instead (at most the process's), it is told what
 /// a console would. After victory-tapin 5244fd49 and 3dba942c, whose figure
@@ -1030,7 +1030,7 @@ fn page_table_mut() -> RwLockWriteGuard<'static, Pages> {
 /// (`VICTORY_FILE_PHYSICAL=1`; off unless set) instead of the pagefile's.
 ///
 /// A pagefile-backed section is charged to the system's commit as its pages
-/// are committed: the title's 6.1 GiB of physical pages, beside the card's
+/// are committed: a title's several GiB of physical pages, beside the card's
 /// heaps (charged whole) and the layer's copies, took a 32 GB PC to 24 GB
 /// committed from the world on, and PCs of 16 GB to the commit limit. A
 /// file's pages are charged to no commit: under pressure they go to the
