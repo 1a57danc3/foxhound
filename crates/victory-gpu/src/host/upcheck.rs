@@ -30,7 +30,64 @@ use crate::shadow::Shadow;
 
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UPCOPY_CHECK").is_some_and(|v| v == "1"))
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_UPCOPY_CHECK").is_some_and(|v| v == "1")) {
+        return false;
+    }
+    // Not before `VICTORY_UPCOPY_CHECK_AFTER_S` seconds of the run, and not
+    // for the rest of a frame whose noted bytes passed the cap.
+    crate::host::now_ms() >= after_ms() && !over_this_frame()
+}
+
+/// Milliseconds of the run before the check begins
+/// (`VICTORY_UPCOPY_CHECK_AFTER_S`, 0 unless set: from the start). With the
+/// card-words switch beside it, a world's first frame took 27 s (every byte
+/// sent noted twice and compared as dwords) and the title's own watchdog
+/// ended the run; begun later, the check looks at frames that are settled.
+fn after_ms() -> u64 {
+    static MS: OnceLock<u64> = OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("VICTORY_UPCOPY_CHECK_AFTER_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0) * 1000
+    })
+}
+
+/// The bytes the check notes in one frame at most
+/// (`VICTORY_UPCOPY_CHECK_FRAME_MB`, 64 unless set): past them, the rest of
+/// that frame is not looked at, so that a diagnostic never holds a frame up
+/// for long. Counted, and said in the line.
+fn frame_cap() -> u64 {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        std::env::var("VICTORY_UPCOPY_CHECK_FRAME_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(64).max(1) << 20
+    })
+}
+
+/// The frame the noted bytes are counted for, and the bytes so far.
+static FRAME_NOTED: Mutex<(u64, u64)> = Mutex::new((u64::MAX, 0));
+
+/// Frames left partly unlooked at for the cap, since the last line.
+static SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether this frame's noted bytes passed [`frame_cap`].
+fn over_this_frame() -> bool {
+    let frame = crate::frame::current();
+    let noted = FRAME_NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    noted.0 == frame && noted.1 >= frame_cap()
+}
+
+/// Counts `bytes` noted in this frame; the first time they pass the cap, the
+/// frame counts as skipped.
+fn count_noted(bytes: u64) {
+    let frame = crate::frame::current();
+    let mut noted = FRAME_NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    if noted.0 != frame {
+        *noted = (frame, 0);
+    }
+    let cap = frame_cap();
+    let was = noted.1;
+    noted.1 = noted.1.saturating_add(bytes);
+    if was < cap && noted.1 >= cap {
+        SKIPPED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// One dispatch looks at up to a piece: `words` words of the card's buffer
@@ -118,6 +175,7 @@ pub(crate) fn note(copy: u64, at: usize, was: &[u8], new: &[u8], path: &'static 
         return;
     }
     let at = at + skip;
+    count_noted(2 * n as u64);
     let (mut was, new) = (was[skip..skip + n].to_vec(), new[skip..skip + n].to_vec());
     let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
     let noted = noted.entry(copy).or_default();
@@ -252,6 +310,14 @@ fn line(stale: &mut BTreeMap<(u64, u64, &'static str), Stale>) {
         return;
     }
     let all = std::mem::take(stale);
+    let skipped = SKIPPED.swap(0, Ordering::Relaxed);
+    if skipped > 0 {
+        tracing::info!(
+            frames = skipped,
+            cap_mb = frame_cap() >> 20,
+            "up-copy check: frames whose noted bytes passed the cap were looked at only in part (VICTORY_UPCOPY_CHECK_FRAME_MB)"
+        );
+    }
     let sum = |f: fn(&Stale) -> u64| all.values().map(f).sum::<u64>();
     tracing::info!(
         frame = crate::frame::current(),
