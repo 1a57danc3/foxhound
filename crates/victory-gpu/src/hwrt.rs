@@ -307,6 +307,34 @@ pub fn seen() -> ([u64; 5], usize) {
     asked_state(|a| (a.seen, a.backlog.len()))
 }
 
+/// The counts at the last line, to say what came since.
+static LAST_SEEN: std::sync::Mutex<[u64; 5]> = std::sync::Mutex::new([0; 5]);
+
+/// The five-second line while the route runs: the builder library's calls since the last line
+/// (builds, refits, copies, rehydrates, dropped) and the builds waiting.
+pub(crate) fn line() {
+    if !enabled() {
+        return;
+    }
+    let (now, waiting) = seen();
+    let mut last = LAST_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let d: [u64; 5] = std::array::from_fn(|i| now[i] - last[i]);
+    *last = now;
+    if d.iter().all(|&n| n == 0) && waiting == 0 {
+        return;
+    }
+    tracing::info!(
+        builds = d[0],
+        refits = d[1],
+        copies = d[2],
+        rehydrates = d[3],
+        dropped = d[4],
+        waiting,
+        budget_mb = budget_bytes() >> 20,
+        "hardware ray tracing: the builder library's calls since the last line"
+    );
+}
+
 /// A build asked for, waiting for its frame (the per-frame caps keep a submission well inside
 /// Windows' 2 s limit).
 #[derive(Clone, Debug, PartialEq, Eq)]

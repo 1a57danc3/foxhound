@@ -11902,6 +11902,7 @@ impl Meter {
         spans::line(frames);
         crate::shadow::back_line(frames);
         submit_split_line(frames);
+        crate::hwrt::line();
         video_memory_row();
         crate::shadow::unwatched_diff_line(frames);
         fresh_open_line(frames);
