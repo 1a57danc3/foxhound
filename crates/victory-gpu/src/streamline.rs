@@ -1389,17 +1389,22 @@ fn stretch_evaluate(host: &crate::host::HostList, up: &Upscale) -> bool {
         once!(warn, "FSR fallback: the plain stretch was not recorded: {why} (the output keeps what it had)");
         false
     };
-    let (colour, colour_state) = up.resources[COLOUR];
+    let (colour, _) = up.resources[COLOUR];
     let (output, output_state) = up.resources[OUTPUT];
     if crate::external::prepare_input(host, colour).is_none() {
         return fail("the scene could not be prepared");
     }
-    let (Some((scene, _)), Some((target, legal))) = (
-        crate::external::host_texture(host, colour, plan::input_state(colour_state)),
+    // Read by a compute shader: the scene where non-pixel shaders read it (and pixel ones, as the
+    // title's later uses may expect), the output in unordered access.
+    let (Some((scene, readable)), Some((target, legal))) = (
+        crate::external::host_texture(host, colour, 0xc0),
         crate::external::host_texture(host, output, plan::output_state(output_state)),
     ) else {
         return fail("a texture has no host copy");
     };
+    if readable & 0x40 == 0 {
+        return fail("the scene cannot be read by a compute shader");
+    }
     if legal != 0x8 {
         return fail("the output cannot be in unordered access");
     }
