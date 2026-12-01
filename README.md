@@ -246,6 +246,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_TEXTURE_ONE_QUERY` | on | a texture's refresh asks the write watch and the guards in one query; `=0` asks each with a list of its own, as before |
 | `VICTORY_BY_ADDRESS_ALIVE` | on | the card's limit for copies found by address counts the bytes alive; `=0` counts every copy ever placed, as before |
 | `VICTORY_HEAP_VIEW_ADDRESSES` | on | programs that pick a buffer from the view heap by a computed index are given the views' addresses (16 MiB of upload memory per view heap; trace programs among them only while the structure builder is on); `=0` no table, those programs refused, as before (a translation change) |
+| `VICTORY_TEXTURE_AGES`, `VICTORY_QUERY_COUNT` | off | diagnostics only, for measuring: how long view slots show the neutral texture and why; the queries the program begins and resolves. `VICTORY_TEXTURE_AGES=1` costs a great deal of frame rate (measured: about half), so a start with it says nothing about speed |
 | `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the program's own 30 fps setting patched to a higher rate |
 | `VICTORY_BVH_BUILDER` | off | the program's ray tracing (slow, broken) |
 
