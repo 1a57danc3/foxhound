@@ -672,10 +672,11 @@ fn prepare(container: &[u8]) -> Result<Prepared<'_>, ShaderError> {
             (profile_roles::TILE_LIST_LOCAL_PLAIN, water_tile_append::local_plain()),
             (profile_roles::TILED_LIGHT_WRITERS, water_light_writers::on()),
         ] {
-            any |= on && profile_roles::patch(&c.digest, role, &mut native.code);
+            if on {
+                profile_roles::patch(&c.digest, role, &mut native.code);
+            }
         }
-        any
-    };
+    }
     let p = crate::spill::build(&native)?;
     // Step P0 of hardware ray tracing: what the programs that trace rays hold (logging only).
     trace_census::note(&p, &c.digest);
@@ -951,6 +952,13 @@ pub fn emit(
         // each its own way: their host waves meet per console wave ([`widen`]). (A
         // collection program of groups of 1024 does not fit that way: its own LDS
         // is the host group's whole 32 KiB.)
+        // Programs the run's title profile names (`profile_roles`): groups of 64 that take the
+        // wave-wide form (`scene_kernel_64`), groups of 128 whose host waves meet per console wave
+        // (`wave_wide`), and programs refused otherwise ("no wave32 lowering for this wave64
+        // program", their dispatches dropped every frame) that translate widened
+        // (`wave_wide_refused`, behind `VICTORY_WAVE_WIDE_REFUSED`). Without a profile none: the
+        // generic path. (`VICTORY_WAVE_WIDE=1` for every program also changes programs that
+        // translate as they are.)
         let scene_kernel = matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64)
             && profile_roles::plays(&c.digest, profile_roles::SCENE_KERNEL_64)
             || matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 128)
