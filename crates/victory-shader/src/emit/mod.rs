@@ -131,6 +131,31 @@ pub use shader::{
     set_raw_views, set_view_heap_limit, view_heap_limit,
 };
 
+/// Whether atomic subtractions are written as compare-exchange loops
+/// (`bitcode::Module::atomic_subtracts`, in `Shader::finish`, which every
+/// translation ends in): `atomicrmw sub`, and `atomicrmw add` of a value
+/// written as a negation (the console's `ds_sub_u32`, and `ds_add_u32` of a
+/// value the program negated; DXIL has `atomicrmw` on group-shared memory
+/// only). NVIDIA's compiler refuses the pipeline of a program with either as
+/// out of memory (`E_OUTOFMEMORY`), and its dispatch is then left out for the
+/// rest of the run.
+///
+/// On an NVIDIA host ([`set_host_nvidia`]: the runtime says so when it makes
+/// its device, which every translation of the runtime waits for, and the
+/// tools as they are told), unless `VICTORY_ATOMIC_SUB_LOOP=0`; on no other
+/// host unless `VICTORY_ATOMIC_SUB_LOOP=1`. So it reaches every way a program
+/// is translated as the host's vendor does, with or without a shader cache.
+/// Part of the translation: the shader cache keys on it ([`host_settings`]).
+pub fn atomic_sub_loops() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| match std::env::var("VICTORY_ATOMIC_SUB_LOOP").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    });
+    asked.unwrap_or_else(lower::host_is_nvidia)
+}
+
 /// The loop limit without an override: 2^20.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 

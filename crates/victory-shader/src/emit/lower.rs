@@ -1534,10 +1534,18 @@ fn own_bits_on() -> bool {
 }
 
 /// What the translator was told of the host, for a cache's key: the widest
-/// wave, the view heap's limit, where the raw twins of its views start, and
-/// what it writes for the console's own hardware.
-pub fn host_settings() -> [u32; 4] {
-    [host_max_wave(), super::shader::view_heap_limit(), super::shader::raw_views(), host_rdna()]
+/// wave, the view heap's limit, where the raw twins of its views start, what
+/// it writes for the console's own hardware, and whether atomic subtractions
+/// are loops ([`super::atomic_sub_loops`]: the host's vendor decides it,
+/// `VICTORY_ATOMIC_SUB_LOOP` overrides it).
+pub fn host_settings() -> [u32; 5] {
+    [
+        host_max_wave(),
+        super::shader::view_heap_limit(),
+        super::shader::raw_views(),
+        host_rdna(),
+        u32::from(super::atomic_sub_loops()),
+    ]
 }
 
 static HOST_RDNA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1567,6 +1575,13 @@ thread_local! {
 /// size queries apart there (`bitcode::opt`). Part of the cache key through [`host_settings`].
 pub(in crate::emit) fn host_is_amd() -> bool {
     HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the host's shaders run on NVIDIA hardware ([`set_host_nvidia`]): atomic subtractions
+/// are loops there unless asked otherwise ([`super::atomic_sub_loops`]). Part of the cache key
+/// through [`host_settings`].
+pub(in crate::emit) fn host_is_nvidia() -> bool {
+    HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(super) fn host_rdna() -> u32 {

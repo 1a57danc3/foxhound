@@ -1508,6 +1508,11 @@ fn create() -> windows::core::Result<Host> {
             let vendor = crate::indirect::vendor(&device);
             victory_shader::emit::set_host_rdna(vendor == Some(0x1002) && o1.WaveLaneCountMin == 32 && o1.WaveLaneCountMax == 64);
             victory_shader::emit::set_host_nvidia(vendor == Some(0x10DE));
+            // Which the vendor decides for every translation from here on (the shader cache
+            // keys on it): NVIDIA's compiler refuses atomic subtractions on group memory.
+            if victory_shader::emit::atomic_sub_loops() {
+                tracing::info!("atomic subtractions on group memory are compare-exchange loops (VICTORY_ATOMIC_SUB_LOOP=0: not)");
+            }
         }
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())

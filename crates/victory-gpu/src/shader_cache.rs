@@ -144,6 +144,8 @@ fn build() -> [u8; 32] {
     });
     let mut hash = blake3::Hasher::new();
     hash.update(fixed);
+    // What the translator was told of the host, and what that decides: whether atomic
+    // subtractions are loops among it (`VICTORY_ATOMIC_SUB_LOOP`, else the host's vendor).
     for value in victory_shader::emit::host_settings() {
         hash.update(&value.to_le_bytes());
     }
