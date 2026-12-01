@@ -64,13 +64,25 @@ struct Ticket {
     at: usize,
     end: usize,
     valid: AtomicBool,
+    /// Held while a copy of it lands ([`land`]); an invalidation waits for
+    /// it, so that nothing lands in memory after it was found changed.
+    busy: Mutex<()>,
+}
+
+/// Whether landing copies back takes one lock per texture and lands only
+/// the latest copy of each texture of a list (`VICTORY_READBACK_LATEST`, on
+/// unless `=0`: every copy, under the one lock of all textures, as before).
+/// After VIctory-xmem 9f573f8e (lobomfz, GPL-3.0-or-later, as this).
+fn latest_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_READBACK_LATEST").is_none_or(|v| v != "0"))
 }
 
 static TICKETS: Mutex<Vec<Weak<Ticket>>> = Mutex::new(Vec::new());
 static TRACKING: AtomicBool = AtomicBool::new(false);
 
 fn track(owner: usize, at: usize, end: usize) -> Arc<Ticket> {
-    let ticket = Arc::new(Ticket { owner, at, end, valid: AtomicBool::new(true) });
+    let ticket = Arc::new(Ticket { owner, at, end, valid: AtomicBool::new(true), busy: Mutex::new(()) });
     let mut tickets = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
     tickets.retain(|weak| weak.strong_count() != 0);
     tickets.push(Arc::downgrade(&ticket));
@@ -82,13 +94,20 @@ fn invalidate(matches: impl Fn(&Ticket) -> bool) {
     if !TRACKING.load(Ordering::Relaxed) {
         return;
     }
+    let mut hit = Vec::new();
     TICKETS.lock().unwrap_or_else(|e| e.into_inner()).retain(|weak| {
         let Some(ticket) = weak.upgrade() else { return false };
         if matches(&ticket) {
             ticket.valid.store(false, Ordering::Release);
+            hit.push(ticket);
         }
         true
     });
+    // A copy of one of them landing now finishes before this returns: what
+    // changes that memory next does not have it written over afterwards.
+    for ticket in hit {
+        drop(ticket.busy.lock().unwrap_or_else(|e| e.into_inner()));
+    }
 }
 
 pub(crate) fn released(owner: usize) {
@@ -292,12 +311,40 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
     Some(Back { buffer, size: total, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
 }
 
+/// Once a list has run: its copies back land, the latest of each texture
+/// alone ([`latest_only`]; an earlier one would only be written over).
+pub(crate) fn land_all(backs: &[Back]) {
+    static SKIPPED: AtomicU64 = AtomicU64::new(0);
+    if !latest_only() {
+        for back in backs {
+            land(back);
+        }
+        return;
+    }
+    for (i, back) in backs.iter().enumerate() {
+        let key = (back.ticket.owner, back.ticket.at, back.ticket.end);
+        if backs[i + 1..].iter().any(|later| (later.ticket.owner, later.ticket.at, later.ticket.end) == key) {
+            let n = SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() {
+                tracing::info!(skipped = n, "texture readbacks left out for a later copy of the same texture in the list (VICTORY_READBACK_LATEST)");
+            }
+            continue;
+        }
+        land(back);
+    }
+}
+
 /// Once the list has run, tile its texels back into the same title allocation.
 pub(crate) fn land(back: &Back) {
     static COPIED: AtomicU64 = AtomicU64::new(0);
     static STALE: AtomicU64 = AtomicU64::new(0);
     let _mapping = crate::watch::title_memory_reading();
-    let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
+    // This texture's lock alone (`latest_only`), or the lock of all, as before.
+    let (_one, _all) = if latest_only() {
+        (Some(back.ticket.busy.lock().unwrap_or_else(|e| e.into_inner())), None)
+    } else {
+        (None, Some(TICKETS.lock().unwrap_or_else(|e| e.into_inner())))
+    };
     if !back.ticket.valid.load(Ordering::Acquire) {
         let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
         if skipped.is_power_of_two() {
@@ -327,8 +374,24 @@ pub(crate) fn land(back: &Back) {
         // SAFETY: the subresource's part of the mapped buffer.
         let linear = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), len) };
         if let Err(e) = back.layout.tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize) {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
+            // Counted, not said once: a texture that never lands is one the
+            // title's CPU keeps reading stale, after every list that writes it.
+            static UNTILED: AtomicU64 = AtomicU64::new(0);
+            let failed = UNTILED.fetch_add(1, Ordering::Relaxed) + 1;
+            if failed.is_power_of_two() {
+                let d = &back.layout.desc;
+                tracing::warn!(
+                    ?e,
+                    failed,
+                    mip,
+                    slice,
+                    swizzle = d.swizzle.0,
+                    width = d.width,
+                    height = d.height,
+                    element_bytes = d.element_bytes,
+                    "a texture copied back could not be tiled; title memory keeps what it had"
+                );
+            }
             // SAFETY: mapped above.
             unsafe { back.buffer.Unmap(0, None) };
             return;
