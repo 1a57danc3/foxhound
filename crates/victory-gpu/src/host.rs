@@ -14583,10 +14583,9 @@ mod refresh_tests {
     /// dword changed goes up whole (a reset reaches the card), and a page
     /// with a changed dword goes by its dwords. With the light refresh on
     /// (the default) this memory is guarded by the layer after its first
-    /// asking, so the parts written are not known and a reset is decided
-    /// page by page (`shadow::Taken::Pages`; probe of 2026-12-02: the asking
-    /// reported the pages WHOLE). Part by part, where the kernel names the
-    /// parts, is `shadow`'s a_reset_in_a_kernel_part_goes_up_whole.
+    /// asking; a reset is decided page by page or by the 4 KiB part, whichever
+    /// the asking gives in that run (`shadow::Taken::Pages` or `Taken::Parts`).
+    /// Part by part alone is `shadow`'s a_reset_in_a_kernel_part_goes_up_whole.
     #[test]
     fn a_reset_in_a_page_with_no_change_goes_up_whole() {
         let region = title(4 * PAGE, false);
