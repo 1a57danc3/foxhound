@@ -2840,7 +2840,9 @@ const WORDS_KEPT_LARGEST: u64 = 128 << 20;
 pub(crate) static WORDS_KEPT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Of a copy marked by [`Shadow::keep_card_words`]: a part the title wrote
-/// in which no dword differs from the CPU's side is the title writing back
+/// (a kernel page of 4 KiB, or more where the kernel does not say which:
+/// views guarded by the layer) in which no dword differs from the CPU's
+/// side is the title writing back
 /// the values it had, a reset (a count put back to 0 that a shader counts
 /// up on the card). Such a part goes up whole, as without the mark: the
 /// reset reaches the card, and the shader's words beside it are lost there
@@ -5162,9 +5164,26 @@ impl Shadow {
                         runs.push((0, n));
                     } else {
                         word_runs_into(at, held, title, runs);
-                        if resent_whole(words_kept, whole, known, runs.len()) {
-                            runs.push((0, n));
-                            WORDS_KEPT[3].fetch_add(1, Ordering::Relaxed);
+                        // Kernel page by kernel page (the runs of a refresh
+                        // are the 4 KiB parts written, where the kernel says):
+                        // one written with no dword changed goes up whole.
+                        if words_kept && known {
+                            let mut whole_parts: Vec<(usize, usize)> = Vec::new();
+                            let mut p = at;
+                            while p < at + n {
+                                let q = ((p / KERNEL_PAGE + 1) * KERNEL_PAGE).min(at + n);
+                                let (a, b) = (p - at, q - at);
+                                let changed = runs.iter().filter(|&&(r, len)| r < b && a < r + len).count();
+                                if resent_whole(words_kept, whole, known, changed) {
+                                    whole_parts.push((a, b - a));
+                                }
+                                p = q;
+                            }
+                            if !whole_parts.is_empty() {
+                                WORDS_KEPT[3].fetch_add(whole_parts.len() as u64, Ordering::Relaxed);
+                                runs.extend(whole_parts);
+                                runs.sort_unstable();
+                            }
                         }
                     }
                     for &(a, len) in runs.iter() {
