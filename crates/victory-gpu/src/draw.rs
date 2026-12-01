@@ -962,6 +962,92 @@ const RECHECK_FRAMES: [u64; 5] = [4, 12, 40, 120, 400];
 /// was, and that found it changed (uploaded again), since the start.
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
+/// A measurement of the looks after upload (`RECHECK_FRAMES`): a texture whose last look found it
+/// unchanged is told done and never looked at again, so a change after that keeps the old bytes on
+/// the card. Such textures are looked at again here, 10 and 60 seconds after their last look, at
+/// most 32 a second, and the ones found changed are counted; nothing is uploaded. A line every ten
+/// seconds says the counts and the time they took (`VICTORY_LATE_LOOKS=0`: none of this).
+/// shortcut: memory a texture let go and another took counts as changed too, so the count is an
+/// upper bound.
+mod late_looks {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Textures to look at again: where, how long, what the last look found, when it was due
+    /// (ms) and how many such looks it had.
+    static DUE: Mutex<std::collections::VecDeque<(u64, u64, u64, u64, u8)>> = Mutex::new(std::collections::VecDeque::new());
+    /// Since the start: noted, looked at, found changed, microseconds spent; and when the last
+    /// turn and the last line were (ms).
+    static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    const MOST: usize = 4096;
+    const AFTER_MS: [u64; 2] = [10_000, 60_000];
+
+    fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("VICTORY_LATE_LOOKS").is_none_or(|v| v != "0"))
+    }
+
+    /// The texture at `[at, at + len)` had its last look and was `print` then.
+    pub(super) fn note(at: u64, len: u64, print: u64) {
+        if !on() {
+            return;
+        }
+        COUNTS[0].fetch_add(1, Ordering::Relaxed);
+        let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
+        if due.len() >= MOST {
+            due.pop_front();
+        }
+        due.push_back((at, len, print, crate::host::now_ms() + AFTER_MS[0], 0));
+    }
+
+    /// Looks at the textures that are due, at most once a second and 32 at a time.
+    pub(super) fn turn() {
+        if !on() {
+            return;
+        }
+        let now = crate::host::now_ms();
+        let last = COUNTS[4].load(Ordering::Relaxed);
+        if now < last + 1000 || COUNTS[4].compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            return;
+        }
+        let taken: Vec<_> = {
+            let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut taken = Vec::new();
+            while taken.len() < 32 && due.front().is_some_and(|d| d.3 <= now) {
+                taken.extend(due.pop_front());
+            }
+            taken
+        };
+        let began = std::time::Instant::now();
+        let mut again = Vec::new();
+        for (at, len, print, _, looks) in taken {
+            COUNTS[1].fetch_add(1, Ordering::Relaxed);
+            if crate::texture::fingerprint(at, len) != print {
+                COUNTS[2].fetch_add(1, Ordering::Relaxed);
+            } else if let Some(after) = AFTER_MS.get(usize::from(looks) + 1) {
+                again.push((at, len, print, now + after, looks + 1));
+            }
+        }
+        COUNTS[3].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if !again.is_empty() {
+            let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
+            // (Due later than all there: kept in order by putting them back sorted.)
+            due.extend(again);
+            due.make_contiguous().sort_by_key(|d| d.3);
+        }
+        let said = COUNTS[5].load(Ordering::Relaxed);
+        if now >= said + 10_000 && COUNTS[5].compare_exchange(said, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            tracing::info!(
+                "textures looked at again after their last look, since the start (a count only, nothing uploaded; VICTORY_LATE_LOOKS=0: off): {} noted, {} looked at, {} found changed, {:.1} ms in all",
+                COUNTS[0].load(Ordering::Relaxed),
+                COUNTS[1].load(Ordering::Relaxed),
+                COUNTS[2].load(Ordering::Relaxed),
+                COUNTS[3].load(Ordering::Relaxed) as f64 / 1000.0
+            );
+        }
+    }
+}
+
 /// Uploads of textures already on the card made while it had no room for
 /// new ones, since the start.
 pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
@@ -3563,6 +3649,11 @@ impl State {
         };
         let aside = matches!(how, How::Aside { .. });
         let handed_back = matches!(how, How::Handed { .. });
+        // (R1's measurement: textures looked at again after their last look; once
+        // a pass, not for each piece of one beside the lists.)
+        if first_piece {
+            late_looks::turn();
+        }
         /// Marks this thread as the pass's while it runs
         /// (`crate::descriptor::IN_TEXTURE_PASS`).
         struct InPass(bool);
@@ -3925,7 +4016,10 @@ impl State {
                     outcome(slot_outcome::UNCHANGED);
                     tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
                         Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded),
-                        None => Told::Done(None),
+                        None => {
+                            late_looks::note(at, len, print);
+                            Told::Done(None)
+                        }
                     });
                     continue;
                 }
