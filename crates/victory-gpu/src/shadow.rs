@@ -2863,8 +2863,8 @@ pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a copy in the card's memory that holds what shaders wrote and
 /// title memory never got is refreshed by the dwords the title changed and
-/// no others, from its first such write on (`VICTORY_CARD_WORDS_KEPT=1`;
-/// off). Such copies are those of [`wc_no_back`], and those a compare found
+/// no others, from its first such write on (`VICTORY_CARD_WORDS_KEPT`, 1
+/// unless set; `0`: whole pages, as before). Such copies are those of [`wc_no_back`], and those a compare found
 /// written through views nobody declared (`crate::picked`).
 ///
 /// Why: a page the title writes goes up whole from title memory, and takes
@@ -2874,7 +2874,12 @@ pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
 /// title's beside it. By dwords ([`send_changed`], for these copies alone)
 /// only what the title changed goes up, and the shader's word stays.
 ///
-/// What it gets wrong, and why it is a switch: a word the title sets to the
+/// Measured (2026-12-02): with it, a city start's small write-combined
+/// copies no longer had older values sent over the card's words (the up-copy
+/// check: 1.4 M words a start in one of them before, none after), and the
+/// frame rate stayed as without it, in the city and in a room.
+///
+/// What it gets wrong, and why it stays a switch: a word the title sets to the
 /// same value again after a shader changed it (a count the title puts back
 /// to 0 every frame and a shader counts up) does not go up, since title
 /// memory held that value before; whole pages get that one right. Neither
@@ -2888,9 +2893,9 @@ pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
 fn card_words_kept(len: u64) -> bool {
     static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     match *ON.get_or_init(|| match std::env::var("VICTORY_CARD_WORDS_KEPT").as_deref().map(str::trim) {
-        Ok("1") => 1,
+        Ok("0") => 0,
         Ok("2") => 2,
-        _ => 0,
+        _ => 1,
     }) {
         1 => len < WORDS_KEPT_LARGEST,
         2 => true,
