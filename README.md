@@ -249,7 +249,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_HEAP_VIEW_ADDRESSES` | on | programs that pick a buffer from the view heap by a computed index are given the views' addresses (16 MiB of upload memory per view heap; trace programs among them only while the structure builder is on); `=0` no table, those programs refused, as before (a translation change) |
 | `VICTORY_TEXTURE_AGES`, `VICTORY_QUERY_COUNT` | off | diagnostics only, for measuring: how long view slots show the neutral texture and why; the queries the program begins and resolves. `VICTORY_TEXTURE_AGES=1` costs a great deal of frame rate (measured: about half), so a start with it says nothing about speed |
 | `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the program's own 30 fps setting patched to a higher rate |
-| `VICTORY_BVH_BUILDER` | off | the program's ray tracing (slow, broken) |
+| `VICTORY_BVH_BUILDER` | off (launcher: "Ray tracing", Software) | experimental: the program's own ray tracing, run as translated shaders on any card; costs frame rate, and moving objects can show wrong shadows or light for a moment (a translation change) |
 
 ## Building from source
 

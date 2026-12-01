@@ -523,6 +523,10 @@ namespace Foxhound
 
     static class Settings
     {
+        // Hardware ray tracing: the "Ray tracing" row's third choice, hidden (and not passed on) until its release.
+        // (static readonly, not const: a const false here makes the compiler warn of unreachable choices.)
+        public static readonly bool HwRtShown = false;
+
         public static Opt[] Options(Card card)
         {
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
@@ -571,7 +575,15 @@ namespace Foxhound
                 new Opt("ambient", "Dark areas", false, "0.8",
                     new string[] { "0.6", "0.8", "1.0", "1.3", "1.6" },
                     new string[] { "Darker (0.6)", "As tested (0.8)", "Brighter (1.0)", "Bright (1.3)", "Brightest (1.6)" },
-                    "Ray tracing is off: an estimate stands in for the light that reaches rooms and shadows indirectly. This is the share of that estimate that is used; a higher value lifts dark rooms and shadows."),
+                    "When ray tracing is off: an estimate stands in for the light that reaches rooms and shadows indirectly. This is the share of that estimate that is used; a higher value lifts dark rooms and shadows."),
+                // One row, so software and hardware ray tracing exclude each other; "hardware" is listed only with HwRtShown.
+                new Opt("rt", "Ray tracing", false, "off",
+                    HwRtShown ? new string[] { "off", "software", "hardware" } : new string[] { "off", "software" },
+                    HwRtShown
+                        ? new string[] { "Off (an estimate lights rooms and shadows)", "Software, experimental (costs frame rate)", "Hardware, experimental (cards with ray-tracing hardware)" }
+                        : new string[] { "Off (an estimate lights rooms and shadows)", "Software, experimental (costs frame rate)" },
+                    "Experimental, off by default. Software: the program's own ray-traced light (rooms lit by what bounces in, light probes, shadows of its lights) runs as translated programs on any card, with no ray-tracing hardware used. It costs frame rate: in one lit interior on the development PC the card worked about 40 ms more a frame. While it is on, the \"Dark areas\" setting has no effect (the program's own light takes its place). It also places up to 4 GB more on the card for the program's memory as its shaders read it; on a card with less room that memory stays in the PC's memory, which is slower. Changing this setting makes the shaders go through again once, so the next start takes longer. Known: moving objects can show wrong shadows or light for a moment." +
+                    (HwRtShown ? " Hardware: the program's ray-tracing structures are built by the card's own ray-tracing hardware instead (a card with DXR tier 1.1 and shader model 6.5; on another card it stays off and the log says why). It also works on 6 and 8 GB cards: the layer sizes the card memory it takes for this to each card itself, and the launcher sets no limit for it. Software and Hardware are one setting, so only one of them runs." : "")),
                 new Opt("fps", "Frame rate", false, "title",
                     new string[] { "title", "40", "60" },
                     new string[] { "30 fps (the program's own)", "40 fps (experimental)", "60 fps (up to 60; uneven in busy scenes)" },
@@ -632,7 +644,8 @@ namespace Foxhound
 
         // Switches that do not change a shader's translation: left out of the stamp that decides
         // whether the shaders are gone through again. (VICTORY_BVH_BUILDER is not among them: the
-        // shadow rays are translated by it, and the shader cache keys on it.)
+        // shadow rays are translated by it, and the shader cache keys on it. Nor is VICTORY_HW_RT: its ray
+        // queries are to be translated in. So a change of the "Ray tracing" row goes through the shaders again.)
         public static readonly string[] NotOfShaders = {
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_DLSS_PRESET", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_FIDELITYFX_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
@@ -760,6 +773,13 @@ namespace Foxhound
             // models missing, ~19,600 waiting; off, as the layer's default, they load)
             if (textures == "ondemand") env["VICTORY_LEVELS_ON_DEMAND"] = "1";
             env["VICTORY_AMBIENT"] = s.Get("ambient", "0.8");
+            // Software ray tracing: the program's structure builder and its traces run as translated shaders
+            // (the stand-in light turns itself off while the builder runs: ambient.rs on()).
+            string rt = s.Get("rt", "off");
+            if (rt == "software") env["VICTORY_BVH_BUILDER"] = "1";
+            // Hardware ray tracing, only while the choice is shown (a value kept from a build that showed it does
+            // nothing otherwise). No budget is set here: the layer sizes the structures' memory to each card itself.
+            else if (rt == "hardware" && HwRtShown) env["VICTORY_HW_RT"] = "1";
             env["VICTORY_DISPLAY"] = s.Get("display", "fullscreen");
             if (s.Get("pads", "direct") == "windows") env["VICTORY_HID_PADS"] = "0";
             if (s.Get("stats", "off") == "on") env["VICTORY_PANEL"] = "1";
