@@ -40,9 +40,9 @@ instead of renaming it to a system DLL beside `victory.exe` (why: see below).
 
 * **It loads before the layer.** `victory.exe` imports `winmm.dll`, so a `winmm.dll` beside
   it runs before the layer's first line: before the address space the layer keeps free for
-  the title's large heaps and for ray tracing's upload memory (`reserve_title_spare`,
+  the program's large heaps and for ray tracing's upload memory (`reserve_title_spare`,
   `reserve_upload_space`). Whatever it allocates at that moment can sit where those
-  reservations were meant to go. Crashes at the title's first large allocation, or "failed
+  reservations were meant to go. Crashes at the program's first large allocation, or "failed
   to allocate upload buffer", with an unlocker present should be retried without it.
 * **The layer's own mod folder is the cleaner way in.** Every DLL in
   `%LOCALAPPDATA%\victory\mods` is loaded by name after those reservations and before

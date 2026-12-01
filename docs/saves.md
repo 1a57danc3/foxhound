@@ -1,6 +1,6 @@
 # Game saves: where they are, backing them up, bringing them back
 
-The layer gives a title one offline user. The title saves and loads through its
+The layer gives a title one offline user. The program saves and loads through its
 own menus as it would on the console; there is no separate "load" step in the
 launcher. This page says where those saves end up on the PC and how to keep them.
 
@@ -10,19 +10,19 @@ Everything a title keeps lives in the **data folder**, never in the cache folder
 
 ```
 %LOCALAPPDATA%\victory\data\<title id>\
-    saves\      the title's game saves
+    saves\      the program's game saves
     storage\    its persistent local storage (settings and the like; some titles keep progress here too)
     temp\       temporary files (safe to lose)
 ```
 
-* `<title id>` is the title's id, eight hexadecimal digits (one folder per title).
+* `<title id>` is the program's id, eight hexadecimal digits (one folder per title).
 * The data folder can be moved: `DATA_DIR=<folder>` in the launcher's further switches
   (`VICTORY_DATA_DIR`), or `data_dir` in `victory.toml`. The folder named is the data
   folder itself, the one that holds the `<title id>` folders; copy them there first.
 * "Clear old" and changing the cache folder in the launcher never touch the data folder.
 
 Inside `saves` there is one folder for the offline user (`0009000000000001`), in it one
-folder per save configuration of the title, and in that one folder per save container:
+folder per save configuration of the program, and in that one folder per save container:
 
 ```
 saves\0009000000000001\<configuration>\<container>~<16 hex digits>\v<N>\
@@ -38,7 +38,7 @@ in `.new` or `.gone` are such leftovers and are cleaned up on the next start.
 
 1. Close the game (F1, Quit, or close its window), so that no save is being written.
 2. Copy the whole `%LOCALAPPDATA%\victory\data\<title id>` folder somewhere else
-   (`saves` and `storage` together: the title may need both).
+   (`saves` and `storage` together: the program may need both).
 
 That copy is the backup. Nothing else is needed: the cache folder is rebuilt on its own.
 

@@ -1,8 +1,8 @@
-﻿# Starts the installed copy of the title on foxhound with the settings tested on an RTX 4070 SUPER (Series X profile,
+﻿# Starts a program on foxhound with the settings tested on a 12 GB RTX card (Series X profile,
 # 2560x1440 output, DLSS Quality when NVIDIA Streamline is set up).
 #
 #   .\scripts\play-foxhound.ps1 -Exe 'D:\Games\MyCopy'
-#   .\scripts\play-foxhound.ps1 -Exe ... -Dlss off            the title's own upscaling, no DLSS
+#   .\scripts\play-foxhound.ps1 -Exe ... -Dlss off            the program's own upscaling, no DLSS
 #   .\scripts\play-foxhound.ps1 -Exe ... -Dlss balanced -FrameGen
 #   .\scripts\play-foxhound.ps1 -Exe ... -SeriesS             Series S profile (1280x720 inside, faster, softer)
 #   .\scripts\play-foxhound.ps1 -Exe ... -Build diag          diagnostics build (slower; captures, timelines)
@@ -10,7 +10,7 @@
 #   .\scripts\play-foxhound.ps1 -Exe ... -PrepareOnly         translate shaders and compile pipelines, do not start
 #   .\scripts\play-foxhound.ps1 -Exe ... -NoPrepare           start at once (the run compiles what is missing: stutter)
 #
-# Before the title starts, the launcher translates the title's shaders (a few minutes, once per build of foxhound
+# Before the program starts, the launcher translates the program's shaders (a few minutes, once per build of foxhound
 # and per set of switches) and compiles every pipeline earlier runs asked for (minutes after a new build or driver,
 # seconds otherwise). Both use the very switches of the run: translations made with other switches are not found
 # by the run, which then translates and compiles while you play.
@@ -22,14 +22,14 @@ param(
     [ValidateSet('diag', 'release')][string]$Build = 'release',
     [switch]$SeriesS,
     # 1440: output and scene 2560x1440 (Series X, the image is patched); 3440: output and scene 3440x1440
-    # ultrawide (Series X, the image is patched); 1080to1440: scene 1920x1080 upscaled by the title;
+    # ultrawide (Series X, the image is patched); 1080to1440: scene 1920x1080 upscaled by the program;
     # 4k: the stock Series X output (3840x2160).
     [ValidateSet('1440', '3440', '1080to1440', '4k')][string]$Res = '1440',
-    # DLSS Super Resolution in place of the title's upscaling; needs NVIDIA Streamline (README).
+    # DLSS Super Resolution in place of the program's upscaling; needs NVIDIA Streamline (README).
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'balanced',
     # DLSS Frame Generation (RTX 40 or later, hardware-accelerated GPU scheduling on); needs DLSS.
     [switch]$FrameGen,
-    # Frames begin every 1/Fps s whatever the title asks (it asks 1/30); the frame time is the layer's limit.
+    # Frames begin every 1/Fps s whatever the program asks (it asks 1/30); the frame time is the layer's limit.
     [ValidateRange(1, 1000)][int]$Fps = 0,
     [switch]$PrepareOnly,
     [switch]$NoPrepare,
@@ -44,7 +44,7 @@ $settings = @{
     VICTORY_UPLOAD_AHEAD = '1'; VICTORY_SHOW_AFTER = '1'; VICTORY_MAP_THREADS = '1'
     # Shader writes into big write-combined copies stay on the card (-5 ms a frame)
     VICTORY_WC_NO_BACK = '1'; VICTORY_WC_NO_BACK_MIN_KB = '1024'
-    # The title's page-mapping copies kept without Windows views (no heavy scene freezes at scene cuts)
+    # The program's page-mapping copies kept without Windows views (no heavy scene freezes at scene cuts)
     VICTORY_SOFT_VIEWS = 'copies'
     # Textures: pool with no blocks made ahead, 16 ms a pass, no catch-up, levels not on demand (sharp)
     VICTORY_TEXTURE_POOL = '1'; VICTORY_RIPE_BLOCKS = '0'; VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_TEXTURE_CATCHUP = '0'
@@ -65,13 +65,13 @@ $settings = @{
     # The layer's own threads that a frame waits for run above normal priority (one run each: heavy scene frame time
     # mean 37.2 -> 36.6 ms, worst second 74.8 -> 63.8, median unchanged)
     VICTORY_HELPER_PRIORITY = '1'
-    # Light without the title's ray tracing: an estimate of indirect light and of reflections
+    # Light without the program's ray tracing: an estimate of indirect light and of reflections
     VICTORY_AMBIENT = '0.8'; VICTORY_AMBIENT_AIR = '1.5'; VICTORY_AMBIENT_SPECULAR = '1'
     # Pixel programs keep the console's early depth test
     VICTORY_EARLY_DEPTH = '1'
     # Left out: the decal heap's defragmentation (5.6 ms of GPU a frame) and the heat-haze pass (smeared blocks)
     VICTORY_LEAVE_OUT = 'a5a5000000000002,a5a500000000002a'
-    # Pipelines the title makes are written down, so `victory warm` can make them ahead
+    # Pipelines the program makes are written down, so `victory warm` can make them ahead
     VICTORY_PIPELINE_BOOK = '1'
 }
 if (-not $SeriesS) {
@@ -99,7 +99,7 @@ if (-not (Test-Path -LiteralPath $Exe)) { Write-Host "No $Exe."; return }
 if (Test-Path -LiteralPath $Exe -PathType Container) {
     $found = @(Get-ChildItem -LiteralPath $Exe -Filter *.exe -File)
     if ($found.Count -gt 1) { $found = @($found | Where-Object Name -like 'game*') }
-    if ($found.Count -ne 1) { Write-Host "$Exe is a folder without one clear executable: give the title's .exe."; return }
+    if ($found.Count -ne 1) { Write-Host "$Exe is a folder without one clear executable: give the program's .exe."; return }
     $Exe = $found[0].FullName
 }
 # Switches left over in this window are cleared; path settings stay (victory.toml gives them otherwise).
@@ -121,7 +121,7 @@ if (-not $NoPrepare) {
         $stamp = "$($exeInfo.Length) $($exeInfo.LastWriteTimeUtc.Ticks) $env:VICTORY_HOST_WAVE " + (($settings.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')
         $stampFile = Join-Path $env:LOCALAPPDATA "victory\prepared-$Build.txt"
         if ((Get-Content $stampFile -Raw -ErrorAction SilentlyContinue) -ne $stamp) {
-            Write-Host 'Translating the title''s shaders (once per build: a few minutes, up to 15 on a first install; it uses the processor, not the card)...'
+            Write-Host 'Translating the program''s shaders (once per build: a few minutes, up to 15 on a first install; it uses the processor, not the card)...'
             & $victory shaders (Split-Path -Parent $Exe) 2>&1 | ForEach-Object { $l = "$_"; if ($l -match '^\d+ shaders in the cache') { Write-Host "  $l" } elseif ($l -notmatch '^\d{4}-\d\d-\d\dT') { $l } } | Select-Object -Last 3
             if ($LASTEXITCODE -eq 0) { [IO.File]::WriteAllText($stampFile, $stamp) }
         }

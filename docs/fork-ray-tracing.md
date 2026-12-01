@@ -16,7 +16,7 @@ Such a title need not use a ray-tracing API:
 
 - Traversal can be ordinary compute-shader code: a per-thread stack in shared
   memory, and loads through raw 40-bit addresses of title memory.
-- Acceleration structures can come pre-built in the title's data, in the
+- Acceleration structures can come pre-built in the program's data, in the
   console GPU's native node format (64-byte nodes: box nodes with four
   children and 16-bit float bounds, 128-byte box nodes with 32-bit float
   bounds, triangle nodes, instance nodes), unpacked on the GPU.
@@ -30,15 +30,15 @@ Such a title need not use a ray-tracing API:
   denominator and barycentric numerators).
 
 So mapping this onto the host's own ray tracing (DXR) is not practical: the
-layer would have to know the geometry behind structures the title never
-describes to it, and the traversal loops live in the title's own programs.
+layer would have to know the geometry behind structures the program never
+describes to it, and the traversal loops live in the program's own programs.
 This fork runs the builder and traversal as translated shaders and emulates
 the one instruction.
 
 ## What this fork adds
 
 1. **The builder programs translate** (all 52, with host pipelines on the RX
-   7900 XTX; the title creates 53 such pipelines). They pass buffer addresses in a spilled parameter table
+   7900 XTX; the program creates 53 such pipelines). They pass buffer addresses in a spilled parameter table
    rather than in descriptors. Added: the spilled user-data table, root
    unordered-access views (translator and host binding), byte and 16-bit buffer
    accesses, and several control-flow shapes.
@@ -58,11 +58,11 @@ the one instruction.
    plain numbers on some paths, and exact forms for programs written for
    64-lane waves running on a GPU with 32-lane waves.
 5. **A safety rule on the host side.** The builder's stages run only while
-   every builder pipeline the title has created has a host pipeline; otherwise
+   every builder pipeline the program has created has a host pipeline; otherwise
    none run (`VICTORY_BVH_BUILDER=1` asks for it; `VICTORY_BVH_QUARANTINE=1`
    also keeps the builder's stores out of title memory, for a first test). A
    partly working builder wrote garbage bounds into title memory and crashed
-   the title.
+   the program.
 
 ## The structures (from saved copies of the arenas, `VICTORY_MEMORY_DUMP`)
 
@@ -78,7 +78,7 @@ the one instruction.
 - The static world's structures are shipped **packed ("dehydrated")** and
   unpacked in place, once, by the builder's unpacking programs (header, box
   nodes of both widths, leaves) when they have been streamed in (3,000 in the first scene).
-- Dynamic ones are built, their compacted size read back by the title from a
+- Dynamic ones are built, their compacted size read back by the program from a
   small buffer, and copied to a place of that size.
 
 ## How title memory by address is held (`memory.rs`)
@@ -108,13 +108,13 @@ dispatches, faults and what came.
 ## Known gaps
 
 - Dynamic structures overlap each other (8 of 65 good in run light-10, 48 of
-  275 in light-15). Part of the cause, run light-11's trace (`VICTORY_BVH_TRACE=1`): the title asks for a new
+  275 in light-15). Part of the cause, run light-11's trace (`VICTORY_BVH_TRACE=1`): the program asks for a new
   structure's compacted size, reads it one or two frames later without looking
   whether it is there, takes memory of that size and has the structure copied
-  into it. Our submissions land up to two frames late; the title read what the
+  into it. Our submissions land up to two frames late; the program read what the
   slot held before, another structure's size, and the copy wrote over the
   neighbours. Waiting for a submission that asks (`VICTORY_BVH_SIZES_WAIT=1`)
-  did not mend it and costs some 20 ms a frame (light-15): the title asks in
+  did not mend it and costs some 20 ms a frame (light-15): the program asks in
   every frame, and what it read was as old as before. Open.
 - What a structure that was written over says of its size sent the builder's
   copy of it through gigabytes of other structures; bounded now
@@ -154,11 +154,11 @@ dispatches, faults and what came.
 
 ## Without rays: the stand-in (`crates/victory-gpu/src/ambient.rs`)
 
-Without structures every ray misses. The title's program that resolves the
+Without structures every ray misses. The program's program that resolves the
 diffuse light of its screen probes (its temporal resolve, list
 184 of a frame) then leaves the sky's light outdoors, nothing indoors, and in
 blocks of tiles what the probes' memory held. `VICTORY_AMBIENT=<share>` raises
-it to an estimate right after that program: the title keeps, for its own screen
+it to an estimate right after that program: the program keeps, for its own screen
 traces, the light visible surfaces send out (its radiance cache,
 1280x720, the frame before); its mean in 64x36 cells is gathered at 160x90
 points, each cell weighted by the share of the surroundings it covers, as a
@@ -172,7 +172,7 @@ fork's constant.
 
 | variable | does |
 |---|---|
-| `VICTORY_AMBIENT=<share>` | the estimate, 1 all of it (unset: the title's own) |
+| `VICTORY_AMBIENT=<share>` | the estimate, 1 all of it (unset: the program's own) |
 | `VICTORY_AMBIENT=constant:<level>` | the same light everywhere |
 | `VICTORY_AMBIENT_SHADE=<strength>,<metres>` | the creases (1,0.6) |
 | `VICTORY_AMBIENT_AIR=<multiple>` | what the air scatters is bounded by a multiple of the light around (off: the brown veil in the day room stays with it, light-14) |
