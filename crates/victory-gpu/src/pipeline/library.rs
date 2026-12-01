@@ -455,6 +455,18 @@ struct Library {
     /// Stores share it and a save takes it alone: the size the library
     /// asks for must still be its size when it is written out.
     saving: RwLock<()>,
+    /// A rebuild ([`rebuild`]): the new library every pipeline this run
+    /// loads or makes is stored in, and what saves write instead.
+    fresh: Option<ID3D12PipelineLibrary1>,
+    /// Pipelines stored in what is saved, for [`COUNT_FILE`].
+    entries: AtomicU64,
+}
+
+impl Library {
+    /// What is stored in and saved: the new library of a rebuild, or this one.
+    fn kept(&self) -> &ID3D12PipelineLibrary1 {
+        self.fresh.as_ref().unwrap_or(&self.library)
+    }
 }
 
 // SAFETY: D3D12 objects are free-threaded, and the library synchronises
@@ -526,11 +538,24 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
                     VIEW[0].store(file.at.Value as usize, Ordering::Relaxed);
                     LOADED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
                 }
+                let (entries, used) = DIR.get().map_or((0, 0), |d| read_counts(d));
+                let fresh = rebuild(entries, used).then(|| empty_library(device).ok()).flatten();
+                if fresh.is_some() {
+                    tracing::info!(
+                        file_mb = bytes >> 20,
+                        entries,
+                        used_last_run = used,
+                        "host pipeline library rebuilt this run: what this run loads or makes goes into a new library, saved in the old one's place (VICTORY_LIBRARY_REBUILD: 1 this run, 0 never)"
+                    );
+                }
                 return Some(Library {
                     library,
                     _blob: blob,
                     added: AtomicU64::new(0),
                     saving: RwLock::new(()),
+                    // A rebuild counts its own stores from nothing.
+                    entries: AtomicU64::new(if fresh.is_some() { 0 } else { entries }),
+                    fresh,
                 });
             }
             Err(e) => tracing::info!(error = %e, "host pipeline library rejected; starting an empty one"),
@@ -543,23 +568,7 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
     drop(blob);
     // Canonical VIctory #1722 (ee84a448): vkd3d-proton rejects the
     // non-null dangling pointer of an empty Rust slice with E_INVALIDARG.
-    let empty = || -> windows::core::Result<ID3D12PipelineLibrary1> {
-        let mut out = std::ptr::null_mut();
-        // SAFETY: null plus zero length requests a new empty library; a
-        // successful call transfers one owned COM reference into `out`.
-        unsafe {
-            (Interface::vtable(device).CreatePipelineLibrary)(
-                Interface::as_raw(device),
-                std::ptr::null(),
-                0,
-                &ID3D12PipelineLibrary::IID,
-                &mut out,
-            )
-            .ok()?;
-            ID3D12PipelineLibrary::from_raw(out).cast()
-        }
-    };
-    let library = match empty() {
+    let library = match empty_library(device) {
         Ok(library) => library,
         Err(e) => {
             tracing::info!(error = %e, "empty host pipeline library refused");
@@ -571,7 +580,77 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
         _blob: Blob::None,
         added: AtomicU64::new(0),
         saving: RwLock::new(()),
+        fresh: None,
+        entries: AtomicU64::new(0),
     })
+}
+
+/// A new empty library.
+fn empty_library(device: &ID3D12Device1) -> windows::core::Result<ID3D12PipelineLibrary1> {
+    // Canonical VIctory #1722 (ee84a448): vkd3d-proton rejects the
+    // non-null dangling pointer of an empty Rust slice with E_INVALIDARG.
+    let mut out = std::ptr::null_mut();
+    // SAFETY: null plus zero length requests a new empty library; a
+    // successful call transfers one owned COM reference into `out`.
+    unsafe {
+        (Interface::vtable(device).CreatePipelineLibrary)(
+            Interface::as_raw(device),
+            std::ptr::null(),
+            0,
+            &ID3D12PipelineLibrary::IID,
+            &mut out,
+        )
+        .ok()?;
+        ID3D12PipelineLibrary::from_raw(out).cast()
+    }
+}
+
+/// Beside the library: how many pipelines were stored in it (since this
+/// count began), and how many the last run that saved it loaded or made.
+const COUNT_FILE: &str = "host-pipelines.count";
+
+/// [`COUNT_FILE`]'s two numbers; zeros when there is none.
+fn read_counts(dir: &std::path::Path) -> (u64, u64) {
+    let text = std::fs::read_to_string(dir.join(COUNT_FILE)).unwrap_or_default();
+    let mut words = text.split_whitespace().filter_map(|w| w.parse::<u64>().ok());
+    (words.next().unwrap_or(0), words.next().unwrap_or(0))
+}
+
+/// Whether this run builds a new library of the pipelines it loads or makes
+/// and saves that in the old one's place (`VICTORY_LIBRARY_REBUILD`: `1` this
+/// run, `0` never; unset: when the library holds at least [`REBUILD_RATIO`]
+/// times the pipelines the last run used, and at least [`REBUILD_LEAST`]).
+///
+/// Why: the library is only ever added to. A host description that changes
+/// (a translator update, another switch) is a new name, and the old entry
+/// stays; places not visited for months stay. Every start maps the whole file
+/// and every save writes it all again (#164: slower with each launch, until
+/// the caches are rebuilt). An entry cannot be taken out of a library, so the
+/// way to drop what is not used is a library of what is.
+///
+/// What it costs: the run that rebuilds keeps a copy of every pipeline it
+/// uses in memory until it saves, and a pipeline of a place it did not visit
+/// is compiled again when that place is visited (the driver's own cache
+/// usually has it).
+fn rebuild(entries: u64, used: u64) -> bool {
+    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
+    match *ASKED.get_or_init(|| match std::env::var("VICTORY_LIBRARY_REBUILD").as_deref().map(str::trim) {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    }) {
+        Some(asked) => asked,
+        None => rebuild_by_counts(entries, used),
+    }
+}
+
+/// The library holds this many times what a run uses before it is rebuilt.
+const REBUILD_RATIO: u64 = 2;
+/// ... and at least this many pipelines.
+const REBUILD_LEAST: u64 = 2000;
+
+fn rebuild_by_counts(entries: u64, used: u64) -> bool {
+    used > 0 && entries >= REBUILD_LEAST && entries >= used.saturating_mul(REBUILD_RATIO)
 }
 
 /// A pipeline's name in the library: the hash of what its host
@@ -623,6 +702,18 @@ pub(crate) fn pipeline(
     let refused = match loaded {
         Ok(pso) => {
             LOADED.fetch_add(1, Ordering::Relaxed);
+            // A rebuild keeps what this run loads (`rebuild`).
+            if let Some(fresh) = &library.fresh {
+                let _all = one_call();
+                let _stores = library.saving.read().unwrap_or_else(|e| e.into_inner());
+                let _call = call("store", name);
+                // SAFETY: a live pipeline; a name stored already is refused,
+                // which leaves the new library as it was.
+                if unsafe { fresh.StorePipeline(PCWSTR(wide.as_ptr()), &pso) }.is_ok() {
+                    library.added.fetch_add(1, Ordering::Relaxed);
+                    library.entries.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             crate::host::trail(|| {
                 let label = LABEL.with(|l| l.borrow().clone());
                 format!("pipeline library: loaded {label} in {:.1} ms", began.elapsed().as_secs_f64() * 1e3)
@@ -649,8 +740,9 @@ pub(crate) fn pipeline(
     let _call = call("store", name);
     // SAFETY: a live pipeline; a name already stored (a description that
     // differs) is refused, which leaves the library as it was.
-    if unsafe { library.library.StorePipeline(PCWSTR(wide.as_ptr()), &pso) }.is_ok() {
+    if unsafe { library.kept().StorePipeline(PCWSTR(wide.as_ptr()), &pso) }.is_ok() {
         library.added.fetch_add(1, Ordering::Relaxed);
+        library.entries.fetch_add(1, Ordering::Relaxed);
     }
     Ok(pso)
 }
@@ -730,9 +822,9 @@ pub(crate) fn save(now: bool) {
             0
         } else {
             // SAFETY: a plain query.
-            let size = unsafe { library.library.GetSerializedSize() };
+            let size = unsafe { library.kept().GetSerializedSize() };
             let _call = call("serialise", "the whole library");
-            if let Err(e) = serialise(&library.library, &tmp, size) {
+            if let Err(e) = serialise(library.kept(), &tmp, size) {
                 tracing::warn!(error = %e, "host pipeline library not serialised");
                 let _ = std::fs::remove_file(&tmp);
                 return;
@@ -762,6 +854,21 @@ pub(crate) fn save(now: bool) {
         });
     }
     let slow: Vec<String> = slow_ones().iter().flatten().map(|(key, ms)| format!("{key} {ms}")).collect();
+    if bytes > 0 && library_written.is_ok() {
+        // What the saved library holds and what this run used, for the next
+        // start's choice whether to rebuild (`rebuild`).
+        let used = MADE.load(Ordering::Relaxed) + LOADED.load(Ordering::Relaxed);
+        let entries = library.entries.load(Ordering::Relaxed);
+        let _ = write_atomically(&dir.join(COUNT_FILE), format!("{entries} {used}").as_bytes());
+        if library.fresh.is_some() {
+            tracing::info!(
+                before_mb = BLOB.load(Ordering::Relaxed) >> 20,
+                after_mb = bytes >> 20,
+                entries,
+                "host pipeline library rebuilt: the file before and after (VICTORY_LIBRARY_REBUILD)"
+            );
+        }
+    }
     let written = library_written
         .and_then(|()| write_atomically(&dir.join(SLOW_FILE), slow.join("\n").as_bytes()))
         .and_then(|()| write_atomically(&dir.join(EARLY_FILE), used.join("\n").as_bytes()));
@@ -1009,6 +1116,23 @@ mod tests {
         assert_eq!(kept_lines(&list, 5), ["a 11", "b 9", "c 10"]);
         assert_eq!(kept_lines(&list, 2), ["a 11", "c 10"]);
         assert_eq!(kept_lines(&list, 0).len(), 3);
+    }
+
+    /// A library is rebuilt when it holds at least twice what the last run
+    /// used, and enough pipelines for it to matter; not without counts.
+    #[test]
+    fn a_library_far_larger_than_a_run_uses_is_rebuilt() {
+        assert!(!rebuild_by_counts(0, 0));
+        assert!(!rebuild_by_counts(50_000, 0), "no run counted yet");
+        assert!(!rebuild_by_counts(1_999, 100), "too few to matter");
+        assert!(rebuild_by_counts(4_000, 2_000));
+        assert!(!rebuild_by_counts(3_999, 2_000));
+        let dir = std::env::temp_dir().join(format!("library-counts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_counts(&dir), (0, 0));
+        std::fs::write(dir.join(COUNT_FILE), "8123 2500").unwrap();
+        assert_eq!(read_counts(&dir), (8123, 2500));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
