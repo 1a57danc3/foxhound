@@ -3753,9 +3753,11 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
     crate::shadow::write_combined_freed(at, len);
-    // (`VICTORY_STREAM_BOUND`: textures whose memory went end no stream.)
-    if len != 0 {
-        crate::texture::live_freed(at, len);
+    // (`VICTORY_STREAM_BOUND`: textures whose memory went end no stream; a
+    // whole allocation, no length, to the end found before it goes.)
+    if crate::shadow::stream_bound() {
+        let n = if len != 0 { len } else { allocation_end(at, at).saturating_sub(at) };
+        crate::texture::live_freed(at, n);
     }
     // (With no length, the allocation's end found before it goes: read-only
     // intervals of neighbouring allocations were merged when noted.)
