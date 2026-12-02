@@ -88,7 +88,7 @@ A role names what the engine does with a shader, never what the title calls it:
 | `bake_geometry` | treats it as the geometry stage of a bake |
 | `interface_composite` | takes the picture before it as the scene without the interface (frame generation) |
 | `scene_kernel_64` | runs it 64 lanes wide |
-| `leave_out` | does not run it by default (`VICTORY_LEAVE_OUT` adds hashes) |
+| `leave_out` | does not run it by default (`VICTORY_LEAVE_OUT` adds hashes; `VICTORY_LEAVE_OUT_PROFILE=0` runs the role's shaders) |
 | `early_pipeline` | makes its pipeline early |
 | `face_shapes` | gives it the blend-shape map made at creation |
 | `ambient.*` | uses it for the stand-in for indirect light (each sub-role one input) |

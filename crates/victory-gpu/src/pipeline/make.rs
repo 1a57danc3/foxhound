@@ -71,7 +71,8 @@ fn named_role(shaders: &[Arc<Shader>], role: &str) -> bool {
 }
 
 /// Shader hashes whose pipelines are left out in every build: those of the
-/// title profile's `leave_out` role, those of its `water.leave_out` role with
+/// title profile's `leave_out` role (not with `VICTORY_LEAVE_OUT_PROFILE=0`, to
+/// run them without another profile), those of its `water.leave_out` role with
 /// `VICTORY_WATER_LEAVE_OUT=1`, and those named in `VICTORY_LEAVE_OUT=<16 hex
 /// digits>[,..]` (`VICTORY_SKIP_PIPELINES` does the same in diagnostics builds
 /// only). A program a 32-lane host runs only through waves that meet by
@@ -85,7 +86,9 @@ fn leave_out() -> &'static [String] {
             .map(|h| h.trim().to_ascii_lowercase())
             .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
             .collect();
-        all.extend(crate::title::hashes("leave_out").iter().cloned());
+        if std::env::var_os("VICTORY_LEAVE_OUT_PROFILE").is_none_or(|v| v != "0") {
+            all.extend(crate::title::hashes("leave_out").iter().cloned());
+        }
         if std::env::var_os("VICTORY_WATER_LEAVE_OUT").is_some_and(|v| v == "1") {
             all.extend(crate::title::hashes("water.leave_out").iter().cloned());
         }
