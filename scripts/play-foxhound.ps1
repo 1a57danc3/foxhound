@@ -46,9 +46,9 @@ $settings = @{
     VICTORY_WC_NO_BACK = '1'; VICTORY_WC_NO_BACK_MIN_KB = '1024'
     # The program's page-mapping copies kept without Windows views (no heavy scene freezes at scene cuts)
     VICTORY_SOFT_VIEWS = 'copies'
-    # Textures: pool with no blocks made ahead, 16 ms a pass, no catch-up, levels not on demand (sharp)
+    # Textures: pool with no blocks made ahead, 24 ms a pass, no catch-up, levels not on demand (sharp)
     VICTORY_TEXTURE_POOL = '1'; VICTORY_RIPE_BLOCKS = '0'; VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_TEXTURE_CATCHUP = '0'
-    VICTORY_TEXTURE_STAGE_MS = '16'; VICTORY_LEVELS_ON_DEMAND = '0'
+    VICTORY_TEXTURE_STAGE_MS = '24'; VICTORY_LEVELS_ON_DEMAND = '0'
     VICTORY_PRELUDE_UPLOADS = '1'; VICTORY_SHOW_NEW_LATER = '1'; VICTORY_POOL_SMALL = '0'; VICTORY_TABLED_REREAD = '1'
     VICTORY_QUEUE_HOST_TEXTURES = '0'
     # A frame's texture passes within 8 ms together; helpers woken at each submission's start (PR #13)
@@ -71,7 +71,12 @@ $settings = @{
     VICTORY_EARLY_DEPTH = '1'
     # Pipelines the program makes are written down, so `victory warm` can make them ahead
     VICTORY_PIPELINE_BOOK = '1'
+    # A rewritten texture slot keeps what it showed until the new texture is up; the texture queue taken as a
+    # snapshot (with 24 ms passes and, below, memory pressure by the PC's size: 19.9 -> 25.1 fps median at Recommended)
+    VICTORY_KEEP_SHOWN = '2'; VICTORY_QUEUE_SNAPSHOT = '1'
 }
+# More than 16 GB of RAM: memory pressure by the PC's own size (measured with 32 GB; 16 GB keeps the old rule)
+if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB -gt 16.5) { $settings.VICTORY_PRESSURE_RELATIVE = '1' }
 if (-not $SeriesS) {
     if ($Res -eq '1440') { $settings.VICTORY_NATIVE_1440P = '1' }
     elseif ($Res -eq '3440') { $settings.VICTORY_NATIVE_ULTRAWIDE = '1' }

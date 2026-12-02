@@ -1364,7 +1364,7 @@ pub(crate) static PARTLY_CLAMPED: AtomicU64 = AtomicU64::new(0);
 /// (`resource::host_resource`: creation, residency); and making the slots'
 /// views (`mirror`, the placed texture's resource). In the first runs with
 /// the line (2026-11-26 16:52) the first four were a third of the passes'
-/// time. The pass stops at `VICTORY_TEXTURE_STAGE_MS` (16 in
+/// time. The pass stops at `VICTORY_TEXTURE_STAGE_MS` (24 in
 /// the launcher), and in play it ran 18-20 ms a frame for about 20
 /// textures: these say what took the time.
 /// In nanoseconds: in microseconds each call lost what it took below the
