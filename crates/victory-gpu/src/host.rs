@@ -12080,6 +12080,31 @@ impl Meter {
                     crate::descriptor::host::PAST_SHARE[2].load(Ordering::Relaxed),
                 );
             }
+            // Where past the share the title writes (log only).
+            {
+                use crate::descriptor::host::{PAST_BUCKETS, PAST_CHANGED, PAST_TABLES};
+                let parts: Vec<[u64; 4]> =
+                    PAST_BUCKETS.iter().map(|b| [0, 1, 2, 3].map(|i| b[i].swap(0, Ordering::Relaxed))).collect();
+                let low = PAST_CHANGED[0].swap(u64::MAX, Ordering::Relaxed);
+                let high = PAST_CHANGED[1].swap(0, Ordering::Relaxed);
+                let [tables, table_slots] = [0, 1].map(|i| PAST_TABLES[i].swap(0, Ordering::Relaxed));
+                if parts.iter().any(|p| p[0] > 0) || tables > 0 {
+                    let each = parts
+                        .iter()
+                        .map(|p| format!("{:.1}/{:.0}/{:.0}", p[1] as f64 / frames, p[2] as f64 / frames, p[3] as f64 / frames))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    tracing::info!(
+                        "title view slots past the host heap's share, in 16 parts to the heap's end, per frame (pages changed / \
+                         records changed / of them views): {each}; changed slots from {} to {}; tables reaching past the share per \
+                         frame: {:.1}, {:.0} slots",
+                        if high > 0 { low } else { 0 },
+                        high,
+                        tables as f64 / frames,
+                        table_slots as f64 / frames,
+                    );
+                }
+            }
             let [through, left, filled, short] =
                 [0, 1, 2, 3].map(|i| crate::texture::UNLOCKED[i].swap(0, Ordering::Relaxed) as f64 / frames);
             if through + left + filled > 0.0 {

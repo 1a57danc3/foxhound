@@ -647,6 +647,7 @@ pub(crate) fn sync_heaps() {
                 let past_from = first_slot.max(u64::from(mirrored_count));
                 if end_slot > past_from {
                     host::title_slots_past_share(end_slot - past_from, end_slot - 1, mirrored_count);
+                    past_share_page(from, to, start, step, mirrored_count, heap.desc.count, samplers);
                 }
                 if first_slot >= u64::from(mirrored_count) {
                     let past = ((to - start as usize) as u64).div_ceil(step) - first_slot;
@@ -1438,6 +1439,73 @@ fn views_split() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_VIEWS_SPLIT").is_none_or(|v| v != "0"))
 }
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
+
+/// Log only, always: the records of the written page part `[from, to)` of a
+/// title heap at `start` (records of `step` bytes) that lie at or past the
+/// host heap's share `share`, of the heap's `count`, are read and compared
+/// with the marks last seen there ([`host::record_mark`]): counted by part
+/// of the slots past the share ([`host::PAST_BUCKETS`]), with the lowest and
+/// highest changed slot. A page in a part counts once. Marks are kept for
+/// view heaps' slots past the share alone (8 bytes a slot).
+fn past_share_page(from: usize, to: usize, start: u64, step: u64, share: u32, count: u32, samplers: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if samplers || step == 0 || count <= share {
+        return;
+    }
+    static MARKS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+    let (share, count) = (u64::from(share), u64::from(count));
+    let first = ((from as u64).saturating_sub(start)).div_ceil(step).max(share);
+    let end = (((to as u64).saturating_sub(start)) / step).min(count);
+    if first >= end {
+        return;
+    }
+    let mut bytes = vec![0u8; ((end - first) * step) as usize];
+    if !crate::host::read_into((start + first * step) as *const u8, &mut bytes) {
+        return;
+    }
+    let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let span = (count - share) as usize;
+    if marks.len() != span {
+        // A new share (or the first page): marks start again.
+        marks.clear();
+        marks.resize(span, 0);
+    }
+    let mut parts = [[0u64; 3]; host::PAST_PARTS];
+    let mut touched = [false; host::PAST_PARTS];
+    let (mut low, mut high) = (u64::MAX, 0u64);
+    for (k, record) in bytes.chunks_exact(step as usize).enumerate() {
+        let slot = first + k as u64;
+        let part = host::past_part(slot, share, count);
+        touched[part] = true;
+        let mark = host::record_mark(record);
+        let Some(last) = marks.get_mut((slot - share) as usize) else {
+            continue;
+        };
+        if *last == mark {
+            continue;
+        }
+        *last = mark;
+        parts[part][0] = 1;
+        parts[part][1] += 1;
+        if record.get(..4).is_some_and(|w| w == VIEW_TAG.to_le_bytes()) {
+            parts[part][2] += 1;
+        }
+        low = low.min(slot);
+        high = high.max(slot);
+    }
+    drop(marks);
+    for (part, counts) in parts.iter().enumerate() {
+        let bucket = &host::PAST_BUCKETS[part];
+        bucket[0].fetch_add(u64::from(touched[part]), Relaxed);
+        bucket[1].fetch_add(counts[0], Relaxed);
+        bucket[2].fetch_add(counts[1], Relaxed);
+        bucket[3].fetch_add(counts[2], Relaxed);
+    }
+    if high > 0 {
+        host::PAST_CHANGED[0].fetch_min(low, Relaxed);
+        host::PAST_CHANGED[1].fetch_max(high, Relaxed);
+    }
+}
 
 /// A record is the tag and two words, `i` and `generation` (the host keeps
 /// them as one 64-bit key per slot). The top two bits of `generation` say

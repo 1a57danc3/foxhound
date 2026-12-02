@@ -5697,6 +5697,13 @@ impl State {
             // The title's own slots of this table: what the draw reads of
             // them it brings up to date here, in the dynamic slots.
             let title_first = heap.index(table).filter(|first| first + n <= host.count());
+            // Log only: a table that reaches past the host heap's share.
+            if let Some(at) = heap.index(table)
+                && at + n > host.count()
+            {
+                crate::descriptor::host::PAST_TABLES[0].fetch_add(1, Ordering::Relaxed);
+                crate::descriptor::host::PAST_TABLES[1].fetch_add(u64::from(n), Ordering::Relaxed);
+            }
             // They are such a table's, whatever they hold. (Of a big one,
             // which may lie over slots shaders pick by index, only the ones
             // the shader names.)

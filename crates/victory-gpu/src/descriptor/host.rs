@@ -7280,6 +7280,46 @@ pub(crate) fn title_slots_past_share(n: u64, highest: u64, share: u32) {
     });
 }
 
+/// Buckets of [`PAST_BUCKETS`]: the title slots from the host heap's share
+/// to the title heap's end, in 16 equal parts.
+pub(crate) const PAST_PARTS: usize = 16;
+
+/// Since the last frame-rate line, by part of the title slots past the
+/// share ([`past_part`]): `[pages written, pages with a changed record,
+/// records changed, of them views]`. Log only, always counted: where past
+/// the share the title really writes (a region low and one at the top, or
+/// all of it), before any remedy is chosen.
+pub(crate) static PAST_BUCKETS: [[std::sync::atomic::AtomicU64; 4]; PAST_PARTS] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 4] }; PAST_PARTS];
+
+/// Since the last frame-rate line: the lowest and the highest title slot past
+/// the share whose record changed (`u64::MAX`, 0: none).
+pub(crate) static PAST_CHANGED: [std::sync::atomic::AtomicU64; 2] =
+    [std::sync::atomic::AtomicU64::new(u64::MAX), std::sync::atomic::AtomicU64::new(0)];
+
+/// Since the last frame-rate line: draws' and dispatches' descriptor tables
+/// of title slots that reach past the share, and their slots (the table is
+/// made in our per-draw slots from title memory all the same; what a shader
+/// picks by index there it does not get).
+pub(crate) static PAST_TABLES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// The part of [`PAST_BUCKETS`] title slot `slot` lies in, of the slots
+/// `[share, end)`.
+pub(crate) fn past_part(slot: u64, share: u64, end: u64) -> usize {
+    let span = end.saturating_sub(share).max(1);
+    ((slot.saturating_sub(share) * PAST_PARTS as u64 / span) as usize).min(PAST_PARTS - 1)
+}
+
+/// A record's mark for [`PAST_BUCKETS`]: 0 for a record of zeros, so a
+/// record never seen and one of zeros are alike.
+pub(crate) fn record_mark(record: &[u8]) -> u64 {
+    record.chunks(8).enumerate().fold(0u64, |mark, (k, word)| {
+        let mut w = [0u8; 8];
+        w[..word.len()].copy_from_slice(word);
+        mark ^ u64::from_le_bytes(w).rotate_left(17 * k as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    })
+}
+
 /// `n` title view slots written wholly past the host heap's share, the
 /// highest `highest` ([`ages`]).
 pub(crate) fn texture_slots_past_share(n: u64, highest: u64) {
@@ -9795,6 +9835,24 @@ mod zero_alloc_tests {
     /// from a dead record but written again (another record) before its lock was taken is left
     /// as it is; one still made from the dead record is made null; one whose record is alive is
     /// not.
+    /// The parts of the slots past the share cover them all, the last slot in the last part,
+    /// and a record of zeros has the mark of one never seen.
+    #[test]
+    fn past_share_parts_and_marks() {
+        assert_eq!(past_part(606_783, 606_783, 1_245_184), 0);
+        assert_eq!(past_part(1_245_183, 606_783, 1_245_184), PAST_PARTS - 1);
+        assert_eq!(past_part(9, 10, 20), 0, "under the share: the first part");
+        assert_eq!(past_part(99, 10, 20), PAST_PARTS - 1, "past the end: the last part");
+        assert_eq!(past_part(5, 5, 5), 0, "no slots past the share");
+        assert_eq!(record_mark(&[0; 32]), 0);
+        let mut a = [0u8; 32];
+        a[0] = 1;
+        let mut b = [0u8; 32];
+        b[8] = 1;
+        assert_ne!(record_mark(&a), 0);
+        assert_ne!(record_mark(&a), record_mark(&b), "the same word in another place is another mark");
+    }
+
     #[test]
     fn a_stale_slot_written_again_keeps_the_new_write() {
         let dead = 7u64 << 32 | 42;
