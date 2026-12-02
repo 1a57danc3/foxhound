@@ -3443,7 +3443,7 @@ fn guard_keeps_whole() -> bool {
 
 /// Whether the `seen`-th range (from 0) is one [`gpu_ro_guard`] keeps whole.
 fn guard_picks(seen: u64) -> bool {
-    seen % GUARD_EVERY == 0
+    seen.is_multiple_of(GUARD_EVERY)
 }
 
 /// Bytes shaders were declared to write that [`gpu_ro_skip`] left out, since
