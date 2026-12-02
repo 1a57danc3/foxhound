@@ -833,3 +833,42 @@ fn a_structure_that_returns_triangle_ids_is_refused_by_name() {
         other => panic!("{:?}", other.map(|_| ())),
     }
 }
+
+/// The shadow-ray answer from the hardware query (`VICTORY_HW_RT_LIFT=shadows`), as the emitted
+/// code computes it.
+#[test]
+fn a_shadow_rays_node_test_answers_from_the_hardware_query_or_as_the_stand_in() {
+    use super::lower::intersect::lift_answer;
+    let (stand_in_t, query_t) = (7.5f32.to_bits(), 3.25f32.to_bits());
+    let found = [1.0f32, 0.25, 0.25].map(f32::to_bits);
+    let miss = bvh::MISS.map(f32::to_bits);
+    // A box: one child, the synthetic triangle, where the query hit or could not be asked.
+    assert_eq!(lift_answer(true, false, true, true, query_t, stand_in_t)[0], super::lower::intersect::OCCLUDER_FOR_TESTS);
+    assert_eq!(lift_answer(true, false, false, false, query_t, stand_in_t)[0], super::lower::intersect::OCCLUDER_FOR_TESTS);
+    // The query missed: no children, so the walk ends with no hit.
+    assert_eq!(lift_answer(true, false, true, false, query_t, stand_in_t), [bvh::NONE; 4]);
+    // The triangle: the query's distance, or a miss; the stand-in's where not asked.
+    assert_eq!(lift_answer(false, true, true, true, query_t, stand_in_t), [query_t, found[0], found[1], found[2]]);
+    assert_eq!(lift_answer(false, true, true, false, query_t, stand_in_t), miss);
+    assert_eq!(lift_answer(false, true, false, false, query_t, stand_in_t), [stand_in_t, found[0], found[1], found[2]]);
+    // Instances and procedural nodes miss, asked or not.
+    assert_eq!(lift_answer(false, false, true, true, query_t, stand_in_t), miss);
+}
+
+/// A shadow-ray program over title memory traces with the hardware query when the lift is on (it
+/// declares the top level's slot); off, or over a buffer of the table, it does not.
+#[test]
+fn a_shadow_ray_program_declares_the_query_only_with_the_lift() {
+    use super::lower::intersect::{LIFT_TEST, OCCLUSION};
+    let lowered = |lift: bool, descriptor: Descriptor| {
+        OCCLUSION.set(true);
+        LIFT_TEST.set(Some(lift));
+        let shader = build(true, descriptor).expect("lowers");
+        OCCLUSION.set(false);
+        LIFT_TEST.set(None);
+        shader.0.root_srvs.contains(&super::SLOT_RT_STRUCTURE)
+    };
+    assert!(lowered(true, WHOLE), "lifted: the top level's slot declared");
+    assert!(!lowered(false, WHOLE), "not lifted: the stand-in alone");
+    assert!(!lowered(true, Descriptor::Table), "a buffer of the table: the stand-in alone");
+}

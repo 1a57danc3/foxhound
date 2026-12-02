@@ -28,7 +28,55 @@
 
 use super::{Attr, Bin, Fields, Inst, Lower, Operand, Reg, Term, V, Why, flags, pred};
 use crate::bvh;
+use crate::native::RootType;
 use crate::resource::BvhNodes;
+
+/// Whether the shadow-ray programs' node tests answer from the hardware query
+/// (`VICTORY_HW_RT=1` with `VICTORY_HW_RT_LIFT=shadows`; off): the virtual
+/// one-node walk ([`Lower::lift_query`]). Part of the translation: the shader
+/// cache keys on both.
+fn lift_shadows() -> bool {
+    #[cfg(test)]
+    if let Some(on) = LIFT_TEST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_HW_RT").is_some_and(|v| v == "1")
+            && std::env::var("VICTORY_HW_RT_LIFT").is_ok_and(|v| v.trim() == "shadows")
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's [`lift_shadows`], for its thread only.
+    pub(in crate::emit) static LIFT_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// A shadow-ray program's node-test answer ([`Lower::lift_query`]'s rule, for the tests and as
+/// what the emitted code computes): for a box (`is_box`) one child, the synthetic triangle
+/// ([`OCCLUDER`]), or none where the hardware query missed; for a triangle the query's hit (its
+/// distance `query_t` as float bits, then 1, 0.25, 0.25: the documented numerator form with
+/// denominator 1) or a miss; where the query could not be asked (`asked` false: no structure
+/// bound, or not the walk's), the stand-in's answer (`stand_in_t`: a hit just short of the ray's
+/// end). Instances and procedural nodes miss.
+pub(in crate::emit) fn lift_answer(is_box: bool, is_triangle: bool, asked: bool, hit: bool, query_t: u32, stand_in_t: u32) -> [u32; 4] {
+    let miss = bvh::MISS.map(f32::to_bits);
+    let none = bvh::NONE;
+    let found = [1.0f32, 0.25, 0.25].map(f32::to_bits);
+    if is_box {
+        let child = if !asked || hit { OCCLUDER } else { none };
+        return [child, none, none, none];
+    }
+    if !is_triangle {
+        return miss;
+    }
+    match (asked, hit) {
+        (false, _) => [stand_in_t, found[0], found[1], found[2]],
+        (true, true) => [query_t, found[0], found[1], found[2]],
+        (true, false) => miss,
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -102,6 +150,13 @@ pub(in crate::emit) fn structures_built() -> bool {
 /// built ([`OCCLUSION`]): a triangle (kind 0) one node past the structure's start, and not 0,
 /// which the title's walk takes for "no hit".
 const OCCLUDER: u32 = 8;
+
+/// [`OCCLUDER`], for the tests.
+#[cfg(test)]
+pub(in crate::emit) const OCCLUDER_FOR_TESTS: u32 = OCCLUDER;
+
+/// `RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH`: a shadow ray needs any hit, not the nearest.
+const RAY_FLAG_ACCEPT_FIRST_HIT: u32 = 0x4;
 
 /// Where along the ray the stand-in triangle is hit: just short of the ray's end, so past its
 /// start, and never at infinity.
@@ -220,11 +275,28 @@ impl<'a> Lower<'a> {
             let t = self.as_int(t);
             let hit = [1.0f32, 0.25, 0.25].map(|f| self.s.m.i32(f.to_bits()));
             let none = self.s.m.i32(bvh::NONE);
-            let boxes = [self.s.m.i32(OCCLUDER), none, none, none];
-            let triangle = [t, hit[0], hit[1], hit[2]];
+            let occluder = self.s.m.i32(OCCLUDER);
+            let mut boxes = [occluder, none, none, none];
+            let mut triangle = [t, hit[0], hit[1], hit[2]];
+            let miss: [V; 4] = std::array::from_fn(|k| self.s.m.i32(bvh::MISS[k].to_bits()));
+            // With the hardware query (`lift_shadows`): its answer where it could be asked, the
+            // stand-in's where not (`lift_answer`).
+            if matches!(nodes, BvhNodes::Memory { .. })
+                && lift_shadows()
+                && let Some((asked, found, query_t)) = self.lift_query(inst, rsrc, &ray, guard)?
+            {
+                let c = self.cur;
+                let child = self.s.m.select(c, found, occluder, none);
+                boxes[0] = self.s.m.select(c, asked, child, occluder);
+                let query_hit = [query_t, hit[0], hit[1], hit[2]];
+                for k in 0..4 {
+                    let answered = self.s.m.select(c, found, query_hit[k], miss[k]);
+                    triangle[k] = self.s.m.select(c, asked, answered, triangle[k]);
+                }
+            }
+            let c = self.cur;
             for k in 0..4 {
-                let miss = self.s.m.i32(bvh::MISS[k].to_bits());
-                let leaf = self.s.m.select(c, is_triangle, triangle[k], miss);
+                let leaf = self.s.m.select(c, is_triangle, triangle[k], miss[k]);
                 let r = self.s.m.select(c, is_box, boxes[k], leaf);
                 self.write(inst, Reg::V(dst + k as u8), r, guard);
             }
@@ -354,6 +426,63 @@ impl<'a> Lower<'a> {
         let (iu, add, one) = (self.s.m.undef(i32t), self.s.m.i32(0), self.s.m.i32(1));
         self.s.op(c, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[faults, add, byte, iu, iu, one]);
         self.end_guarded(at, &[]);
+    }
+
+    /// The hardware query for a shadow-ray program's node test (the virtual one-node walk): the
+    /// ray of the test's own operands, traced against the top level the host bound at
+    /// [`crate::emit::SLOT_RT_STRUCTURE`], but only where that top level is the one the walk names
+    /// (its console address, the host value `USER_RT_TOP`, not 0 and equal to the base address in
+    /// the test's descriptor) and for the lanes that run. Its answer: whether it was asked,
+    /// whether it hit (an `i1` each), and the hit's distance as `i32` bits. Starts in the current
+    /// block and leaves `self.cur` at the block after it. `None`: the descriptor is not in SGPRs
+    /// (the stand-in answers alone).
+    fn lift_query(&mut self, inst: &Inst, rsrc: &Operand, ray: &Ray, guard: Option<V>) -> Result<Option<(V, V, V)>, Why> {
+        use crate::emit::rayquery;
+        let Operand::Scalar { code, .. } = *rsrc else {
+            return Ok(None);
+        };
+        let mut words = Vec::with_capacity(2);
+        for k in 0..2u8 {
+            let v = inst.read(Reg::S(code + k)).ok_or("an unread operand")?;
+            words.push(self.i32_of(v)?);
+        }
+        // The walk's structure: (word0 | (word1 & 0xff) << 32) << 8, as two halves.
+        let host_lo = self.host_word(RootType::Other(crate::emit::USER_RT_TOP), 0, 0);
+        let host_hi = self.host_word(RootType::Other(crate::emit::USER_RT_TOP + 1), 0, 0);
+        let c = self.cur;
+        let (k8, k24, kff) = (self.s.m.i32(8), self.s.m.i32(24), self.s.m.i32(0xff));
+        let base_lo = self.s.m.bin(c, Bin::Shl, words[0], k8);
+        let top = self.s.m.bin(c, Bin::And, words[1], kff);
+        let top = self.s.m.bin(c, Bin::Shl, top, k8);
+        let carried = self.s.m.bin(c, Bin::LShr, words[0], k24);
+        let base_hi = self.s.m.bin(c, Bin::Or, top, carried);
+        let zero = self.s.m.i32(0);
+        let any = self.s.m.bin(c, Bin::Or, host_lo, host_hi);
+        let bound = self.s.m.cmp(c, pred::NE, any, zero);
+        let same_lo = self.s.m.cmp(c, pred::EQ, host_lo, base_lo);
+        let same_hi = self.s.m.cmp(c, pred::EQ, host_hi, base_hi);
+        let same = self.s.m.bin(c, Bin::And, same_lo, same_hi);
+        // (f6's guard: never a trace without a structure bound for this walk.)
+        let asked = self.s.m.bin(c, Bin::And, bound, same);
+        let run = match guard {
+            Some(g) => self.s.m.bin(c, Bin::And, asked, g),
+            None => asked,
+        };
+        let at = self.begin_guarded(Some(run));
+        let structure = rayquery::structure(&mut self.s);
+        let (t_min, flags, mask) = (self.s.m.f32(0.0f32.to_bits()), self.s.m.i32(RAY_FLAG_ACCEPT_FIRST_HIT), self.s.m.i32(0xff));
+        let query_ray = rayquery::Ray { origin: ray.origin, t_min, direction: ray.direction, t_max: ray.extent, flags, mask };
+        let q = rayquery::emit(&mut self.s, self.cur, structure, &query_ray);
+        self.cur = q.exit;
+        let t_bits = self.as_int(q.t);
+        let none = self.s.m.i32(rayquery::COMMITTED_NOTHING);
+        let [status, query_t] = self.end_guarded(at, &[(q.status, none), (t_bits, zero)])[..] else {
+            unreachable!("two values in, two out")
+        };
+        let c = self.cur;
+        let triangle = self.s.m.i32(rayquery::COMMITTED_TRIANGLE);
+        let found = self.s.m.cmp(c, pred::EQ, status, triangle);
+        Ok(Some((asked, found, query_t)))
     }
 
     /// Title memory at `low`/`high` for a node's bytes: the raw view of the

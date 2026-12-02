@@ -569,6 +569,16 @@ pub(crate) fn bind_latest(list: &crate::host::HostList) -> Option<(u64, u64)> {
     bind_top(list, console).map(|gpu| (console, gpu))
 }
 
+/// Dispatches of programs that trace with the hardware query (their node tests answered by it,
+/// `VICTORY_HW_RT_LIFT=shadows`): with a top level bound, and without one (their walks answer as
+/// the stand-in does). For the five-second line, since the last.
+static LIFTED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// A dispatch of a program that traces with the hardware query, with a top level bound or not.
+pub(crate) fn note_lifted(bound: bool) {
+    LIFTED[usize::from(!bound)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Bottom levels evicted since the start (for the five-second line).
 static EVICTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1080,6 +1090,7 @@ mod rec {
             // (skinned vertices), or the structure it rebuilds in place may still be read.
             let before = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
             list.list.ResourceBarrier(&[before]);
+            crate::host::prof::mark(list, crate::host::prof::HW_RT_BUILDS, 0, String::new);
             cmd.BuildRaytracingAccelerationStructure(&desc, None);
             // A barrier after it: a top level built later, or a query, reads it (rule e).
             let barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
@@ -1136,6 +1147,7 @@ mod rec {
         unsafe {
             let barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
             list.list.ResourceBarrier(std::slice::from_ref(&barrier));
+            crate::host::prof::mark(list, crate::host::prof::HW_RT_BUILDS, 0, String::new);
             cmd.BuildRaytracingAccelerationStructure(&desc, None);
             list.list.ResourceBarrier(&[barrier]);
         }
@@ -1214,7 +1226,8 @@ pub(crate) fn line() {
     let mut last = LAST_SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let d: [u64; 5] = std::array::from_fn(|i| now[i] - last[i]);
     *last = now;
-    if d.iter().all(|&n| n == 0) && waiting == 0 {
+    let lifted = LIFTED.each_ref().map(|n| n.swap(0, std::sync::atomic::Ordering::Relaxed));
+    if d.iter().all(|&n| n == 0) && waiting == 0 && lifted == [0, 0] {
         return;
     }
     tracing::info!(
@@ -1228,6 +1241,8 @@ pub(crate) fn line() {
         held_mb = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() >> 20,
         scratch_mb = scratch_mb(),
         budget_mb = budget_bytes() >> 20,
+        traced_dispatches = lifted[0],
+        traced_without_top = lifted[1],
         "hardware ray tracing: the builder library's calls since the last line"
     );
 }

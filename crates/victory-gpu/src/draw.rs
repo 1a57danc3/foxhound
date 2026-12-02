@@ -2558,7 +2558,9 @@ impl State {
             // A lifted inline query's top level: chosen and bound once for the dispatch, so the host
             // value the program compares with (`USER_RT_TOP`) and the structure at its slot agree.
             let rt_top = if t.host.root_srvs.contains(&victory_shader::emit::SLOT_RT_STRUCTURE) {
-                crate::hwrt::bind_latest(list)
+                let top = crate::hwrt::bind_latest(list);
+                crate::hwrt::note_lifted(top.is_some());
+                top
             } else {
                 None
             };

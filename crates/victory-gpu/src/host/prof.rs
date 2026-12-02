@@ -77,7 +77,9 @@ pub(crate) const OWN_SEND: u8 = 14;
 pub(crate) const OWN_COMPARE: u8 = 15;
 /// Ours, lists of their own: fetches of what shaders wrote.
 pub(crate) const OWN_FETCH: u8 = 16;
-const KINDS: usize = 17;
+/// Ours: host ray-tracing structures built or refitted in a title's list (`crate::hwrt`).
+pub(crate) const HW_RT_BUILDS: u8 = 17;
+const KINDS: usize = 18;
 const NAMES: [&str; KINDS] = [
     "end",
     "draws",
@@ -96,6 +98,7 @@ const NAMES: [&str; KINDS] = [
     "ours: sends up (own lists)",
     "ours: compares (own lists)",
     "ours: fetches (own lists)",
+    "ours: hardware ray-tracing builds",
 ];
 
 /// Stamps per chunk, and chunks in the heap (8 MiB of heap and read-back).

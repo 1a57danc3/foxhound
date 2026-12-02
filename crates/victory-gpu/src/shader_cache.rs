@@ -108,6 +108,10 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_BUILDER",
             // The census adds node-kind counts to node tests (`intersect.rs` census_kind).
             "VICTORY_HW_RT_CENSUS",
+            // The shadow-ray programs' node tests answered by the hardware query (`intersect.rs`
+            // lift_shadows: both switches together).
+            "VICTORY_HW_RT",
+            "VICTORY_HW_RT_LIFT",
             // Whether an image descriptor's synthesized words tell a null view from a bound one.
             "VICTORY_NULL_VIEW",
             // Whether loops whose trip count the program fixes run past the stage's cap.
