@@ -755,12 +755,17 @@ impl Shader {
                         dxil_kind: 11,
                     });
                 }
-                // A lifted query's top level: an SRV of kind 16 (RTAccelerationStructure).
+                // A lifted query's top level: an SRV of kind 16 (RTAccelerationStructure). The
+                // validator wants a component type of every SRV that is not a raw or structured
+                // buffer ("Invalid resource return type" without one): the extended properties name
+                // it, tag 0 (the typed element type) with 4 (i32), as compilers give this kind.
                 if let Some((slot, _)) = self.rt_structure {
                     let ty = self.m.named_struct("struct.RaytracingAccelerationStructure", vec![self.t.i32]);
                     let p = self.m.ptr(ty);
                     let u = self.m.undef(p);
                     let n = list.len() as u32;
+                    let element = vec![Some(i32c(&mut self, 0)), Some(i32c(&mut self, 4))];
+                    let element = self.m.md_node(element);
                     let ops = vec![
                         Some(i32c(&mut self, n)),
                         Some(self.m.md_value(u)),
@@ -770,7 +775,7 @@ impl Shader {
                         Some(i32c(&mut self, 1)),
                         Some(i32c(&mut self, 16)),
                         Some(i32c(&mut self, 0)),
-                        None,
+                        Some(element),
                     ];
                     list.push(Some(self.m.md_node(ops)));
                     bindings.push(Binding { kind: 4, space: ROOT_CBV_SPACE, register: u32::from(slot), dxil_kind: 16 });

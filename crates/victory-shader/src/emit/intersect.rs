@@ -61,6 +61,7 @@ thread_local! {
 /// The query runs at boxes only, once a walk. Where it could not be asked (`asked` false: no
 /// structure bound, or not the walk's) the box answers as the stand-in. Instances and procedural
 /// nodes miss.
+#[cfg(test)]
 pub(in crate::emit) fn lift_answer(is_box: bool, is_triangle: bool, asked: bool, hit: bool, stand_in_t: u32) -> [u32; 4] {
     let miss = bvh::MISS.map(f32::to_bits);
     let none = bvh::NONE;
