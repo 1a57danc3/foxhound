@@ -5504,6 +5504,19 @@ impl HostHeap {
         slot: (u32, u64, u32),
     ) -> Option<ID3D12Resource> {
         let (index, gpu, size) = slot;
+        // A title slot made a constant view is made from no view record any
+        // more: its record key goes (and the quick one), so a later mirror of
+        // a record there makes it again, and the sweep of stale slots never
+        // takes it for a dead record's ([`release_stale_slots_on`]: then under
+        // the slot's lock, as the record writes are).
+        let title = index < self.mirrored();
+        let _made = (title && release_stale_slots_on()).then(|| self.made.lock(index));
+        if title {
+            self.made.set(index, 0);
+            if let Some(q) = self.quick.get(index as usize) {
+                q.store(0, std::sync::atomic::Ordering::Release);
+            }
+        }
         let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
             BufferLocation: gpu,
             SizeInBytes: constant_bytes(size),
@@ -9792,6 +9805,9 @@ mod zero_alloc_tests {
         assert!(!stale_release(dead, dead, true), "the record is alive after all: kept");
         assert!(!stale_release(0, 0, false), "never made from a record");
         assert!(!stale_release(42, 42, false), "a key with no generation is not a view record");
+        // Made from a record, then written as a constant view (its key cleared), then the record
+        // dies: the sweep leaves the constant view alone.
+        assert!(!stale_release(dead, 0, false), "a constant view written over a dead record's slot is kept");
     }
 
     #[test]
