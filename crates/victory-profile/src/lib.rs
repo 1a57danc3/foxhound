@@ -134,7 +134,8 @@ pub struct CodePatch {
 /// `output_width` and `output_height` (the display mode), `scanout_bytes`
 /// (the scanout buffers' reservation for that mode), `scene_scale` (the
 /// scene's scale of the output), `upscaler_mode` and `upscaler_scale` (the
-/// FidelityFX quality mode and its scale).
+/// FidelityFX quality mode and its scale), `max_step` (the longest step the
+/// program's timers take, in seconds).
 pub const VALUES: &[(&str, Width)] = &[
     ("rate", Width::U32),
     ("sim_rate", Width::U32),
@@ -144,6 +145,7 @@ pub const VALUES: &[(&str, Width)] = &[
     ("scene_scale", Width::F32),
     ("upscaler_mode", Width::U8),
     ("upscaler_scale", Width::F32),
+    ("max_step", Width::F32),
 ];
 
 /// How a template value is written (little-endian).

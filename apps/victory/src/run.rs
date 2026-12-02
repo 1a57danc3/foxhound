@@ -565,6 +565,30 @@ pub fn run(
             (None, _) => println!("frame rate: our clock {ms} ms; the title's own rate left as it is"),
         }
     }
+    // Game speed at low frame rates (VICTORY_MAX_STEP_MS, 250 by default;
+    // `off` keeps the title's own limit): with a title profile that has a
+    // `max_step` group, the longest step the title's timers take.
+    #[cfg(windows)]
+    if execute {
+        let step = victory_loader::frame_rate::asked_max_step();
+        match (step, victory_profile::get().filter(|p| p.has_group("max_step"))) {
+            (Some(s), Some(p)) => {
+                let size = image.info().size_of_image as usize;
+                let values = victory_profile::Values::default().f32("max_step", s);
+                // SAFETY: the image stays mapped and nothing of it has run yet.
+                match unsafe { victory_loader::patch_groups::apply_mapped(p, "max_step", &values, image.base(), size) } {
+                    Ok(written) => println!(
+                        "game speed: the title's longest timer step {:.0} ms ({written} bytes of the profile's max_step group written); full speed down to {:.1} fps",
+                        s * 1000.0,
+                        1.0 / s
+                    ),
+                    Err(e) => println!("game speed: the title's own longest timer step ({e})"),
+                }
+            }
+            (Some(_), None) => println!("game speed: the title's own longest timer step (changing it needs a title profile with a max_step group)"),
+            (None, _) => println!("game speed: the title's own longest timer step (VICTORY_MAX_STEP_MS)"),
+        }
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());

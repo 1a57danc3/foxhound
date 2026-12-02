@@ -116,8 +116,9 @@ A patch's `replace` is a template. Each value is written little-endian, and only
 | `scene_scale` | f32 | the scene's scale of the output |
 | `upscaler_mode` | u8 | the FidelityFX quality mode (0 native AA to 4 ultra performance) |
 | `upscaler_scale` | f32 | that mode's scale |
+| `max_step` | f32 | the longest step the program's timers take, in seconds (`VICTORY_MAX_STEP_MS`, 250 ms by default) |
 
-The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`VICTORY_NATIVE_1440P`, `VICTORY_NATIVE_ULTRAWIDE`, `VICTORY_RENDER_1080P`), with `interface_canvas` beside them for a 16:9 output smaller than 3840x2160 (see below), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `VICTORY_FSR_PATH`), and `frame_rate` for a frame rate. A group is applied all or nothing. Every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group, not the profile. A width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once.
+The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`VICTORY_NATIVE_1440P`, `VICTORY_NATIVE_ULTRAWIDE`, `VICTORY_RENDER_1080P`), with `interface_canvas` beside them for a 16:9 output smaller than 3840x2160 (see below), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `VICTORY_FSR_PATH`), `frame_rate` for a frame rate, and `max_step` for the game speed at low frame rates (unless `VICTORY_MAX_STEP_MS=off`). A group is applied all or nothing. Every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group, not the profile. A width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once.
 
 ### The interface canvas
 
