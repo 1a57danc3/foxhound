@@ -401,8 +401,8 @@ static FG_FRAMES_ASKED: AtomicU32 = AtomicU32::new(0);
 /// Frame generation is to be switched on again with more generated frames:
 /// when it was switched on, the most it could make was not known yet
 /// (`slDLSSGGetState` said 1 before the feature had run), and a later state
-/// says more, up to what `VICTORY_FRAMEGEN_FRAMES` asks. Without this, 3x or
-/// 4x picked in the launcher while frame generation had been off gave 2x
+/// says more, up to what `VICTORY_FRAMEGEN_FRAMES` asks. Without this, 3x to
+/// 6x picked in the launcher while frame generation had been off gave 2x
 /// (user report, 2026-11-28: it only applied when chosen with the game open
 /// and restarted).
 static FG_RAISE: AtomicBool = AtomicBool::new(false);
@@ -416,15 +416,16 @@ static SUBRECT_TAGGED: AtomicBool = AtomicBool::new(false);
 static FG_COLOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Frames shown for each rendered one with frame generation
-/// (`VICTORY_FRAMEGEN_FRAMES`, 2 to 4; 2 when unset): 3 and 4 are DLSS
+/// (`VICTORY_FRAMEGEN_FRAMES`, 2 to 6; 2 when unset): 3 to 6 are DLSS
 /// Multi Frame Generation, which RTX 50 cards offer. Asked for as frames to
-/// generate (one less), and no more than frame generation says it can.
+/// generate (one less), and no more than frame generation says it can (on a
+/// card or driver that reports fewer, that many).
 fn frames_to_generate(most: u32) -> u32 {
     static SHOWN: OnceLock<u32> = OnceLock::new();
     let shown = *SHOWN.get_or_init(|| {
         let shown = std::env::var("VICTORY_FRAMEGEN_FRAMES").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(2);
-        if !(2..=4).contains(&shown) {
-            tracing::warn!(shown, "VICTORY_FRAMEGEN_FRAMES: 2, 3 or 4 frames shown for each rendered one; 2 is taken");
+        if !(2..=6).contains(&shown) {
+            tracing::warn!(shown, "VICTORY_FRAMEGEN_FRAMES: 2 to 6 frames shown for each rendered one; 2 is taken");
             return 2;
         }
         shown

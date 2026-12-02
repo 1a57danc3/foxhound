@@ -107,7 +107,7 @@ others follow the button's rules and testers' reports (see [docs/status.md](docs
 - **FSR upscaling** (any card, `fidelityfx` folder set): AMD's PC upscaler in the same place, **used only when DLSS
   is off**. "FSR" takes FSR 4 where the driver offers it (Radeon RX 9000 with a current driver), else FSR 3.1;
   "FSR 3.1" always takes 3.1.
-- **DLSS frame generation:** RTX 40 or later, with DLSS on. 3x and 4x on RTX 50 cards (untested here). About 0.5 to
+- **DLSS frame generation:** RTX 40 or later, with DLSS on. 3x to 6x on RTX 50 cards (untested here). About 0.5 to
   1.4 GB more video memory.
 - **FSR frame generation (2x):** any card, but it **needs an upscaler of ours: DLSS (not DLAA) or FSR upscaling.**
   Without one the program runs its own upscaler beside frame generation, which stopped on its own check in tests, so

@@ -5,10 +5,11 @@
 * **DLSS Frame Generation** (launcher: Frame Generation On) needs DLSS on, NVIDIA's
   Streamline folder, and a card whose driver reports DLSS-G: RTX 40 and RTX 50. It shows
   one generated frame for each rendered one (2x).
-* **DLSS Multi Frame Generation** (launcher: 3x or 4x) is the same with two or three
+* **DLSS Multi Frame Generation** (launcher: 3x to 6x) is the same with two to five
   generated frames; only RTX 50 cards report it. The launcher passes
-  `VICTORY_FRAMEGEN_FRAMES=3` or `4`, and the layer asks Streamline for no more than the
-  card reports (`num_frames_to_generate_max`); on any other card 3x and 4x become 2x.
+  `VICTORY_FRAMEGEN_FRAMES=3` to `6`, and the layer asks Streamline for no more than the
+  card reports (`num_frames_to_generate_max`); on any other card they become 2x, and on a
+  card or driver that reports fewer, that many.
 * **FSR 3 frame generation** (launcher: AMD FSR 3) runs on any card, with AMD's FidelityFX
   DLLs in a `fidelityfx` folder beside `victory.exe`.
 * On RTX 20 and RTX 30 cards Streamline reports no DLSS Frame Generation, so the layer

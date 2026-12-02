@@ -88,7 +88,7 @@ measurements. In short, since the first public build:
   runs used, with the run's own switches; the last whole picture stays while a new scene's pipelines compile
   (`VICTORY_FIRST_HOLD`); pipeline names hashed with fewer copies (PR #22, by Jineggegg); the shader cache's key
   includes the switches that change a translation (PR #25, by tv7).
-- **DLSS:** DLSS and Frame Generation on the Series S profile, Multi Frame Generation 3x / 4x on RTX 50 cards
+- **DLSS:** DLSS and Frame Generation on the Series S profile, Multi Frame Generation 3x to 6x on RTX 50 cards
   (untested here), latency markers at the program's frame start and end; DLSS works when the NVIDIA app overrides its
   mode (issue #10); the card with the most memory of its own is used everywhere (`VICTORY_ADAPTER`, issue #14).
 - **Audio:** the console audio DSP's mono 1024-frame convolutions are computed (port of Yve's work in
