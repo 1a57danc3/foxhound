@@ -17,7 +17,7 @@
 //!   BAR (`D3D12_HEAP_TYPE_GPU_UPLOAD`), as `Host::mapped_card_buffer`. The
 //!   CPU should only write it: a read crosses the bus a few bytes at a time.
 //!
-//! Each kind keeps a list of heaps of 64 MiB (1024 tiles) that hold only
+//! Each kind keeps a list of heaps of 64 MiB (1024 tiles; [`heap_tiles`]) that hold only
 //! buffers, with a bit a tile for the free ones. One placed buffer lies
 //! over each whole heap and is mapped once: the CPU writes a tile through
 //! it ([`Tile::cpu`]), the card reads the tile through the reserved buffer
@@ -65,14 +65,40 @@ use crate::host::host;
 /// The card's tile, and a page of a tiled window: 64 KiB.
 pub(crate) const TILE: u64 = 64 << 10;
 
-/// Tiles in one heap of a pool (64 MiB).
-const HEAP_TILES: u32 = 1024;
-
-/// The bytes of one heap of a pool.
-const HEAP_BYTES: u64 = HEAP_TILES as u64 * TILE;
+/// Tiles in the largest heap of a pool (64 MiB): the size of a heap's bitmaps.
+const MOST_TILES: u32 = 1024;
 
 /// Words of a heap's bitmaps (a bit a tile).
-const WORDS: usize = HEAP_TILES as usize / 64;
+const WORDS: usize = MOST_TILES as usize / 64;
+
+/// Tiles in one heap of a pool: `VICTORY_TILE_HEAP_MB` (64 by default; held
+/// to 4..=64 and rounded down to a multiple of 4, so a heap's tiles fill
+/// whole words of its bitmaps). Smaller heaps empty, and are given back,
+/// sooner when windows go, at the cost of more heaps and more calls that
+/// make them. After an observation of the XCL project (given back on
+/// unload, against big heaps that stay); our implementation. Read once.
+fn heap_tiles() -> u32 {
+    static TILES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *TILES.get_or_init(|| {
+        let mb = std::env::var("VICTORY_TILE_HEAP_MB").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(64).clamp(4, 64) / 4 * 4;
+        if mb != 64 {
+            tracing::info!(mb, "tiles of windows: heaps of {mb} MiB (VICTORY_TILE_HEAP_MB)");
+        }
+        mb * (1 << 20) / TILE as u32
+    })
+}
+
+/// The bytes of one heap of a pool ([`heap_tiles`]).
+fn heap_bytes() -> u64 {
+    u64::from(heap_tiles()) * TILE
+}
+
+/// A new heap's free bits: its [`heap_tiles`] tiles, whole words.
+fn free_bits() -> [u64; WORDS] {
+    let mut free = [0; WORDS];
+    free[..heap_tiles() as usize / 64].fill(u64::MAX);
+    free
+}
 
 /// Which memory a tile is of.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -253,7 +279,7 @@ impl Tile {
 /// fails.
 fn make_heap(device: &ID3D12Device, kind: Kind) -> Option<Heap> {
     let desc = D3D12_HEAP_DESC {
-        SizeInBytes: HEAP_BYTES,
+        SizeInBytes: heap_bytes(),
         Properties: kind.properties(),
         Alignment: 0,
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | crate::host::not_resident(),
@@ -274,7 +300,7 @@ fn make_heap(device: &ID3D12Device, kind: Kind) -> Option<Heap> {
     let heap = heap?;
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-        Width: HEAP_BYTES,
+        Width: heap_bytes(),
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
@@ -311,7 +337,7 @@ fn make_heap(device: &ID3D12Device, kind: Kind) -> Option<Heap> {
         heap,
         buffer: buffer?,
         cpu: data.cast(),
-        free: [u64::MAX; WORDS],
+        free: free_bits(),
         used: [0; WORDS],
         taken: 0,
     })
@@ -333,7 +359,7 @@ pub(crate) fn take(kind: Kind) -> Option<Tile> {
     let mut fresh: Option<Heap> = None;
     let (tile, reused) = loop {
         let mut pool = pool(kind);
-        let found = pool.heaps.iter().position(|h| h.as_ref().is_some_and(|h| h.taken < HEAP_TILES));
+        let found = pool.heaps.iter().position(|h| h.as_ref().is_some_and(|h| h.taken < heap_tiles()));
         let index = match (found, fresh.take()) {
             // A heap made meanwhile is put in all the same (a spare, given
             // back by the one-spare rule once tiles come back).
@@ -368,7 +394,7 @@ pub(crate) fn take(kind: Kind) -> Option<Tile> {
         let reused = h.used[word] & bit != 0;
         h.used[word] |= bit;
         h.taken += 1;
-        // SAFETY: `tile_index` is below `HEAP_TILES`: the tile lies inside
+        // SAFETY: `tile_index` is below `heap_tiles()` (only those bits are free): the tile lies inside
         // the mapping of the heap's buffer.
         let cpu = unsafe { h.cpu.add(tile_index as usize * TILE as usize) };
         let tile = Tile {
@@ -423,7 +449,7 @@ fn put_back(tile: &Tile) {
         let Some(Some(h)) = pool.heaps.get_mut(tile.heap_index) else {
             return;
         };
-        if h.heap.as_raw() != tile.heap.as_raw() || tile.tile_index >= HEAP_TILES {
+        if h.heap.as_raw() != tile.heap.as_raw() || tile.tile_index >= heap_tiles() {
             return;
         }
         let (word, bit) = (tile.tile_index as usize / 64, 1u64 << (tile.tile_index % 64));
