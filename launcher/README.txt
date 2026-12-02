@@ -92,12 +92,19 @@ Without the title profile the game still starts, but:
   4K output, which is heavier;
 - no DLSS, no FSR, no frame generation;
 - no 40 or 60 fps: the game's own 30;
-- textures packed with BCPack show flat grey;
-- rooms and shadows are darker ("Dark areas" does nothing);
+- textures packed with BCPack show flat colour (the table file is needed
+  for them even with a profile);
+- "Dark areas" finds the passes it lightens by a rule that may miss them,
+  so rooms and shadows can be darker;
 - the "Water" choice does nothing, and some known shader faults are not
   fixed.
 Those rows show "Needs the title profile" in place of their choices. Your
 choices are kept and apply once the profile is loaded.
+
+The profile handed out with this version also keeps the game's HUD and
+menus at their console size at 1440p (also on a 1080p monitor, where the
+1440p picture is scaled down). The profile of 0.8.3 still works, with the
+HUD and menus drawn larger at 1440p; step 2 says so.
 
 Presets
 -------
@@ -122,7 +129,9 @@ All settings
 Picture
   Resolution          1080p class = Series S profile (lightest);
                       1440p or 3440x1440 = Series X profile at that size
-                      (needs the title profile); 4K = the game's own output.
+                      (needs the title profile; at 1440p this version's
+                      profile keeps the HUD at its console size); 4K = the
+                      game's own output.
   Display             Fullscreen (black bars keep the picture's aspect ratio
                       when the monitor differs) / borderless window / window.
   DLSS                Off / DLAA / Quality / Balanced / Performance / Ultra

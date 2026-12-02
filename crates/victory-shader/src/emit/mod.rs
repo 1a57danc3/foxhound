@@ -293,10 +293,6 @@ pub fn group_sync() -> u8 {
     })
 }
 
-/// Whether the programs of the title profile's `wave_wide_refused` role take the wave-wide form on a
-/// 32-lane host
-/// (`VICTORY_WAVE_WIDE_REFUSED=0`: they are refused, as before, and their dispatches dropped). Part
-/// of the translation: the shader cache keys on it.
 /// Whether a program the profile names for per-wave meets (`meet_lowering`) is translated with
 /// them (`VICTORY_MEET_LOWERING=1`; off by default: as before). Part of the translation: the
 /// shader cache keys on it.
@@ -321,6 +317,9 @@ pub fn wave_wide_generic() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_GENERIC").is_some_and(|v| v == "1"))
 }
 
+/// Whether the programs of the title profile's `wave_wide_refused` role take the wave-wide form on a
+/// 32-lane host (`VICTORY_WAVE_WIDE_REFUSED=0`: they are refused, as before, and their dispatches
+/// dropped). Part of the translation: the shader cache keys on it.
 fn widened_from_refused() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_REFUSED").is_none_or(|v| v != "0"))
