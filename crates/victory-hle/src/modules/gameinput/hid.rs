@@ -355,7 +355,15 @@ pub(super) mod devices {
                     continue;
                 }
                 if let Some(pad) = open(&path) {
-                    tracing::info!(path = %path, kind = ?pad.kind, bt = pad.bt, "a Sony pad on raw HID");
+                    // Said once a path a run: a pad whose reader stops is opened again at the next
+                    // look, once a second, and was logged each time (issue #419).
+                    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+                    if !said.contains(&path) {
+                        said.push(path.clone());
+                        tracing::info!(path = %path, kind = ?pad.kind, bt = pad.bt, "a Sony pad on raw HID");
+                    }
+                    drop(said);
                     self.pads.push(pad);
                 }
             }
