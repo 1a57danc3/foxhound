@@ -24,6 +24,9 @@ mod ambient;
 mod capture;
 #[cfg(windows)]
 mod compose;
+pub(crate) mod shader_sources;
+#[cfg(windows)]
+pub(crate) mod shaders;
 pub mod console;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;

@@ -55,4 +55,75 @@ fn main() {
     hash.update(packages.as_bytes());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-env=VICTORY_TRANSLATOR={}", hash.finalize().to_hex());
+    precompile(&here);
+}
+
+// Our own HLSL programs (`src/shader_sources.rs`), compiled here with the same compiler and flags as
+// at run time (`host::compile_now`), so the run needs no compiler of the system (issue #407).
+#[allow(dead_code)]
+mod shader_sources {
+    include!("src/shader_sources.rs");
+}
+
+/// Writes `$OUT_DIR/precompiled.rs`: every form of [`shader_sources::forms`] with its key and bytes.
+/// Empty where this host cannot compile them (not Windows); the run then compiles them itself.
+fn precompile(here: &Path) {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    println!("cargo:rerun-if-changed={}", here.join("src/shader_sources.rs").display());
+    let windows_target = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
+    let mut table = String::from("pub(crate) static PRECOMPILED: &[([u8; 32], &[u8])] = &[
+");
+    if windows_target && cfg!(windows) {
+        for (i, (source, entry, target)) in shader_sources::forms().into_iter().enumerate() {
+            let bytes = compile(&source, entry, target).unwrap_or_else(|e| panic!("our shader {entry} ({target}) does not compile: {e}"));
+            let file = out.join(format!("form-{i}.bin"));
+            std::fs::write(&file, &bytes).expect("write a compiled form");
+            let key = shader_sources::form_key(&source, entry, target);
+            table.push_str(&format!("    ({key:?}, include_bytes!({:?})),
+", file.display().to_string()));
+        }
+    }
+    table.push_str("];
+");
+    std::fs::write(out.join("precompiled.rs"), table).expect("write precompiled.rs");
+}
+
+#[cfg(windows)]
+fn compile(source: &str, entry: &str, target: &str) -> Result<Vec<u8>, String> {
+    use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+    use windows::Win32::Graphics::Direct3D::ID3DBlob;
+    let entry_c = std::ffi::CString::new(entry).map_err(|e| e.to_string())?;
+    let target_c = std::ffi::CString::new(target).map_err(|e| e.to_string())?;
+    let mut code: Option<ID3DBlob> = None;
+    let mut errors: Option<ID3DBlob> = None;
+    // SAFETY: the source and names live through the call; out pointers ours.
+    let compiled = unsafe {
+        D3DCompile(
+            source.as_ptr().cast(),
+            source.len(),
+            windows::core::s!("victory"),
+            None,
+            None,
+            windows::core::PCSTR(entry_c.as_ptr().cast()),
+            windows::core::PCSTR(target_c.as_ptr().cast()),
+            0,
+            0,
+            &mut code,
+            Some(&mut errors),
+        )
+    };
+    let blob_bytes = |b: &ID3DBlob| {
+        // SAFETY: the blob's own bytes.
+        unsafe { std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize()).to_vec() }
+    };
+    if let Err(e) = compiled {
+        let text = errors.as_ref().map(|b| String::from_utf8_lossy(&blob_bytes(b)).into_owned()).unwrap_or_default();
+        return Err(format!("{e}: {text}"));
+    }
+    code.as_ref().map(blob_bytes).ok_or_else(|| "no code".to_owned())
+}
+
+#[cfg(not(windows))]
+fn compile(_: &str, _: &str, _: &str) -> Result<Vec<u8>, String> {
+    Err("not a Windows host".to_owned())
 }

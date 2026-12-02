@@ -736,42 +736,7 @@ mod rec {
     /// The index pass (rule c): each triangle's three indices read from the title's buffer (16 or
     /// 32 bits) and written as 32 bits; a triangle naming a vertex at or past the vertex count
     /// becomes 0, 0, 0 (degenerate: no hit), so no build reads past the vertices.
-    const CLAMP_SOURCE: &str = r#"
-#define ROOT "RootConstants(num32BitConstants=6, b0), SRV(t0), UAV(u0)"
-cbuffer Sizes : register(b0) {
-    uint triangles;
-    uint vertices;
-    uint offset;
-    uint wide;
-    uint limit;
-    uint base;
-};
-ByteAddressBuffer source : register(t0);
-RWByteAddressBuffer clamped : register(u0);
-uint index_at(uint i) {
-    // Root views have no bounds: past the indices' last byte an index is out of range (the
-    // triangle goes to 0, 0, 0), and nothing is read there.
-    if (wide != 0) {
-        uint at4 = offset + i * 4;
-        return at4 + 4 <= limit ? source.Load(at4) : 0xffffffffu;
-    }
-    uint at = offset + i * 2;
-    if ((at & ~3u) + 4 > limit) {
-        return 0xffffu;
-    }
-    uint word = source.Load(at & ~3u);
-    return (at & 2u) != 0 ? word >> 16 : word & 0xffffu;
-}
-[RootSignature(ROOT)]
-[numthreads(64, 1, 1)]
-void clamp(uint3 id : SV_DispatchThreadID) {
-    uint t = id.x;
-    if (t >= triangles) return;
-    uint a = index_at(t * 3), b = index_at(t * 3 + 1), c = index_at(t * 3 + 2);
-    if (a >= vertices || b >= vertices || c >= vertices) { a = 0; b = 0; c = 0; }
-    clamped.Store3(base + t * 12, uint3(a, b, c));
-}
-"#;
+    const CLAMP_SOURCE: &str = crate::shader_sources::HWRT_CLAMP;
 
     struct ClampPass {
         root: ID3D12RootSignature,

@@ -12,24 +12,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::s;
 
-const SOURCE: &str = r#"
-#define ROOT "RootConstants(num32BitConstants=6, b0), DescriptorTable(SRV(t0), UAV(u0)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
-cbuffer Sizes : register(b0) {
-    uint2 out_size;
-    float2 inv_out;
-    float2 uv_scale;
-};
-Texture2D<float4> scene : register(t0);
-RWTexture2D<float4> output : register(u0);
-SamplerState smooth_ : register(s0);
-[RootSignature(ROOT)]
-[numthreads(8, 8, 1)]
-void stretch(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= out_size)) return;
-    float2 uv = (float2(id.xy) + 0.5) * inv_out * uv_scale;
-    output[id.xy] = scene.SampleLevel(smooth_, uv, 0);
-}
-"#;
+const SOURCE: &str = crate::shader_sources::STRETCH;
 
 /// Descriptor pairs (scene, output) in the pass's heap, used in turn: far more than the
 /// upscalings in flight.
