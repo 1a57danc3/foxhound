@@ -3337,11 +3337,19 @@ fn gpu_readonly_bounds(all: &[(u64, u64)]) {
 }
 
 /// Whether what shaders are declared to write leaves out title memory with a
-/// read-only GPU protection (`VICTORY_GPU_RO_SKIP=1`; off by default). Not
-/// with [`gpu_ro_check`], which keeps the whole ranges to check them.
+/// read-only GPU protection (`VICTORY_GPU_RO_SKIP`; on, `0` turns it off).
+/// Not with [`gpu_ro_check`], which keeps the whole ranges to check them.
+/// On by default: ranges declared written there made submissions wait for
+/// flights that cannot write them (a copy at its place read behind them,
+/// about one wait a frame), and [`gpu_ro_guard`] watches the skip.
 pub(crate) fn gpu_ro_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !gpu_ro_check() && std::env::var_os("VICTORY_GPU_RO_SKIP").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| !gpu_ro_check() && on_unless_zero("VICTORY_GPU_RO_SKIP"))
+}
+
+/// Whether switch `name` is on: unset or anything but `0`.
+fn on_unless_zero(name: &str) -> bool {
+    std::env::var_os(name).is_none_or(|v| v != "0")
 }
 
 /// Whether the compare of copies in the card's memory warns of changed
@@ -3359,7 +3367,7 @@ pub fn gpu_readonly_noted() -> bool {
     gpu_ro_skip() || gpu_ro_check()
 }
 
-/// `VICTORY_GPU_RO_GUARD=1` (off; only with [`gpu_ro_skip`]): one declared
+/// `VICTORY_GPU_RO_GUARD` (on with [`gpu_ro_skip`], `0` turns it off): one declared
 /// range in [`GUARD_EVERY`] that touches read-only memory is kept whole, and
 /// the compare after its submission is looked at as [`gpu_ro_check`] looks
 /// at it. A changed piece wholly inside read-only memory turns the skip off
@@ -3372,7 +3380,7 @@ pub fn gpu_readonly_noted() -> bool {
 /// bounds the loss, it cannot undo it. Read once.
 pub(crate) fn gpu_ro_guard() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| gpu_ro_skip() && std::env::var_os("VICTORY_GPU_RO_GUARD").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| gpu_ro_skip() && on_unless_zero("VICTORY_GPU_RO_GUARD"))
 }
 
 /// [`gpu_ro_guard`]: one range in this many is kept whole.
