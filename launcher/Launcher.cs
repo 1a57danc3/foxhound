@@ -36,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Settings and start for the foxhound layer")]
 [assembly: AssemblyCompany("readmet3xt-lab")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
-[assembly: AssemblyVersion("0.8.3.2")]
-[assembly: AssemblyFileVersion("0.8.3.2")]
+[assembly: AssemblyVersion("0.8.3.3")]
+[assembly: AssemblyFileVersion("0.8.3.3")]
 
 namespace Foxhound
 {
@@ -532,8 +532,8 @@ namespace Foxhound
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
             return new Opt[] {
                 new Opt("resolution", "Resolution", false, "1440",
-                    new string[] { "1080", "1440", "1200", "3440", "4k" },
-                    new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "1920x1200 (16:10): Series X profile (new, untested)", "3440x1440 ultrawide: Series X profile (one display)", "4K: Series X profile" },
+                    new string[] { "1080", "1440", "3440", "4k" },
+                    new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "3440x1440 ultrawide: Series X profile (one display)", "4K: Series X profile" },
                     "The console profile the program is told it runs on, and its output size. Series S: the program's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 3440x1440 ultrawide is the same Series X profile at a wider output, run on one 3440x1440 display with DLSS on. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
                 new Opt("dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance", "ultraperformance" },

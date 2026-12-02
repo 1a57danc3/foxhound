@@ -257,7 +257,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_FRAMEGEN` | off (`-FrameGen`) | DLSS Frame Generation, with the picture before the HUD tagged |
 | `VICTORY_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (a title profile's patch group; without a profile, the program's own output) |
 | `VICTORY_NATIVE_ULTRAWIDE` | off (launcher: Resolution 3440) | Series X outputs 3440x1440 (same 1440p-tall output, wider; without an upscaler the scene is drawn at 0.7 of it, 2408x1008, and the program's own temporal pass scales it up; a title profile's patch group; without a profile, the program's own output) |
-| `VICTORY_NATIVE_OUTPUT` | off (launcher: Resolution 1920x1200) | Series X outputs `1920x1200` (16:10, fewer pixels than 1440p, so the whole scene is drawn); new and not yet tested widely |
+| `VICTORY_NATIVE_OUTPUT` | off | `1920x1200`: experimental and not working yet (the program keeps its 1440p window, and the start stalls); not offered in the launcher |
 | `VICTORY_SOFT_VIEWS` | `copies` | the program's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
 | `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
 | `VICTORY_GPU_RO_SKIP`, `_GUARD`, `_CHECK` | skip and guard on (`0` turns each off), check off (`1` turns it on) | shader writes leave out memory the program asked for with a read-only GPU protection (`PAGE_GRAPHICS_*`); the guard keeps one such range in 64 whole and turns the skip off for the run if the compare finds read-only memory changed; `_CHECK=1` keeps all ranges whole (no skip) and warns for each change |
