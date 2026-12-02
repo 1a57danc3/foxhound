@@ -297,6 +297,20 @@ pub fn group_sync() -> u8 {
 /// 32-lane host
 /// (`VICTORY_WAVE_WIDE_REFUSED=0`: they are refused, as before, and their dispatches dropped). Part
 /// of the translation: the shader cache keys on it.
+/// Whether a program the profile names for per-wave meets (`meet_lowering`) is translated with
+/// them (`VICTORY_MEET_LOWERING=1`; off by default: as before). Part of the translation: the
+/// shader cache keys on it.
+fn meet_lowering() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MEET_LOWERING").is_some_and(|v| v == "1"))
+}
+
+/// Half-meet sites of the last program translated with per-wave meets: sites, of them those
+/// ordering an LDS read and an LDS write (0 before one is translated).
+pub fn meet_sites() -> [u32; 3] {
+    lower::meet_sites()
+}
+
 fn widened_from_refused() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_REFUSED").is_none_or(|v| v != "0"))
@@ -966,6 +980,14 @@ pub fn emit(
                 && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE)
             || (widened_from_refused() && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE_REFUSED));
         let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
+        // A program of groups of two console waves the profile names for per-wave meets
+        // (`meet_lowering`, with `VICTORY_MEET_LOWERING=1`; off by default): its divergent LDS is
+        // read and written in one region, so it lowers once that region is taken by both halves
+        // of a console wave, which then meet on their own ([`lower::with_half_meets`]) instead
+        // of with the whole group.
+        let half_meets = meet_lowering()
+            && matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 128)
+            && profile_roles::plays(&c.digest, profile_roles::MEET_LOWERING);
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
@@ -995,7 +1017,7 @@ pub fn emit(
                 // Still stopped where not every lane runs: the per-lane branches around
                 // those places taken as the console takes them, by the whole wave at once
                 // ([`widen`]), at two group barriers per such branch.
-                if wide_on || driver_loop {
+                if wide_on || driver_loop || half_meets {
                     let bases = [
                         deep.as_ref().map(|f| &f.0),
                         forms[1].1.as_ref().map(|f| &f.0),
@@ -1003,7 +1025,11 @@ pub fn emit(
                         Some(p),
                     ];
                     if let Some(base) = bases.into_iter().flatten().next() {
-                        let again = widen(c, native, base, why, driver_loop, wide_on);
+                        let again = if half_meets {
+                            lower::with_half_meets(|| widen(c, native, base, why, driver_loop, wide_on))
+                        } else {
+                            widen(c, native, base, why, driver_loop, wide_on)
+                        };
                         report("wave-wide branches", &again);
                         if done(&again) {
                             return again.map(|(shader, _)| shader);
@@ -1125,6 +1151,8 @@ fn widen(
         crate::native::StageIo::Cs(_) if !(native.wave64 && lower::host_max_wave() == 32) => {}
         crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64 => {}
         crate::native::StageIo::Cs(cs) if groups && cs.threads.iter().product::<u32>() % 64 == 0 => {}
+        // (with half meets ([`lower::with_half_meets`]): a group of two console waves)
+        crate::native::StageIo::Cs(cs) if lower::half_meets() && cs.threads.iter().product::<u32>() == 128 => {}
         crate::native::StageIo::Cs(cs) => {
             if why {
                 eprintln!("WAVE64-WIDE not tried: thread groups of {:?}", cs.threads);
@@ -1136,6 +1164,7 @@ fn widen(
     // (several console waves to a group, each two host waves)
     let pairs = native.wave64
         && lower::host_max_wave() == 32
+        && !lower::half_meets()
         && matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() > 64);
     let mut wide = std::collections::HashSet::new();
     loop {

@@ -20,6 +20,9 @@ pub(super) const TILE_LIST_LOCAL_PLAIN: &str = "tile_list_local_plain";
 /// Tiled light programs whose single writing lane becomes every lane
 /// (`VICTORY_WATER_ALL_WRITE`).
 pub(super) const TILED_LIGHT_WRITERS: &str = "tiled_light_writers";
+/// Programs of groups of two console waves whose halves meet per console wave where not every
+/// thread of the group arrives (`VICTORY_MEET_LOWERING`, [`super::lower::with_half_meets`]).
+pub(super) const MEET_LOWERING: &str = "meet_lowering";
 /// Programs whose rays are shadow rays, by name (`VICTORY_SHADOW_RAYS_LIT`).
 pub(super) const SHADOW_RAYS: &str = "shadow_rays";
 

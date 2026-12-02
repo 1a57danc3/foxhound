@@ -33,6 +33,7 @@ pub const ROLES: &[&str] = &[
     "scene_kernel_64",
     "wave_wide",
     "wave_wide_refused",
+    "meet_lowering",
     "tile_list_append",
     "tiled_light_writers",
     "tile_list_local_plain",
@@ -52,7 +53,7 @@ pub const ROLES: &[&str] = &[
 /// The roles that decide how a shader is translated: they, and the code
 /// patches, make the profile's [`Profile::translation_key`].
 pub const TRANSLATOR_ROLES: &[&str] =
-    &["scene_kernel_64", "wave_wide", "wave_wide_refused", "tile_list_append", "tiled_light_writers", "tile_list_local_plain", "shadow_rays", "lds_unbounded"];
+    &["scene_kernel_64", "wave_wide", "wave_wide_refused", "meet_lowering", "tile_list_append", "tiled_light_writers", "tile_list_local_plain", "shadow_rays", "lds_unbounded"];
 
 /// Whether `role` is one the engine knows ([`ROLES`]).
 pub fn known_role(role: &str) -> bool {

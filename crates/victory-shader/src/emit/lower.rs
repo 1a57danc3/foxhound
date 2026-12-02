@@ -86,6 +86,15 @@ pub(crate) struct Lowered {
     /// Whether the program counts the lanes the loop limit stops ([`Lower::count_cut_lanes`]).
     #[cfg(test)]
     pub counts_cut_lanes: bool,
+    /// Group barriers emitted (a wait for every thread of the group).
+    #[cfg(test)]
+    pub group_barriers: u32,
+    /// Per-wave meets emitted ([`with_half_meets`]), one wait block each.
+    #[cfg(test)]
+    pub half_meets: u32,
+    /// IR blocks where a group barrier was emitted in place of a meet.
+    #[cfg(test)]
+    pub group_sync_blocks: Vec<usize>,
 }
 
 pub(crate) struct Parts<'a> {
@@ -476,6 +485,34 @@ struct Lower<'a> {
     trips: HashMap<usize, u32>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// [`with_half_meets`]: this program meets the two halves of each console wave on their
+    /// own where not every thread of the group arrives.
+    half_meet: bool,
+    /// First LDS dword of the per-wave meet table, how many sites fit, the console waves of a
+    /// group, and the sites placed so far.
+    meet_base: u32,
+    meet_cap: u32,
+    meet_waves: u32,
+    meets: u32,
+    /// Half-meet sites that order a shader LDS read, and those that order a write.
+    lds_reads: u32,
+    lds_writes: u32,
+    /// The last LDS access in this block since a meet: `false` a read, `true` a write.
+    lds_run: Option<bool>,
+    /// Set when a meet cannot be placed: the program is then refused.
+    meet_refuse: Option<&'static str>,
+    /// IR blocks both halves of a console wave run ([`all_lane_blocks`]).
+    wave_all: Vec<bool>,
+    /// IR blocks every thread of the group runs ([`every_thread_blocks`]).
+    group_all: Vec<bool>,
+    /// The block after the last meet, where one split the current block.
+    sync_block: usize,
+    #[cfg(test)]
+    group_barriers: u32,
+    #[cfg(test)]
+    half_meet_count: u32,
+    #[cfg(test)]
+    group_sync_blocks: Vec<usize>,
     /// The last iteration count made ([`Lower::count_iteration`]): its value and the limit.
     last_count: Option<(V, V)>,
     /// Blocks run by a lane that left a loop of a walk over title memory at [`LOOP_LIMIT`]
@@ -560,6 +597,19 @@ fn all_lane_blocks_of(st: &Structured, group: bool) -> Option<Vec<bool>> {
     let n = st.exits.len();
     let mut all = vec![true; n];
     for (_, region) in lane_regions_of(st, group)? {
+        for b in (0..n).filter(|&b| region[b]) {
+            all[b] = false;
+        }
+    }
+    Some(all)
+}
+
+/// Blocks every thread of the group reaches: inside no branch, wave-wide ones included (a branch
+/// one console wave takes together the other wave of the group may not take).
+fn every_thread_blocks(st: &Structured) -> Option<Vec<bool>> {
+    let n = st.exits.len();
+    let mut all = vec![true; n];
+    for (_, region) in lane_regions_of(st, true)? {
         for b in (0..n).filter(|&b| region[b]) {
             all[b] = false;
         }
@@ -1431,6 +1481,36 @@ thread_local! {
     static LOCAL_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_pair_meetings`].
     static PAIR_MEETINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_half_meets`].
+    static HALF_MEETS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with a group of two console waves (128 threads, on a host of 32-lane waves) ordering
+/// the two halves of each console wave with a meet of their own, where not every thread of the
+/// group arrives, instead of a group barrier that would wait for the other console wave too
+/// (it may never come: it walks its own way). A half publishes its count in an LDS dword with one
+/// lane, and the other half's first lane polls that dword (a volatile load) until it has reached
+/// this visit. It relies on the other host wave making progress while one spins, as current
+/// hardware schedules them. After yujqitm's per-wave meets (d4d71935, the cool_fox line, GPL-3.0).
+pub(super) fn with_half_meets<R>(f: impl FnOnce() -> R) -> R {
+    let was = HALF_MEETS.replace(true);
+    let r = f();
+    HALF_MEETS.set(was);
+    r
+}
+
+/// Whether [`with_half_meets`] is on for this thread.
+pub(super) fn half_meets() -> bool {
+    HALF_MEETS.get()
+}
+
+/// Half-meet sites the last program translated with [`with_half_meets`] got, and of them those
+/// that order an LDS read and a write (0 before one is translated): one counter for the process.
+static MEET_SITES: [std::sync::atomic::AtomicU32; 3] = [const { std::sync::atomic::AtomicU32::new(0) }; 3];
+
+/// [`MEET_SITES`]: sites, LDS reads, LDS writes.
+pub fn meet_sites() -> [u32; 3] {
+    MEET_SITES.each_ref().map(|n| n.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// LDS dwords a host thread group has (D3D12: 32 KiB).
@@ -2130,6 +2210,21 @@ impl<'a> Lower<'a> {
                 s.wave_size = Some(wave);
             }
         }
+        // With half meets: a pair of dwords per console wave per meet, behind the program's
+        // LDS. A site that does not fit is refused, never declared past the host's 32 KiB.
+        let half_meet = HALF_MEETS.get() && s.wave_size == Some(32);
+        let (meet_base, meet_cap, meet_waves, wave_all, group_all) = if half_meet {
+            let group = s.threads.map(|t| t.into_iter().product::<u32>()).unwrap_or(0);
+            let waves = group.div_ceil(64).max(1);
+            let spare = HOST_LDS_DWORDS.saturating_sub(s.lds_dwords);
+            let per = 2 * waves;
+            let cap = spare / per;
+            let base = s.lds_dwords;
+            s.lds_dwords += cap * per;
+            (base, cap, waves, all_lane_blocks(x.st).unwrap_or_default(), every_thread_blocks(x.st).unwrap_or_default())
+        } else {
+            (0, 0, 0, Vec::new(), Vec::new())
+        };
         // The title's barriers a thread of the group may never reach, which
         // leaves the others waiting on the host: those in blocks some lanes
         // do not run, and all of them in a program with a loop closed by a
@@ -2357,6 +2452,24 @@ impl<'a> Lower<'a> {
             counters: HashMap::new(),
             trips: HashMap::new(),
             abort: None,
+            half_meet,
+            meet_base,
+            meet_cap,
+            meet_waves,
+            meets: 0,
+            lds_reads: 0,
+            lds_writes: 0,
+            lds_run: None,
+            meet_refuse: None,
+            wave_all,
+            group_all,
+            sync_block: 0,
+            #[cfg(test)]
+            group_barriers: 0,
+            #[cfg(test)]
+            half_meet_count: 0,
+            #[cfg(test)]
+            group_sync_blocks: Vec::new(),
             last_count: None,
             cut_exits: Vec::new(),
         }
@@ -2951,6 +3064,11 @@ impl<'a> Lower<'a> {
         let p = self.x.p;
         // A host group has 32 KiB of LDS (D3D12): the program's LDS with the meetings' and
         // exchanges' dwords past it must fit (the triangle clip's collection program uses all 32 KiB).
+        if self.half_meet {
+            // The meet table starts at zero, then the wave counter, before any thread leaves.
+            self.zero_meet_slots();
+            let _ = self.wave_base();
+        }
         if self.pairs.is_some() && self.s.lds_dwords > HOST_LDS_DWORDS {
             return Err(unsupported(0, "LDS for the console waves' meetings past the host's 32 KiB"));
         }
@@ -3015,6 +3133,7 @@ impl<'a> Lower<'a> {
         for &b in &order {
             self.cur = self.block[b].expect("reachable");
             self.cur_ir = b;
+            self.lds_run = None;
             let preds: Vec<usize> = p.blocks[b]
                 .preds
                 .iter()
@@ -3058,8 +3177,17 @@ impl<'a> Lower<'a> {
             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].1) {
                 self.lds_meeting();
             }
-            self.tail[b] = Some(self.cur);
+            if !self.half_meet {
+                // (before the exit, as always; with half meets after it, below: kept apart so
+                // that every other program is lowered exactly as before)
+                self.tail[b] = Some(self.cur);
+            }
             self.exit(b)?;
+            if self.half_meet {
+                // (after the exit: a meet while the branch is emitted moves the terminator into
+                // the block after it, and the joins name that one)
+                self.tail[b] = Some(self.cur);
+            }
         }
         self.fill_phis()?;
         let counts_cut_lanes = self.count_cut_lanes();
@@ -3073,6 +3201,14 @@ impl<'a> Lower<'a> {
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
         let wave_size = self.s.wave_size;
+        if let Some(what) = self.meet_refuse {
+            return Err(Stop::Fail(ShaderError::Unsupported { offset: 0, what }));
+        }
+        if self.half_meet {
+            for (n, v) in MEET_SITES.iter().zip([self.meets, self.lds_reads, self.lds_writes]) {
+                n.store(v, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         Ok(Lowered {
             wave_size,
             cmp_samplers,
@@ -3087,6 +3223,12 @@ impl<'a> Lower<'a> {
             early_depth: self.s.flags & flags::EARLY_DEPTH_STENCIL != 0,
             #[cfg(test)]
             counts_cut_lanes,
+            #[cfg(test)]
+            group_barriers: self.group_barriers,
+            #[cfg(test)]
+            half_meets: self.half_meet_count,
+            #[cfg(test)]
+            group_sync_blocks: self.group_sync_blocks,
             dxil: self.s.finish(),
             user_data,
             samplers: self.samplers,
@@ -5406,9 +5548,152 @@ impl<'a> Lower<'a> {
 
     /// A group barrier with an LDS fence in `block`.
     fn group_sync(&mut self, block: usize) {
+        #[cfg(test)]
+        {
+            self.group_barriers += 1;
+        }
         let mode = self.s.m.i32(meeting_mode());
         let void = self.s.t.void;
         self.s.op(block, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+    }
+
+    /// Every thread of the group runs the IR block being lowered.
+    fn reached_by_group(&self) -> bool {
+        self.group_all.get(self.cur_ir).copied().unwrap_or(false)
+    }
+
+    /// Both halves of each console wave run IR block `block` (a wave-wide branch counts; the
+    /// other console wave of the group need not).
+    fn both_halves(&self, block: usize) -> bool {
+        self.wave_all.get(block).copied().unwrap_or(false)
+    }
+
+    /// A group barrier where every thread arrives (`everyone`), else a meet of this console
+    /// wave's two halves ([`with_half_meets`]). A meet where a half does not run is refused: its
+    /// wait would not end. The block the code goes on in.
+    fn order_waves(&mut self, block: usize, everyone: bool) -> usize {
+        // (a meet or a barrier ends a run of reads: the next access orders again)
+        self.lds_run = None;
+        let done = if !self.half_meet || everyone {
+            #[cfg(test)]
+            self.group_sync_blocks.push(self.cur_ir);
+            self.group_sync(block);
+            block
+        } else if !self.both_halves(self.cur_ir) {
+            if self.meet_refuse.is_none() {
+                need(self.cur_ir);
+                self.meet_refuse = Some("a half-meet where not every lane runs");
+            }
+            block
+        } else {
+            self.half_meet_at(block)
+        };
+        if block == self.cur {
+            self.cur = done;
+        }
+        self.sync_block = done;
+        done
+    }
+
+    /// One visit of this console wave's two halves to a meet: each half's first lane adds one to
+    /// its own LDS dword of the site's pair, the other lanes take that lane's count, and the
+    /// half waits until the other half's dword has reached the same count (a volatile load
+    /// polled by its first lane). A later visit of a loop counts on. The block after the wait.
+    fn half_meet_at(&mut self, block: usize) -> usize {
+        if self.meets >= self.meet_cap {
+            if self.meet_refuse.is_none() {
+                self.meet_refuse = Some("more half-meets than the group's memory holds");
+            }
+            return block;
+        }
+        let site = self.meets;
+        self.meets += 1;
+        #[cfg(test)]
+        {
+            self.half_meet_count += 1;
+        }
+        let thread = self.console_thread();
+        let k63 = self.s.m.i32(63);
+        let in_wave = self.s.m.bin(block, Bin::And, thread, k63);
+        let k5 = self.s.m.i32(5);
+        let half = self.s.m.bin(block, Bin::LShr, in_wave, k5);
+        let k6 = self.s.m.i32(6);
+        let wave = self.s.m.bin(block, Bin::LShr, thread, k6);
+        let per = self.s.m.i32(2 * self.meet_waves);
+        let site_v = self.s.m.i32(site);
+        let site_at = self.s.m.bin(block, Bin::Mul, site_v, per);
+        let two = self.s.m.i32(2);
+        let base = self.s.m.i32(self.meet_base);
+        let at_wave = self.s.m.bin(block, Bin::Add, base, site_at);
+        let wave_off = self.s.m.bin(block, Bin::Mul, wave, two);
+        let at_wave = self.s.m.bin(block, Bin::Add, at_wave, wave_off);
+        let index = self.s.m.bin(block, Bin::Add, at_wave, half);
+        let one = self.s.m.i32(1);
+        let flipped = self.s.m.bin(block, Bin::Xor, half, one);
+        let other = self.s.m.bin(block, Bin::Add, at_wave, flipped);
+        let k31 = self.s.m.i32(31);
+        let lane_in_half = self.s.m.bin(block, Bin::And, in_wave, k31);
+        let zero = self.s.m.i32(0);
+        let first = self.s.m.cmp(block, pred::EQ, lane_in_half, zero);
+        // This half's count, by its first lane (the only writer of its dword).
+        let (yes, no, join) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(block, Term::CondBr(first, yes, no));
+        let lds = self.s.lds();
+        let mine = self.s.m.element(yes, lds, index);
+        let old_yes = self.s.m.atomic(yes, Rmw::Add, mine, one);
+        self.s.m.terminate(yes, Term::Br(join));
+        self.s.m.terminate(no, Term::Br(join));
+        let i32t = self.s.t.i32;
+        let old = self.s.m.phi(join, i32t);
+        self.s.m.set_phi(old, vec![(old_yes, yes), (zero, no)]);
+        let shared = self.s.op(join, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[old]);
+        self.s.flags |= flags::WAVE_OPS;
+        let generation = self.s.m.bin(join, Bin::Add, shared, one);
+        // The wait for the other half's.
+        let (wait, done) = (self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(join, Term::Br(wait));
+        let (lyes, lno, ljoin) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(wait, Term::CondBr(first, lyes, lno));
+        let theirs = self.s.m.element(lyes, lds, other);
+        let seen_yes = self.s.m.load_volatile(lyes, theirs);
+        self.s.m.terminate(lyes, Term::Br(ljoin));
+        self.s.m.terminate(lno, Term::Br(ljoin));
+        let seen_lane = self.s.m.phi(ljoin, i32t);
+        self.s.m.set_phi(seen_lane, vec![(seen_yes, lyes), (zero, lno)]);
+        let seen = self.s.op(ljoin, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[seen_lane]);
+        let ready = self.s.m.cmp(ljoin, pred::IUGE, seen, generation);
+        self.s.m.terminate(ljoin, Term::CondBr(ready, done, wait));
+        self.cur = done;
+        // (the rest of this instruction was aimed at the block the meet closed)
+        self.s.m.continues(block, done);
+        done
+    }
+
+    /// Zeroes the meet table: every thread runs it, then one group barrier, before any meet.
+    fn zero_meet_slots(&mut self) {
+        if self.meet_cap == 0 {
+            return;
+        }
+        let n = self.meet_cap * 2 * self.meet_waves.max(1);
+        let entry = self.s.entry;
+        let (head, done) = (self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(entry, Term::Br(head));
+        let i = self.s.m.phi(head, self.s.t.i32);
+        let base = self.s.m.i32(self.meet_base);
+        let idx = self.s.m.bin(head, Bin::Add, base, i);
+        let lds = self.s.lds();
+        let ptr = self.s.m.element(head, lds, idx);
+        let zero = self.s.m.i32(0);
+        self.s.m.store(head, ptr, zero);
+        let one = self.s.m.i32(1);
+        let next = self.s.m.bin(head, Bin::Add, i, one);
+        let last = self.s.m.i32(n);
+        let more = self.s.m.cmp(head, pred::IULT, next, last);
+        self.s.m.terminate(head, Term::CondBr(more, head, done));
+        let start = self.s.m.i32(0);
+        self.s.m.set_phi(i, vec![(start, entry), (next, head)]);
+        self.group_sync(done);
+        self.s.entry = done;
     }
 
     /// `exchange`: each host wave gives `mine` (the same in all its lanes) for its half; both get
@@ -5417,6 +5702,7 @@ impl<'a> Lower<'a> {
     /// with console waves meeting on their own, only where the code is being lowered
     /// (`at` is [`Self::cur`]).
     fn exchange_halves(&mut self, at: usize, mine: V) -> Result<(V, V), Why> {
+        self.sync_block = at;
         let Some((slot, small, _)) = self.exchange.as_ref().map(|(a, b, _)| (*a, *b, ())) else {
             let z = self.s.m.i32(0);
             return Ok((mine, z));
@@ -5450,7 +5736,12 @@ impl<'a> Lower<'a> {
         let lds = self.s.lds();
         let ptr = self.s.m.element(at, lds, index);
         self.s.m.store(at, ptr, mine);
-        self.group_sync(at);
+        let at = if self.half_meet {
+            self.order_waves(at, self.reached_by_group())
+        } else {
+            self.group_sync(at);
+            at
+        };
         let one = self.s.m.i32(1);
         let k1 = self.s.m.bin(at, Bin::Add, pair, one);
         let p0 = self.s.m.element(at, lds, pair);
@@ -5458,7 +5749,11 @@ impl<'a> Lower<'a> {
         let lo = self.s.m.load(at, p0);
         let hi = self.s.m.load(at, p1);
         // the slots are written again only after every thread read them
-        self.group_sync(at);
+        if self.half_meet {
+            let _ = self.order_waves(at, self.reached_by_group());
+        } else {
+            self.group_sync(at);
+        }
         Ok((lo, hi))
     }
 
@@ -5517,7 +5812,13 @@ impl<'a> Lower<'a> {
         let some = self.s.m.cast(at, Cast::ZExt, some, i32t);
         let (lo, hi) = self.exchange_halves(at, some)?;
         // (the halves met: on in a new block)
-        let at = if self.pairs.is_some() { self.cur } else { at };
+        let at = if self.half_meet {
+            self.sync_block
+        } else if self.pairs.is_some() {
+            self.cur
+        } else {
+            at
+        };
         let both = self.s.m.bin(at, Bin::Or, lo, hi);
         let z = self.s.m.i32(0);
         Ok(self.s.m.cmp(at, pred::NE, both, z))
@@ -6795,7 +7096,25 @@ impl<'a> Lower<'a> {
             } else {
                 // the two host waves of a console wave meet before each LDS access: what the
                 // other half wrote is visible, and what it still reads is not overwritten
-                self.meet();
+                if self.half_meet {
+                    // Only the halves of the console wave that reached this block. Reads one
+                    // after another in a block saw those writes at the first; a write still
+                    // meets (two writes may name the same dword).
+                    let write = !name.starts_with("ds_read");
+                    if write || self.lds_run != Some(false) {
+                        if !self.reached_by_group() && self.both_halves(self.cur_ir) {
+                            if write {
+                                self.lds_writes += 1;
+                            } else {
+                                self.lds_reads += 1;
+                            }
+                        }
+                        self.cur = self.order_waves(self.cur, self.reached_by_group());
+                    }
+                    self.lds_run = Some(write);
+                } else {
+                    self.meet();
+                }
             }
         }
         // The structure builder's threads take turns through atomics (a tree
@@ -6827,10 +7146,23 @@ impl<'a> Lower<'a> {
                 if !waits {
                     mode &= !1;
                 }
-                let mode = self.s.m.i32(mode);
-                let void = self.s.t.void;
-                self.s
-                    .op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+                if waits && self.half_meet && !self.reached_by_group() {
+                    // (where the other console wave of the group may not come: the halves of
+                    // this one meet)
+                    if self.writes_uavs {
+                        self.memory_fence();
+                    }
+                    self.cur = self.order_waves(self.cur, false);
+                } else {
+                    let mode = self.s.m.i32(mode);
+                    let void = self.s.t.void;
+                    self.s
+                        .op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+                    #[cfg(test)]
+                    if waits {
+                        self.group_barriers += 1;
+                    }
+                }
                 Ok(())
             }
             Fields::Sopp { .. } => Ok(()),
@@ -6878,7 +7210,11 @@ impl<'a> Lower<'a> {
     /// The two host waves of a console wave meet (a group barrier with a shared-memory
     /// fence): LDS writes before are seen by reads after.
     fn lds_meeting(&mut self) {
-        self.meet();
+        if self.half_meet {
+            self.cur = self.order_waves(self.cur, self.reached_by_group());
+        } else {
+            self.meet();
+        }
     }
 
     /// Whether `v` is a register no program reads as a number: a descriptor dword without
@@ -10288,11 +10624,17 @@ impl<'a> Lower<'a> {
                     let ptr = self.s.m.element(self.cur, lds, k);
                     self.s.m.store(self.cur, ptr, a);
                     self.end_guarded(at, &[]);
-                    self.meet();
-                    let c2 = self.cur;
+                    let c2 = if self.half_meet {
+                        self.order_waves(self.cur, self.reached_by_group())
+                    } else {
+                        self.meet();
+                        self.cur
+                    };
                     let ptr = self.s.m.element(c2, lds, k);
                     let r = self.s.m.load(c2, ptr);
-                    if self.pairs.is_none() {
+                    if self.half_meet {
+                        let _ = self.order_waves(c2, self.reached_by_group());
+                    } else if self.pairs.is_none() {
                         self.meet();
                     }
                     return int(self, r);
@@ -14502,6 +14844,89 @@ mod tests {
     use crate::{io, ir, resource, structure};
 
     pub(super) const S_ENDPGM: u32 = 0xBF81_0000;
+
+    /// A group of 128 threads (two console waves) whose divergent region both writes and reads
+    /// LDS. With that branch taken by both halves of a console wave, the program lowers to waves
+    /// of 32 and the LDS accesses meet per console wave, with no group barrier inside the
+    /// divergent block; the entry keeps its one group barrier (the meet table zeroed). Without
+    /// the branch taken so, no meet is placed in it: refused, or no meet. After yujqitm's test
+    /// (d4d71935).
+    #[test]
+    fn half_meets_order_a_128_thread_lds_region() {
+        let words = [
+            0x7E02_0281, // v_mov_b32 v1, 1
+            0x7D88_0000, // v_cmp_gt_u32 vcc, s0, v0
+            0xBE8C_246A, // s_and_saveexec_b64 s[12:13], vcc
+            0xBF88_0004, // s_cbranch_execz past the LDS pair
+            0x36 << 26 | 0x0D << 18, // ds_write_b32
+            1 << 8 | 1,
+            0x36 << 26 | 0x36 << 18, // ds_read_b32
+            2 << 24 | 1,
+            0xBEFE_040C, // s_mov_b64 exec, s[12:13]
+            S_ENDPGM,
+        ];
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: true,
+            vgprs: 16,
+            layout: vec![RootParam {
+                root: RootType::Constants,
+                table_offset_dwords: 0,
+                sgprs: 2,
+                base_register: 0,
+                user_data: 0,
+                slot: 0,
+            }],
+            used: vec![],
+            io: StageIo::Cs(ComputeIo { rsrc2: 1 << 15 | 2 << 1, threads: [128, 1, 1] }),
+            code: words.into_iter().flat_map(u32::to_le_bytes).collect(),
+        };
+        let p = ir::build(&native.code, true, 16).unwrap();
+        let lds_blocks: Vec<usize> = p
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.insts.iter().any(|i| i.name() == "ds_write_b32" || i.name() == "ds_read_b32"))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!lds_blocks.is_empty(), "the LDS pair decodes");
+        let branch = p.blocks.iter().position(|b| b.insts.iter().any(|i| i.name() == "s_cbranch_execz")).unwrap();
+        let lowered = |wide: &std::collections::HashSet<usize>| {
+            let st = structure::structure_wide(&p, wide).unwrap();
+            let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+            let io = io::raise(&p, &native).unwrap();
+            let was = super::TEST_HOST_WAVE.replace(Some(32));
+            let l = super::with_half_meets(|| {
+                lower(&Parts {
+                    native: &native,
+                    p: &p,
+                    st: &st,
+                    io: &io,
+                    res: &res,
+                    inputs: vec![],
+                    outputs: vec![],
+                    prims: vec![],
+                    mesh_stride: 0,
+                })
+            });
+            super::TEST_HOST_WAVE.set(was);
+            l
+        };
+        let l = lowered(&std::collections::HashSet::from([branch])).expect("waves of 32 with per-wave meets");
+        assert_eq!(l.wave_size, Some(32));
+        assert!(l.half_meets >= 1, "the LDS region meets per console wave");
+        assert!(l.group_barriers >= 1, "the entry keeps its group barrier");
+        for b in &lds_blocks {
+            assert!(!l.group_sync_blocks.contains(b), "no group barrier inside the divergent LDS block {b}");
+        }
+        match lowered(&std::collections::HashSet::new()) {
+            Ok(l) => assert_eq!(l.half_meets, 0, "no meet where a half may not arrive"),
+            Err(crate::ShaderError::Unsupported { what, .. }) => {
+                assert!(what.ends_with("where not every lane runs") || what == "no wave32 lowering for this wave64 program", "{what}")
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
 
     #[test]
     fn packed_pixel_inputs_find_their_second_row() {
