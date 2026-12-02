@@ -444,18 +444,26 @@ pub(crate) fn line() {
     };
     let sums = SUMS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
     let dropped = DROPPED.swap(0, Relaxed);
-    // Frames timed: one recording in `every` frames is.
+    // Frames timed: one recording in `every` frames is (title lists). Our own
+    // lists are stamped at every recording ([`own_begin`]), so theirs are
+    // over all the frames: with VICTORY_PROFILE_EVERY=8 they read eight
+    // times too long before (the w5 street drive's "37 ms ours" was 4.7).
     let timed = (frames as f64 / every() as f64).max(1.0);
+    let all_frames = (frames as f64).max(1.0);
+    let is_own = |i: usize| [OWN_SEND, OWN_COMPARE, OWN_FETCH].iter().any(|&k| k as usize == i);
     let ms = |t: u64| t as f64 / ticks_per_ms / timed;
+    let ms_own = |t: u64| t as f64 / ticks_per_ms / all_frames;
+    let ms_of = |i: usize, t: u64| if is_own(i) { ms_own(t) } else { ms(t) };
+    let per_frame_of = |i: usize, n: u64| n as f64 / if is_own(i) { all_frames } else { timed };
     let all: u64 = sums.kinds.iter().map(|k| k.0).sum();
     // Ours inside the title's lists, and in lists of our own.
     let ours_in: u64 = [CLAMPS, PLACED, STEPS].iter().map(|&k| sums.kinds[k as usize].0).sum();
     let own: u64 = [OWN_SEND, OWN_COMPARE, OWN_FETCH].iter().map(|&k| sums.kinds[k as usize].0).sum();
     let mut order: Vec<usize> = (1..KINDS).filter(|&i| sums.kinds[i].1 > 0).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(sums.kinds[i].0));
+    order.sort_by(|&a, &b| ms_of(b, sums.kinds[b].0).total_cmp(&ms_of(a, sums.kinds[a].0)));
     let kinds: Vec<String> = order
         .iter()
-        .map(|&i| format!("{} {:.2} ms ({:.0})", NAMES[i], ms(sums.kinds[i].0), sums.kinds[i].1 as f64 / timed))
+        .map(|&i| format!("{} {:.2} ms ({:.0})", NAMES[i], ms_of(i, sums.kinds[i].0), per_frame_of(i, sums.kinds[i].1)))
         .collect();
     tracing::info!(
         "card profile (VICTORY_PROFILE) per frame over {frames} frames ({timed:.0} timed): {:.2} ms in the stretches of {:.0} \
@@ -465,7 +473,7 @@ pub(crate) fn line() {
         sums.lists.1 as f64 / timed,
         ms(sums.lists.0),
         ms(ours_in),
-        ms(own),
+        ms_own(own),
         dropped as f64 / timed,
         kinds.join(", ")
     );
