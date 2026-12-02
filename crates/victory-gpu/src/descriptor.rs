@@ -613,6 +613,14 @@ pub(crate) fn sync_heaps() {
                 page += crate::watch::PAGE;
             }
         }
+        // (`VICTORY_VIEW_SPLIT_ADAPTIVE`: written records past the line raise
+        // it before this pass mirrors, so they are mirrored in it.)
+        if let Some(top) = parts.iter().map(|&(_, to)| ((to - start as usize) as u64).div_ceil(step)).max()
+            && top > u64::from(mirrored_count)
+        {
+            host.title_reaches((top - 1).min(u64::from(heap.desc.count.saturating_sub(1))) as u32);
+        }
+        let mirrored_count = heap.desc.count.min(host.count());
         // A few pages a thread at a time: read, compared with what was last
         // seen there and sorted out, beside one another (14 ms a frame of one
         // thread at 160 pages, run faults-6).

@@ -11986,6 +11986,13 @@ impl Meter {
                     p[9],
                 );
             }
+            let split = crate::descriptor::host::SPLIT_STATS.each_ref().map(|a| a.load(Ordering::Relaxed));
+            if split[0] > 0 {
+                tracing::info!(
+                    "view split following the title (VICTORY_VIEW_SPLIT_ADAPTIVE), since the start: the line rose {} times; dynamic slots given                      to the title at once {}, when a table gave them back {}; title views not mirrored while a table held their slot {},                      mirrored when it came free {}",
+                    split[0], split[1], split[2], split[3], split[4],
+                );
+            }
             let past = crate::descriptor::host::PAST_SHARE[0].swap(0, Ordering::Relaxed);
             if past > 0 {
                 tracing::info!(
