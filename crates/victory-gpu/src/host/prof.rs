@@ -559,6 +559,6 @@ mod tests {
     #[test]
     fn names_cover_every_kind() {
         assert_eq!(super::NAMES.len(), super::KINDS);
-        assert_eq!(super::OWN_FETCH as usize, super::KINDS - 1);
+        assert_eq!(super::HW_RT_BUILDS as usize, super::KINDS - 1);
     }
 }
