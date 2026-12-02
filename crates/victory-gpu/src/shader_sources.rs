@@ -37,7 +37,7 @@ float4 ps(V v) : SV_Target {
 
 /// Moved unchanged from `ambient.rs` (used there under its old name).
 pub(crate) const AMBIENT: &str = r#"
-#define RS "RootConstants(num32BitConstants=14, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3)"
+#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3), UAV(u4)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -48,13 +48,21 @@ cbuffer Set : register(b0) {
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; float once;
     uint kept; uint garbage;
+    // The room's floor (`VICTORY_AMBIENT_FLOOR`): its fall a frame, its share (0: off).
+    float floor_decay; float floor_share;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
 // CELLS + 1 on where they are, from SHARES on the share of the title's own
 // light at each of the 25 places of a cell the keep reads (x; y: written).
 #define SHARES (2 * CELLS + 1)
+// After the shares, the room's floor: the light the room was seen to send out (rgb), and how close
+// the view is now (a: 1 at a metre or less, 0 from three metres).
+#define FLOOR (SHARES + 25 * CELLS)
 RWStructuredBuffer<float4> cells : register(u1);
+// The floor's counts for the host (memory it reads): frames, frames the floor rose over the room's
+// mean, the floor's luminance and the view's distance (as float bits).
+RWStructuredBuffer<uint> stats : register(u4);
 // Three a point: red, green and blue, each a mean and a direction.
 RWStructuredBuffer<float4> points : register(u2);
 // The scene's depth as the diffuse stand-in last read it, a row after a row
@@ -102,7 +110,30 @@ void mean() {
     for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
     float4 was = cells[CELLS];
     float3 now = sum / CELLS;
-    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
+    float3 slow = was.a > 0.0 ? lerp(was.rgb, now, follow) : now;
+    cells[CELLS] = float4(slow, 1.0);
+    if (floor_share <= 0.0) return;
+    // How far the view is: the mean distance of 16x9 points of the scene (at most 50 m each).
+    float2 size = float2(width, height);
+    float zsum = 0.0;
+    uint zn = 0;
+    for (uint y = 0; y < 9; y++) for (uint x = 0; x < 16; x++) {
+        float z = seen(int2((float2(x, y) + 0.5) * size / float2(16, 9)), size).z;
+        if (z > 0.0 && z < 1e4) { zsum += min(z, 50.0); zn++; }
+    }
+    float dist = zn > 0 ? zsum / zn : 50.0;
+    // The room as seen from three metres or more: the floor follows the slow mean, down as well
+    // as up (a dark room, the night: a dark floor). Closer, the view sees too little of the room
+    // to tell its light (a wall fills it): the floor keeps what it had, falling slowly, and never
+    // under the slow mean.
+    float4 fl = cells[FLOOR];
+    float3 f = fl.a < 0.0 || dist >= 3.0 || all(fl.rgb == 0.0) ? slow : max(fl.rgb * floor_decay, slow);
+    float close = saturate((3.0 - dist) / 2.0);
+    cells[FLOOR] = float4(f, close);
+    InterlockedAdd(stats[0], 1);
+    if (close > 0.0 && dot(f, LUMA) * floor_share > dot(slow, LUMA)) InterlockedAdd(stats[1], 1);
+    stats[2] = asuint(dot(f, LUMA));
+    stats[3] = asuint(dist);
 }
 #endif
 
@@ -218,6 +249,8 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
     float3 found = all + 2.0 * float3(dot(sr.xyz, ray), dot(sg.xyz, ray), dot(sb.xyz, ray)) / sum;
     found = clamp(found, 0.1 * all, 3.0 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level;
+    // Not under the room's floor in a close view (`VICTORY_AMBIENT_FLOOR`).
+    if (floor_share > 0.0) found = max(found, cells[FLOOR].rgb * floor_share * saturate(cells[FLOOR].a) * level);
     found = any(isnan(found)) || any(isinf(found)) ? 0.0 : max(found, 0.0);
     float3 was = reflected[at.xy];
     was = any(isnan(was)) || any(isinf(was)) ? 0.0 : max(was, 0.0);
@@ -312,6 +345,9 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    // Not under the room's floor in a close view (`VICTORY_AMBIENT_FLOOR`): a wall that fills the
+    // view sends out what is already dark, and the estimate, taken from the view, would follow it.
+    if (floor_share > 0.0) found = max(found, cells[FLOOR].rgb * floor_share * saturate(cells[FLOOR].a) * level * open);
     if (any(isnan(found)) || any(isinf(found)) || any(found < 0.0)) found = 0.0;
     float3 was = unpack(light[p]);
     if (any(isnan(was)) || any(isinf(was)) || any(was < 0.0)) was = 0.0;

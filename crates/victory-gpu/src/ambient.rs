@@ -305,7 +305,7 @@ const SOURCE: &str = crate::shader_sources::AMBIENT;
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
-const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS) * 16;
+const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS + 1) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
 /// Bytes of the depth kept: a float a texel, up to 2560x1440 (a larger depth
 /// is not kept, and the reflections read the frame's own alone, as before).
@@ -324,6 +324,8 @@ struct Pass {
     cells: ID3D12Resource,
     points: ID3D12Resource,
     depths: ID3D12Resource,
+    /// The floor's counts, in memory the host reads ([`floor_line`]): the buffer and its mapping.
+    stats: Option<(ID3D12Resource, usize)>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Pass {}
@@ -369,6 +371,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
         depths: made(DEPTH_BYTES)?,
+        stats: None,
     })
 }
 
@@ -376,11 +379,75 @@ fn pass() -> Option<&'static Pass> {
     static PASS: OnceLock<Option<Pass>> = OnceLock::new();
     PASS.get_or_init(|| {
         let host = host()?;
-        make(&host.device, |bytes| host.uav_buffer(bytes))
+        let mut pass = make(&host.device, |bytes| host.uav_buffer(bytes))
             .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for the indirect light"))
-            .ok()
+            .ok()?;
+        // (Bound always, a small buffer of ours; written only with the floor on.)
+        pass.stats = host.shared_buffer(STATS_BYTES).map(|(buffer, data)| {
+            // SAFETY: a fresh mapping of at least that many bytes.
+            unsafe { std::ptr::write_bytes(data, 0, STATS_BYTES as usize) };
+            (buffer, data as usize)
+        });
+        pass.stats.is_some().then_some(pass)
     })
     .as_ref()
+}
+
+/// Bytes of the floor's counts (four words).
+const STATS_BYTES: u64 = 16;
+
+/// The room's floor for the estimate (`VICTORY_AMBIENT_FLOOR=<share>`, e.g. 0.6; off by default):
+/// in a close view (under three metres, fully from one metre) the indirect light is not let under
+/// `share` of the light the room was seen to send out. The estimate is taken from the view: a wall
+/// that fills it sends out what is already dark, and the estimate followed it down within a second
+/// (a close view at a wall turned dark, grainy and blue, its figure black). The floor follows the
+/// room's slow mean while the view is three metres or more deep, down as well as up (a dark room,
+/// the night: a dark floor); closer, it keeps what it had, halving in about [`FLOOR_HALF_FRAMES`]
+/// frames, never under the slow mean. A cut straight from a bright place into a close view of a
+/// dark one keeps the bright floor for that long (seen as a light that fades).
+fn floor_share() -> f32 {
+    static SHARE: OnceLock<f32> = OnceLock::new();
+    *SHARE.get_or_init(|| parse_floor(std::env::var("VICTORY_AMBIENT_FLOOR").ok().as_deref()))
+}
+
+/// [`floor_share`] from the switch's value: a share from 0 (off) to 1.
+fn parse_floor(v: Option<&str>) -> f32 {
+    v.and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0).map_or(0.0, |v| v.min(1.0))
+}
+
+/// Frames in which the floor halves in a close view (some 8 s at 30 frames a second).
+const FLOOR_HALF_FRAMES: f32 = 240.0;
+
+/// The floor's line every 5 s while it is on: frames, those in which it rose over the room's mean
+/// (it lit a close view), its level and the view's distance at the last frame.
+fn floor_line(stats: usize) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if last.is_some_and(|t| now.duration_since(t).as_secs() < 5) {
+        return;
+    }
+    *last = Some(now);
+    let p = stats as *mut u32;
+    // SAFETY: the mapping of our four words; the card may be writing (a count read early is read
+    // whole the next time).
+    let [frames, rose, level, dist] = std::array::from_fn(|k| unsafe { p.add(k).read_volatile() });
+    // SAFETY: as above.
+    unsafe {
+        p.write_volatile(0);
+        p.add(1).write_volatile(0);
+    }
+    if frames > 0 {
+        tracing::info!(
+            frames,
+            rose,
+            level = f32::from_bits(level),
+            distance_m = f32::from_bits(dist),
+            "ambient floor (VICTORY_AMBIENT_FLOOR), last 5 s: in {rose} of {frames} frames it lit a close view; its level {:.3}, the view {:.1} m deep",
+            f32::from_bits(level),
+            f32::from_bits(dist)
+        );
+    }
 }
 
 fn uav_barrier(list: &ID3D12GraphicsCommandList) {
@@ -600,6 +667,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     list.keep(&pass.cells);
     list.keep(&pass.points);
     list.keep(&pass.depths);
+    if let Some((stats, _)) = &pass.stats {
+        list.keep(stats);
+    }
     let size_word = u64::from(views.depth_size[0]) << 32 | u64::from(views.depth_size[1]);
     let frame = crate::frame::current();
     // The depth kept, if it is of this size and of this frame or the two before.
@@ -609,7 +679,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         && frame.wrapping_sub(DEPTH_KEPT_IN.load(Ordering::Relaxed)) <= 2;
     let [strength, radius] = shade();
     let floats = [level, constant, strength, radius, 0.1, 0.45];
-    let mut words = [0u32; 14];
+    let mut words = [0u32; 16];
     for (to, v) in words.iter_mut().zip(floats) {
         *to = v.to_bits();
     }
@@ -621,6 +691,8 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
     words[12] = u32::from(kept);
     words[13] = garbage();
+    words[14] = 0.5f32.powf(1.0 / FLOOR_HALF_FRAMES).to_bits();
+    words[15] = floor_share().to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -628,12 +700,15 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     unsafe {
         uav_barrier(l);
         l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 14, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, 16, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(1, views.depth);
         l.SetComputeRootDescriptorTable(2, views.image);
         l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(5, pass.depths.GetGPUVirtualAddress());
+        if let Some((stats, _)) = &pass.stats {
+            l.SetComputeRootUnorderedAccessView(6, stats.GetGPUVirtualAddress());
+        }
         let run = |pso: &ID3D12PipelineState, x, y, z| {
             l.SetPipelineState(pso);
             l.Dispatch(x, y, z);
@@ -644,6 +719,11 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 run(&pass.keep, 8, 9, 1);
                 run(&pass.mean, 1, 1, 1);
                 KEPT.store(true, Ordering::Relaxed);
+                if floor_share() > 0.0
+                    && let Some((_, data)) = pass.stats
+                {
+                    floor_line(data);
+                }
             }
             Role::Air => run(&pass.air, views.size[0].div_ceil(8), views.size[1].div_ceil(8), views.slices.div_ceil(2)),
             Role::Resolve => {
@@ -713,6 +793,18 @@ mod tests {
         assert_eq!(role(b"..CS_Program31.."), None);
         assert_eq!(role(b"..CS_Program15.."), None);
         assert_eq!(role(b"..CS_Program32"), None);
+    }
+
+    #[test]
+    fn the_floor_switch_is_a_share_or_off() {
+        assert_eq!(parse_floor(None), 0.0);
+        assert_eq!(parse_floor(Some("0.6")), 0.6);
+        assert_eq!(parse_floor(Some(" 0 ")), 0.0);
+        assert_eq!(parse_floor(Some("off")), 0.0);
+        assert_eq!(parse_floor(Some("2")), 1.0);
+        // The fall a frame halves the floor in FLOOR_HALF_FRAMES frames.
+        let d = 0.5f32.powf(1.0 / FLOOR_HALF_FRAMES);
+        assert!((d.powf(FLOOR_HALF_FRAMES) - 0.5).abs() < 1e-3);
     }
 
     #[test]
