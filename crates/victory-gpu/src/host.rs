@@ -402,10 +402,15 @@ pub(crate) fn keep_high(device: &ID3D12Device, object: &impl Interface) {
 }
 
 /// New memory (made with [`not_resident`]) is resident when this returns.
+/// Counted by the place that asked ([`RESIDENT_BY`]): the calls ran at about
+/// three times 0.8.2's rate on one PC, and single waits reached 1.6 s under
+/// memory pressure (#462), with nothing to tell which kind of memory waited.
+#[track_caller]
 pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> windows::core::Result<()> {
     if !wait_resident() {
         return Ok(());
     }
+    let caller = std::panic::Location::caller();
     let started = std::time::Instant::now();
     let object: ID3D12Pageable = object.cast()?;
     // SAFETY: a live heap or resource of the device's.
@@ -414,18 +419,46 @@ pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> window
     RESIDENT[0].fetch_add(1, Ordering::Relaxed);
     RESIDENT[1].fetch_add(us, Ordering::Relaxed);
     RESIDENT[2].fetch_max(us, Ordering::Relaxed);
+    {
+        // (A handful of places; a kernel call costs far more than the lock.)
+        let mut by = RESIDENT_BY.lock().unwrap_or_else(|e| e.into_inner());
+        match by.iter_mut().find(|(at, ..)| std::ptr::eq(*at, caller)) {
+            Some((_, n, all, most)) => {
+                *n += 1;
+                *all += us;
+                *most = (*most).max(us);
+            }
+            None => by.push((caller, 1, us, us)),
+        }
+    }
     static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = RESIDENT[0].load(Ordering::Relaxed);
     if n >= 1000 * (SAID.load(Ordering::Relaxed) + 1) {
         SAID.store(n / 1000, Ordering::Relaxed);
+        let by = {
+            let mut by = RESIDENT_BY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            by.sort_unstable_by_key(|&(_, _, all, _)| std::cmp::Reverse(all));
+            by.iter()
+                .take(6)
+                .map(|(at, n, all, most)| {
+                    let file = at.file().rsplit(['/', '\\']).next().unwrap_or(at.file());
+                    format!("{file}:{} {n} times {:.1} ms (longest {:.1})", at.line(), *all as f64 / 1e3, *most as f64 / 1e3)
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
         tracing::info!(
-            "new memory waited for (VICTORY_WAIT_RESIDENT=0: not), since the start: {n} times, {:.1} ms, the longest {:.1} ms",
+            "new memory waited for (VICTORY_WAIT_RESIDENT=0: not), since the start: {n} times, {:.1} ms, the longest {:.1} ms; by the place that asked, the longest in all first: {by}",
             RESIDENT[1].load(Ordering::Relaxed) as f64 / 1000.0,
             RESIDENT[2].load(Ordering::Relaxed) as f64 / 1000.0
         );
     }
     made
 }
+
+/// [`resident`]'s calls by the place that made them: calls, microseconds,
+/// the longest.
+static RESIDENT_BY: Mutex<Vec<(&'static std::panic::Location<'static>, u64, u64, u64)>> = Mutex::new(Vec::new());
 
 /// Times, microseconds and the longest of [`resident`].
 static RESIDENT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
@@ -1281,6 +1314,17 @@ fn framegen_reserve_of(budget: u64) -> u64 {
     (budget / 16).clamp(256 << 20, 512 << 20)
 }
 
+/// The budget planned with, from the system's (or the limit's) `base`, less
+/// frame generation's share `reserve` and what DLSS's failures took off it
+/// (`shed`), the two together a quarter of `base` at most; and whether that
+/// quarter held them. Each alone took up to 512 and 2,048 MB, so on an 8 GB
+/// card (a budget of 7.2 GB) textures could keep under 4.7 GB of it.
+fn budget_after(base: u64, reserve: u64, shed: u64) -> (u64, bool) {
+    let off = reserve.saturating_add(shed);
+    let most = base / 4;
+    (base - off.min(most), off > most)
+}
+
 /// Bytes taken off the budget of the card's memory since DLSS ran out of it ([`dlss_out_of_memory`]).
 static DLSS_SHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1620,6 +1664,18 @@ mod tests {
         assert_eq!(super::framegen_reserve_of(mb(5600)), mb(350)); // 8 GB
         assert_eq!(super::framegen_reserve_of(mb(11_013)), mb(512)); // 12 GB
         assert_eq!(super::framegen_reserve_of(mb(28_400)), mb(512)); // 32 GB
+    }
+
+    /// Frame generation's share and DLSS's failures together take a quarter
+    /// of the budget at most.
+    #[test]
+    fn reserve_and_shed_together_take_a_quarter_at_most() {
+        let mb = |n: u64| n << 20;
+        assert_eq!(super::budget_after(mb(7200), mb(450), 0), (mb(6750), false));
+        assert_eq!(super::budget_after(mb(7200), mb(450), mb(2048)), (mb(5400), true));
+        assert_eq!(super::budget_after(mb(11_200), mb(512), mb(2048)), (mb(8640), false));
+        assert_eq!(super::budget_after(mb(4000), 0, mb(1024)), (mb(3000), true));
+        assert_eq!(super::budget_after(mb(4000), 0, mb(512)), (mb(3488), false));
     }
 
     /// What DLSS's failures take off the budget grows in steps and stops.
@@ -13605,12 +13661,25 @@ impl Host {
         }
         // (`VICTORY_VRAM_BUDGET_MB`: no more than that is taken as the budget; without it,
         // frame generation's share is left free)
-        let budget = match vram_budget_cap() {
-            Some(cap) => own.Budget.min(cap),
-            None => own.Budget - framegen_reserve(own.Budget),
+        let (base, reserve) = match vram_budget_cap() {
+            Some(cap) => (own.Budget.min(cap), 0),
+            None => (own.Budget, framegen_reserve(own.Budget)),
         };
-        // (Lower by what DLSS's failures took off it, never under half.)
-        let budget = budget.saturating_sub(DLSS_SHED.load(Ordering::Relaxed)).max(budget / 2);
+        // (Lower by what DLSS's failures took off it: with frame generation's share, a
+        // quarter of the budget at most.)
+        let shed = DLSS_SHED.load(Ordering::Relaxed);
+        let (budget, held) = budget_after(base, reserve, shed);
+        if held {
+            static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+            if SAID.swap(shed, Ordering::Relaxed) != shed {
+                tracing::info!(
+                    "the card's budget is taken {} MB lower, a quarter of its {} MB, not the {} MB of frame generation's share and DLSS's failures together",
+                    (base - budget) >> 20,
+                    base >> 20,
+                    (reserve + shed) >> 20
+                );
+            }
+        }
         // For the rows kept for a removal ([`video_memory_row`]).
         VIDEO_PEAK[0].fetch_max(own.CurrentUsage, Ordering::Relaxed);
         VIDEO_PEAK[1].fetch_min(own.Budget, Ordering::Relaxed);

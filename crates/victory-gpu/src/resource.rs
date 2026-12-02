@@ -2323,6 +2323,8 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         });
         MADE_IN_PC.set(false);
         NOT_RESIDENT.set(false);
+        // (Not an answer to the reserved texture asked for above.)
+        CREATE_ANSWER.set(None);
         let texture = match texture {
             Some(texture) => Some(texture),
             None => host_texture(&r.desc.level_from(base), r.host.state, clear),
@@ -2337,10 +2339,18 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             // again later: latched, one failure at the memory's ceiling left the texture
             // without a host copy, and what shows it black, for the rest of the run. The
             // rule after VIctory-Belobug-AMD 803a301c (eikkapine).
+            // The host's own answer decides where there is one: out of memory is a want of
+            // memory, any other refusal (a shape it does not take) is for good, even under
+            // pressure. Without an answer (no call was made) the state of memory decides,
+            // as before. 0.8.3 took every refusal under pressure for a want of memory, so a
+            // shape the host refuses was asked again every half second, each time with a
+            // warning.
+            let answer = CREATE_ANSWER.replace(None);
+            let out_of_memory = answer.is_some_and(|code| code == windows::Win32::Foundation::E_OUTOFMEMORY.0);
             let transient = NOT_RESIDENT.replace(false)
-                || crate::residency::upload_refused()
-                || crate::residency::pressured()
-                || !room_lately();
+                || out_of_memory
+                || answer.is_none()
+                    && (crate::residency::upload_refused() || crate::residency::pressured() || !room_lately());
             let n = if transient {
                 r.host.refused_at.store(crate::host::now_ms().max(1), Relaxed);
                 REFUSALS[0].fetch_add(1, Relaxed) + 1
@@ -3933,6 +3943,9 @@ thread_local! {
     /// The last host texture this thread asked for was made and could not be made resident
     /// (set by [`host_texture_as`], taken by [`hosted`]): a want of memory.
     static NOT_RESIDENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The host's answer (an HRESULT) when it refused the last host texture this thread
+    /// asked for (set by [`host_texture_as`], taken by [`hosted`]).
+    static CREATE_ANSWER: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 /// Title textures (by address) whose host copy was made in the PC's memory
@@ -4141,7 +4154,13 @@ fn host_texture_as(
     };
     if let Err(e) = &made {
         crate::residency::allocation_error(e);
-        tracing::warn!(error = %e, desc = ?d, reserved, "no host texture");
+        CREATE_ANSWER.set(Some(e.code().0));
+        // (The first eight, then at powers of two: a refusal may be asked again.)
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n <= 8 || n.is_power_of_two() {
+            tracing::warn!(error = %e, desc = ?d, reserved, so_far = n, "no host texture");
+        }
     }
     if !reserved
         && made.is_ok()
@@ -4759,7 +4778,9 @@ fn placed_seen(address: u64, desc: &[u32; 14], r: usize) {
     }
     PLACED_SEEN.with_borrow_mut(|seen| {
         if seen.len() >= 1 << 16 {
+            // (And its room: cleared alone, a full table kept some 9 MB a thread.)
             seen.clear();
+            seen.shrink_to(1 << 12);
         }
         seen.insert((address, *desc), r);
     });

@@ -844,6 +844,12 @@ impl Physical {
 struct Pages {
     next_page: usize,
     pages: HashMap<usize, Slice>,
+    /// Once numbers are given again ([`Pages::take`]): the free runs of
+    /// numbers below [`PAGE_LIMIT`], by their first, with their length in
+    /// numbers (a multiple of [`FRAMES`]). Made from `pages` once, then kept
+    /// by `take` and [`Pages::give_back`]: 0.8.3 sorted every page number of
+    /// the title's under the table's write lock at each allocation.
+    free: Option<std::collections::BTreeMap<usize, usize>>,
 }
 
 /// The first page number given out; 0 stays unused.
@@ -872,23 +878,66 @@ impl Pages {
         REUSING.call_once(|| {
             tracing::info!("page numbers reach the title's 21 bits: freed ones are given again (VICTORY_PAGE_REUSE=0: not)");
         });
-        let mut used: Vec<usize> = self.pages.keys().copied().collect();
-        used.sort_unstable();
-        free_run(used, len)
+        let pages = &self.pages;
+        let free = self.free.get_or_insert_with(|| {
+            let mut used: Vec<usize> = pages.keys().copied().collect();
+            used.sort_unstable();
+            free_runs(used)
+        });
+        take_run(free, len)
+    }
+
+    /// Number `number` was freed: once numbers are given again, its run is
+    /// free ([`Pages::free`]), joined with the free runs beside it.
+    fn give_back(&mut self, number: usize) {
+        if let Some(free) = &mut self.free
+            && number < PAGE_LIMIT
+        {
+            give_run(free, number, FRAMES);
+        }
     }
 }
 
-/// The lowest `start` from [`FIRST_PAGE`] where `len` (a multiple of
-/// [`FRAMES`]) numbers below [`PAGE_LIMIT`] are all outside `used` (sorted).
-fn free_run(used: impl IntoIterator<Item = usize>, len: usize) -> Option<usize> {
+/// The free runs (first, numbers) from [`FIRST_PAGE`] to [`PAGE_LIMIT`]
+/// between the numbers of `used` (sorted).
+fn free_runs(used: impl IntoIterator<Item = usize>) -> std::collections::BTreeMap<usize, usize> {
+    let mut runs = std::collections::BTreeMap::new();
     let mut start = FIRST_PAGE;
     for at in used.into_iter().chain([PAGE_LIMIT]) {
-        if at.checked_sub(start).is_some_and(|gap| gap >= len) {
-            return Some(start);
+        if at > start {
+            runs.insert(start, at - start);
         }
-        start = start.max(at.checked_add(FRAMES)?);
+        let Some(next) = at.checked_add(FRAMES) else { break };
+        start = start.max(next);
     }
-    None
+    runs
+}
+
+/// The lowest run of `free` that holds `len` numbers is cut from its start,
+/// which is returned; `None` if no run does.
+fn take_run(free: &mut std::collections::BTreeMap<usize, usize>, len: usize) -> Option<usize> {
+    let (&start, &have) = free.iter().find(|&(_, &have)| have >= len)?;
+    free.remove(&start);
+    if have > len {
+        free.insert(start + len, have - len);
+    }
+    Some(start)
+}
+
+/// `len` numbers from `start` are free again: joined with the runs that end
+/// where it starts and start where it ends.
+fn give_run(free: &mut std::collections::BTreeMap<usize, usize>, mut start: usize, mut len: usize) {
+    if let Some((&before, &n)) = free.range(..start).next_back()
+        && before + n == start
+    {
+        free.remove(&before);
+        start = before;
+        len += n;
+    }
+    if let Some(n) = free.remove(&(start + len)) {
+        len += n;
+    }
+    free.insert(start, len);
 }
 
 /// Where the title sees its pages: [`Physical::views`] the other way.
@@ -1085,6 +1134,7 @@ static PAGES: LazyLock<RwLock<Pages>> = LazyLock::new(|| {
         // Page numbers are opaque to titles.
         next_page: FIRST_PAGE,
         pages: HashMap::new(),
+        free: None,
     })
 });
 
@@ -1327,7 +1377,15 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     big_call(format_args!("pages-"), numbers.first().copied().unwrap_or(0), n * PAGE);
     let mut table = page_table_mut();
     // Dropped without the lock: the last page of a section unmaps its window.
-    let gone: Vec<Slice> = numbers.iter().filter_map(|number| table.pages.remove(number)).collect();
+    let gone: Vec<Slice> = numbers
+        .iter()
+        .filter_map(|&number| {
+            let slice = table.pages.remove(&number)?;
+            table.give_back(number);
+            Some(slice)
+        })
+        .collect();
+    let reusing = table.free.is_some();
     drop(table);
     let _ = TITLE_PAGES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(gone.len())));
     // Page numbers that were not the title's (freed twice, or never given):
@@ -1338,6 +1396,19 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
             "free-unknown-page",
             format_args!("XMemFreePhysicalPages: {unknown} of {} page numbers were not the title's; left out", numbers.len()),
         );
+        // Once numbers are given again a stale free may name a number given
+        // since to another allocation: said at powers of two from then on
+        // (the line above is said once).
+        if reusing {
+            static STALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = STALE.fetch_add(unknown as u64, Ordering::Relaxed) + unknown as u64;
+            if (n - unknown as u64).checked_ilog2() != n.checked_ilog2() {
+                tracing::warn!(
+                    so_far = n,
+                    "XMemFreePhysicalPages: page numbers that were not the title's freed while numbers are given again"
+                );
+            }
+        }
     }
     drop(gone);
     1
@@ -3756,7 +3827,7 @@ mod tests {
 
     #[test]
     fn page_numbers_freed_are_given_again_past_the_title_s_21_bits() {
-        let mut table = Pages { next_page: PAGE_LIMIT - 2 * FRAMES, pages: HashMap::new() };
+        let mut table = Pages { next_page: PAGE_LIMIT - 2 * FRAMES, pages: HashMap::new(), free: None };
         // The last numbers that fit, as before.
         assert_eq!(table.take(2), Some(PAGE_LIMIT - 2 * FRAMES));
         assert_eq!(table.next_page, PAGE_LIMIT);
@@ -3764,13 +3835,32 @@ mod tests {
         assert_eq!(table.take(3), Some(FIRST_PAGE));
         assert_eq!(table.take(usize::MAX), None);
         let f = |k: usize| FIRST_PAGE + k * FRAMES;
-        assert_eq!(free_run([f(0), f(1), f(3)], FRAMES), Some(f(2)));
-        assert_eq!(free_run([f(0), f(1), f(3)], 2 * FRAMES), Some(f(4)));
-        assert_eq!(free_run([], PAGE_LIMIT - FIRST_PAGE), Some(FIRST_PAGE));
-        assert_eq!(free_run([f(0)], PAGE_LIMIT - FIRST_PAGE), None);
-        assert_eq!(free_run([], PAGE_LIMIT - FIRST_PAGE + FRAMES), None);
-        let p = free_run([PAGE_LIMIT - FRAMES], FRAMES).unwrap();
+        // (No page of the table was there: what was given is free in its runs.)
+        assert_eq!(table.take(1), Some(f(3)));
+        let free_run = |used: &[usize], len: usize| take_run(&mut free_runs(used.iter().copied()), len);
+        assert_eq!(free_run(&[f(0), f(1), f(3)], FRAMES), Some(f(2)));
+        assert_eq!(free_run(&[f(0), f(1), f(3)], 2 * FRAMES), Some(f(4)));
+        assert_eq!(free_run(&[], PAGE_LIMIT - FIRST_PAGE), Some(FIRST_PAGE));
+        assert_eq!(free_run(&[f(0)], PAGE_LIMIT - FIRST_PAGE), None);
+        assert_eq!(free_run(&[], PAGE_LIMIT - FIRST_PAGE + FRAMES), None);
+        let p = free_run(&[PAGE_LIMIT - FRAMES], FRAMES).unwrap();
         assert_eq!((p >> 4 & 0x1f_ffff) << 4, p);
+    }
+
+    /// Freed numbers join the runs beside them, and the lowest run that
+    /// holds an ask is cut from its start.
+    #[test]
+    fn freed_page_numbers_join_their_neighbours() {
+        let f = |k: usize| FIRST_PAGE + k * FRAMES;
+        let mut free = free_runs([f(0), f(1), f(2), f(3), f(4)]);
+        assert_eq!(free.first_key_value(), Some((&f(5), &(PAGE_LIMIT - f(5)))));
+        give_run(&mut free, f(1), FRAMES);
+        give_run(&mut free, f(3), FRAMES);
+        assert_eq!(take_run(&mut free, 2 * FRAMES), Some(f(5)), "no two free side by side below");
+        give_run(&mut free, f(2), FRAMES);
+        assert_eq!(free.get(&f(1)), Some(&(3 * FRAMES)), "joined with both neighbours");
+        assert_eq!(take_run(&mut free, 3 * FRAMES), Some(f(1)));
+        assert_eq!(take_run(&mut free, FRAMES), Some(f(7)));
     }
 
     #[test]

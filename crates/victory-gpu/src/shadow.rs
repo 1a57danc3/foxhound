@@ -576,9 +576,15 @@ fn window_card_most() -> u64 {
 /// buffers at 2048 ([`default_card_limits_mb`]), moved the reads of the
 /// title's allocator off the bus: the release build's gameplay went from
 /// 3 to 21-25 fps (2026-11-26).
+///
+/// From a budget of 6.5 GiB on: an 8 GB card's budget is 7.1 to 7.3 GB, under
+/// the 8 GiB this began at, so on those cards (#414, #440, #441) every window
+/// stayed in the PC's memory and shaders read the title's allocator over the
+/// bus. A window still goes to the card only while a fifth of the budget is
+/// free.
 fn default_window_card_mb(local_vram_budget: Option<u64>) -> u64 {
     match local_vram_budget.map(|b| b >> 20) {
-        Some(mb) if mb >= 8 * 1024 => (mb * 9 / 100).min(1024),
+        Some(mb) if mb >= 6 * 1024 + 512 => (mb * 9 / 100).min(1024),
         _ => 0,
     }
 }
@@ -8063,9 +8069,68 @@ static LOOSE: std::sync::RwLock<BTreeMap<(u64, u64), Arc<Shadow>>> = std::sync::
 /// With it the choice is looked up under the read lock first; only a window
 /// not there yet takes the write lock. Port of the lookup half of
 /// VIctory-SandBar d0132b24 (SandBar-developer), GPL-3.0. Read once.
+///
+/// Unset, it is on whenever windows are fine ([`fine`]), the only case it
+/// acts in: 0.8.3 set a fine grid and tails on 16 GB PCs without it, a
+/// layout never measured so. `=0` turns it off.
 fn loose_read() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_LOOSE_READ").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| match std::env::var("VICTORY_LOOSE_READ").ok().as_deref().map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => fine(),
+    })
+}
+
+/// Since the start: the windows' table taken for writing by [`loose`], the
+/// times it was held by another thread then (a wait), and new windows over
+/// bytes another window that shaders write lies over too (two copies of
+/// the same bytes, with nothing on the card keeping them alike).
+static LOOSE_WRITES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// The windows' table for writing, counted ([`LOOSE_WRITES`]); a wait is
+/// said at powers of two.
+fn loose_write() -> std::sync::RwLockWriteGuard<'static, BTreeMap<(u64, u64), Arc<Shadow>>> {
+    LOOSE_WRITES[0].fetch_add(1, Ordering::Relaxed);
+    match LOOSE.try_write() {
+        Ok(map) => map,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let n = LOOSE_WRITES[1].fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_power_of_two() && n >= 64 {
+                tracing::info!(
+                    waits = n,
+                    takes = LOOSE_WRITES[0].load(Ordering::Relaxed),
+                    fine = fine(),
+                    loose_read = loose_read(),
+                    "the windows' table was waited for to write (VICTORY_LOOSE_READ: looks under the read lock first)"
+                );
+            }
+            LOOSE.write().unwrap_or_else(|e| e.into_inner())
+        }
+    }
+}
+
+/// A new window `[start, start + len)` is made in `map`: counted if another
+/// window there that shaders write lies over the same bytes ([`LOOSE_WRITES`]).
+fn note_overlap(map: &BTreeMap<(u64, u64), Arc<Shadow>>, start: u64, len: u64) {
+    if !fine() {
+        return;
+    }
+    let (cell, _) = window_of(start, start + len, WINDOW);
+    let over = map
+        .range((cell, 0)..(start + len, 0))
+        .any(|(&(s, l), shadow)| s < start + len && s + l > start && shadow.written());
+    if over {
+        let n = LOOSE_WRITES[2].fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || n.is_power_of_two() {
+            tracing::info!(
+                so_far = n,
+                "a new window lies over bytes another window that shaders write holds too: two copies on the card, \
+                 nothing keeps them alike (VICTORY_WINDOW_KB / VICTORY_WINDOW_TAILS)"
+            );
+        }
+    }
 }
 
 fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Shadow>> {
@@ -8111,7 +8176,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
             return Some(shadow.clone());
         }
     }
-    let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
+    let mut map = loose_write();
     let (start, len) = if unsized_ask && tails() {
         let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
         longest_tail(there, address, end).unwrap_or_else(|| tail_of(address, end))
@@ -8128,6 +8193,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         note(shadow);
         return Some(shadow.clone());
     }
+    note_overlap(&map, start, len);
     // In place, if asked for and the window's memory can be opened: the
     // window is the title's own memory, with nothing to copy.
     if let Some(placed) = crate::port::place_for(start, len, true).or_else(|| crate::inplace::place_for(start, len, true)) {
@@ -8917,6 +8983,8 @@ mod window_tests {
         const GIB: u64 = 1 << 30;
         assert_eq!(super::default_window_card_mb(None), 0);
         assert_eq!(super::default_window_card_mb(Some(6 * GIB)), 0);
+        // An 8 GB card's budget (#441: 7,215 MB).
+        assert_eq!(super::default_window_card_mb(Some(7215 << 20)), 649);
         assert_eq!(super::default_window_card_mb(Some(8 * GIB)), 737);
         assert_eq!(super::default_window_card_mb(Some(11229 << 20)), 1010);
         assert_eq!(super::default_window_card_mb(Some(24 * GIB)), 1024);

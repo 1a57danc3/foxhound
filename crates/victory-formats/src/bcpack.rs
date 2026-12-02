@@ -35,6 +35,25 @@ struct Scratch {
     bc7: Vec<(Bc7Ep, Bc7Ix)>,
 }
 
+impl Scratch {
+    /// The most bytes a buffer keeps between decodes: one that grew past it
+    /// for a large texture is let go after the decode. Kept, each decoding
+    /// thread held its largest buffer for the whole run.
+    const KEEP: usize = 8 << 20;
+
+    fn trim(&mut self) {
+        fn trim<T>(v: &mut Vec<T>) {
+            if v.capacity() * size_of::<T>() > Scratch::KEEP {
+                *v = Vec::new();
+            }
+        }
+        trim(&mut self.records);
+        trim(&mut self.plain);
+        trim(&mut self.bc6);
+        trim(&mut self.bc7);
+    }
+}
+
 thread_local! {
     static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
 }
@@ -331,7 +350,9 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
     let mut refs = [0u64; 3];
     let result = SCRATCH.with(|cell| {
         if let Ok(mut scratch) = cell.try_borrow_mut() {
-            decode_counted(bc, src, dst, tables, &mut scratch, &mut refs)
+            let decoded = decode_counted(bc, src, dst, tables, &mut scratch, &mut refs);
+            scratch.trim();
+            decoded
         } else {
             let mut scratch = Scratch::default();
             decode_counted(bc, src, dst, tables, &mut scratch, &mut refs)
