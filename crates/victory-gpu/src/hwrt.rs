@@ -240,7 +240,7 @@ impl Registry {
     pub fn latest_top(&self, frame: u64) -> Option<u64> {
         self.entries
             .iter()
-            .filter(|(&a, e)| e.kind == Kind::Top && e.named >= frame && !self.stale(a))
+            .filter(|(a, e)| e.kind == Kind::Top && e.named >= frame && !self.stale(**a))
             .max_by_key(|(_, e)| e.seq)
             .map(|(&a, _)| a)
     }

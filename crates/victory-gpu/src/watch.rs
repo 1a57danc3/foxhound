@@ -190,7 +190,7 @@ impl Journal {
         if last.saturating_sub(first) <= 4 {
             (first..last).filter(|page| self.written_fast.get(page).is_some_and(|&w| w > since)).count()
         } else {
-            self.written.range(first..last).filter(|(_, &w)| w > since).count()
+            self.written.range(first..last).filter(|(_, w)| **w > since).count()
         }
     }
 
@@ -1287,7 +1287,7 @@ pub(crate) fn written_ranges_after(start: usize, end: usize, since: u64) -> Vec<
     if last.saturating_sub(first) <= 4 {
         (first..last).filter(|page| j.written_fast.get(page).is_some_and(|&w| w > since)).for_each(&mut add);
     } else {
-        j.written.range(first..last).filter(|(_, &w)| w > since).for_each(|(&page, _)| add(page));
+        j.written.range(first..last).filter(|(_, w)| **w > since).for_each(|(&page, _)| add(page));
     }
     out
 }

@@ -3577,7 +3577,7 @@ fn census_kind(flags: u32) -> u8 {
 
 /// Adds (or takes off) a texture of `bytes` of kind `kind` to [`CENSUS`].
 #[cfg(windows)]
-fn census(kind: u8, bytes: u64, add: bool) {
+fn note_census(kind: u8, bytes: u64, add: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     let size = match bytes >> 20 {
         0..4 => 5,
@@ -3620,7 +3620,7 @@ impl HostTexture {
     /// Counted in [`CENSUS`] as kind `kind` (once).
     fn counted_as(&self, kind: u8) {
         if self.census.compare_exchange(0, kind + 1, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
-            census(kind, self.bytes, true);
+            note_census(kind, self.bytes, true);
         }
     }
 
@@ -3686,7 +3686,7 @@ impl Drop for HostTexture {
         HOST_TEXTURES[1].fetch_sub(self.bytes, Relaxed);
         let kind = self.census.load(Relaxed);
         if kind != 0 {
-            census(kind - 1, self.bytes, false);
+            note_census(kind - 1, self.bytes, false);
         }
         if self.filled {
             KINDS[0].fetch_sub(1, Relaxed);

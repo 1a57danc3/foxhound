@@ -207,7 +207,7 @@ fn placed_read_on_cpu(does: &[Does], written: &[(usize, usize)]) -> bool {
             // (A copy or fill that flights stop on the CPU is taken by `plan`, which does it in
             // front of all the lists; `plan`'s rule for copies at their place refuses it if it
             // reads this destination behind the copy.)
-            Does::Copy { src, len: n, asked: false } | Does::Fill { src, len: n, asked: false, .. } => meet((src, src + n), to),
+            Does::Copy { src, len: n, asked: false, .. } | Does::Fill { src, len: n, asked: false, .. } => meet((src, src + n), to),
             Does::Placed { src, len: n, .. } => meet((src, src + n), to),
             _ => false,
         })
@@ -2148,7 +2148,7 @@ mod placed_wait_tests {
         let on_card = vec![does[0], Does::Fill { src: 0x1080, len: 0x40, asked: true, to: true }];
         assert!(!placed_read_on_cpu(&on_card, &written));
         // Ahead of the copy it reads what was there before, as it should: not refused.
-        let ahead = vec![does[1].clone(), does[0].clone()];
+        let ahead = vec![does[1], does[0]];
         assert!(!placed_read_on_cpu(&ahead, &written));
     }
 

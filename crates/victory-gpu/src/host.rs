@@ -15086,7 +15086,7 @@ mod address_set_tests {
 
     /// The scan it replaces.
     fn not_among_by_scan(items: &[(usize, u32)], listed: &[usize]) -> Vec<(usize, u32)> {
-        items.iter().filter(|i| !listed.iter().any(|&l| l == i.0)).copied().collect()
+        items.iter().filter(|i| !listed.contains(&i.0)).copied().collect()
     }
 
     /// A small generator of mixed inputs: repeats, overlaps, addresses 16 apart as copies' are.

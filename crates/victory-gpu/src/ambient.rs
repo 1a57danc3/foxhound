@@ -301,7 +301,6 @@ fn shade() -> [f32; 2] {
     })
 }
 
-const SOURCE: &str = crate::shader_sources::AMBIENT;
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
