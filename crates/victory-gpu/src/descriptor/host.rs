@@ -3534,6 +3534,34 @@ impl HostHeap {
         self.mirrored()
     }
 
+    /// Log only (#414, long sessions): of the host slots `[from, from + n)`,
+    /// those that keep a host resource alive ([`HostHeap::replace_kept`]),
+    /// and of them those made from a record whose view is gone (its title
+    /// resource released): such a slot keeps the host resource, and its card
+    /// memory, until the slot is written again, after our counters have let
+    /// it go. Each slot's own lock, briefly; for a window a call.
+    pub(crate) fn kept_census(&self, from: usize, n: usize) -> (u64, u64) {
+        let (mut kept, mut stale) = (0, 0);
+        let end = from.saturating_add(n).min(self.kept.len());
+        for index in from..end {
+            let holds = self.kept[index].lock().unwrap_or_else(|e| e.into_inner()).is_some();
+            if !holds {
+                continue;
+            }
+            kept += 1;
+            let key = self.made.get(index as u32).unwrap_or(0);
+            if key != 0 && key >> 32 != 0 && !super::record_alive(key) {
+                stale += 1;
+            }
+        }
+        (kept, stale)
+    }
+
+    /// Host slots in all (for [`HostHeap::kept_census`]'s windows).
+    pub(crate) fn slots(&self) -> usize {
+        self.kept.len()
+    }
+
     /// The title slots the heap was made with a host counterpart for: fixed
     /// for the heap's life (the adaptive line may give it more, [`HostHeap::count`]).
     pub(crate) fn share(&self) -> u32 {

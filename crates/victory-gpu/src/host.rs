@@ -12499,6 +12499,27 @@ impl Meter {
                     crate::pipeline::made(),
                     mb(used.saturating_sub(ours))
                 );
+                // Long sessions (#414), log only: host slots keeping released resources alive (a
+                // window of 65,536 slots a minute, in turn), and the write watch's journal size.
+                {
+                    static WINDOW: AtomicU64 = AtomicU64::new(0);
+                    const N: usize = 1 << 16;
+                    let (journal, fast) = crate::watch::journal_entries();
+                    let census = crate::descriptor::with_view_heap(|heap| {
+                        let slots = heap.slots().max(1);
+                        let from = (WINDOW.fetch_add(N as u64, Ordering::Relaxed) as usize) % slots;
+                        let (kept, stale) = heap.kept_census(from, N);
+                        (from, slots, kept, stale)
+                    });
+                    if let Some((from, slots, kept, stale)) = census {
+                        tracing::info!(
+                            "host slots {from}..{} of {slots}: {kept} keep a host resource, {stale} of them made from a view whose \
+                             resource was released (they keep its card memory until written again); the write watch's journal: \
+                             {journal} pages ({fast} in the fast map)",
+                            (from + N).min(slots)
+                        );
+                    }
+                }
                 // What the "render targets and twins" share holds, by kind and size (log only).
                 {
                     let c = crate::resource::CENSUS.each_ref().map(|r| [r[0].load(Ordering::Relaxed), r[1].load(Ordering::Relaxed)]);

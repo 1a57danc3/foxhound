@@ -1292,6 +1292,14 @@ pub(crate) fn written_ranges_after(start: usize, end: usize, since: u64) -> Vec<
     out
 }
 
+/// Log only (#414): the write watch's journal entries (pages noted written,
+/// in the ordered map and the fast one). Entries never leave; at most one per
+/// 64 KiB page ever written.
+pub(crate) fn journal_entries() -> (usize, usize) {
+    let j = journal();
+    (j.written.len(), j.written_fast.len())
+}
+
 pub(crate) fn pages_written_after(start: usize, end: usize, since: u64) -> (usize, usize) {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     (journal().written_after_count(first, last, since), last.saturating_sub(first))

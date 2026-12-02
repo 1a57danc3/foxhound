@@ -2062,6 +2062,13 @@ thread_local! {
         std::cell::RefCell::new((0, std::collections::HashMap::new()));
 }
 
+/// Whether the record key `key` (generation << 32 | entry, as a host slot
+/// keeps it) still names a live view: false once the view's resource was
+/// released and its entry moved on (log only: `HostHeap::kept_census`).
+pub(crate) fn record_alive(key: u64) -> bool {
+    view_at(key as u32, (key >> 32) as u32).is_some()
+}
+
 /// The view the record words `i` and `generation` name: the one they hold
 /// whole, or the view of entry `i` if `generation` is still its own.
 fn view_at(i: u32, generation: u32) -> Option<View> {
