@@ -7566,6 +7566,14 @@ impl Host {
         ahead.part(12);
         stage.next("submit: waiting for flights it reads from");
         let mut waited_for_flights = false;
+        // Steps the card took, and copies at their place that need flights' bytes all the same:
+        // only until those flights have landed (`VICTORY_PLACED_WAIT`).
+        if let Some(taken) = &own
+            && !taken.placed_wait().is_empty()
+        {
+            card_steps::wait_for_placed(taken.placed_wait());
+            waited_for_flights = true;
+        }
         if !late {
             self.settle(&mut submitted, WHY_SYNC);
         } else if own.is_none()
