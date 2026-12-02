@@ -78,21 +78,64 @@ written down; from the next start on, the "Getting ready" window compiles them a
 
 ## Recommended settings
 
-What the launcher's **Recommended settings** button picks. Only the 12 GB / 32 GB row was measured here; the
-others follow the button's rules and testers' reports (see [docs/status.md](docs/status.md)).
+What the launcher's **Recommended settings** button picks, by card memory and RAM (version 0.8.3). **Only one PC
+was measured: a 12 GB NVIDIA RTX card with 32 GB of RAM.** Every other row follows the button's rules and how much
+memory the program uses, not a test on that hardware; testers' reports are welcome (see *Reporting a problem*).
 
-| Card memory | 16 GB RAM | 32 GB RAM or more | Basis |
+| Card memory | RAM | Console profile and output | Upscaler: NVIDIA RTX / AMD | Card memory limit | Frame generation | Tested | What to expect |
+|---|---|---|---|---|---|---|---|
+| 6 GB | 16 GB | Series S (1080p class) | DLSS Performance / FSR Performance | Auto | Off | No | **Under 30 fps** at any upscaler mode (see *Small cards*); page file of at least 40 GB on an SSD |
+| 6 GB | 32 GB | Series S (1080p class) | DLSS Performance / FSR Performance | Auto | Off | No | **Under 30 fps** at any upscaler mode |
+| 8 GB | 16 GB | Series S (1080p class) | DLSS Performance / FSR Performance | Auto | Off | No | Laptop cards: **under 30 fps** at any mode. Desktop cards: borderline, the low to mid 20s in busy scenes. Page file of at least 40 GB on an SSD |
+| 8 GB | 32 GB | Series S (1080p class) | DLSS Performance / FSR Performance | Auto | Off | No | As above, without the page-file note |
+| 12 GB | 16 GB | Series S: under 20 GB of RAM the button picks Series S whatever the card | DLSS Balanced / FSR Balanced | Auto | Off | No | Paging and stutter likely: the program holds 22 to 25 GB even as Series S. Page file of at least 40 GB on an SSD |
+| 12 GB | 32 GB | **Series X, 2560x1440** | **DLSS Balanced** / FSR Balanced | Auto | Off unless 30 fps are rendered steadily without it | **Yes** | Short drives: about 25 fps median, the slowest tenth of seconds about 19; indoors about 31. A steady 30 is not reached in busy outdoor scenes |
+| 16 GB | 16 GB | Series S | DLSS Balanced / FSR Balanced | Auto | Off | No | As 12 GB with 16 GB of RAM |
+| 16 GB | 32 GB | Series X, 2560x1440; 4K output on a 4K monitor | DLSS Balanced (4K: Performance) / FSR the same | Auto | Off unless 30 fps are rendered steadily without it | No | At least the 12 GB figures; 4K is untested |
+| 20 GB and more | 32 GB | as 16 GB | DLSS Quality (4K: Balanced) / FSR the same | Auto | as 16 GB | No | As 16 GB |
+
+- **Frame rate:** 30 fps, the program's own, for everyone. The 40 fps, 60 fps and No limit settings are
+  experimental: they ask the program to run faster, which the layer reaches only in light scenes.
+- **Frame generation** is left off by the button. Turn it on only if the statistics panel ("Statistics on screen",
+  F3) shows a steady 30 *rendered* fps in busy scenes: generated frames over fewer than 30 feel worse than they look.
+  On the tested PC, 30 rendered frames show as 60.
+- **Card memory limit ("VRAM limit"):** Auto uses what Windows reports for your card (less a share kept for frame
+  generation when it is on). A lower limit leaves memory to other programs and keeps a small card from spilling
+  into the PC's memory; lower it if you see "out of memory" (see *Troubleshooting*).
+
+**Small cards (6 and 8 GB, laptop cards above all): no 30 fps at any upscaler mode.** At the Series S profile with
+DLSS Performance, the program's own card work alone is about 22 to 23 ms a frame on the 12 GB test card, which is
+roughly 45 to 70 ms on those cards. Ultra Performance renders far fewer pixels but saves under 1 ms of that work,
+which does not depend on the render size, and it makes thin detail flicker, so the button does not pick it. An
+optional memory saver for these cards, in the launcher's **Further switches**: `WINDOW_KB=1024`, `WINDOW_TAILS=1`,
+`STREAM_BOUND=1`, `LOOSE_READ=1` (about 280 MB less card memory on the tested PC, the same frame rate; off by
+default).
+
+**AMD cards:** no DLSS. Choose FSR upscaling (FSR 4 where the driver offers it, else FSR 3.1); FSR 3 frame
+generation follows the same rule as above and needs FSR upscaling on. Both need AMD's FidelityFX DLLs (see *Quick
+start*, step 5). The same profile and memory rules apply. No AMD card has been tested by us.
+
+**PCs with 16 GB of RAM:**
+
+- The button picks the Series S profile, and the launcher makes the layer's copies of the program's memory smaller
+  (`WINDOW_KB=1024`, `WINDOW_TAILS=1`).
+- The program uses about 48 GB of memory in all (RAM plus page file), so the page file has to cover what RAM does
+  not: **a page file of at least 40 GB on an SSD**, or one that Windows manages on a drive with that much room. A
+  16 GB player reported that this cured out-of-memory crashes.
+- Close other programs while playing.
+- A source build started with `scripts/play-foxhound.ps1` does not get these two settings: add them with `-More`.
+
+**New defaults in 0.8.3, and how to turn each back** (in **Further switches**, one per line):
+
+| Default | What it does | Turn back with | Note |
 |---|---|---|---|
-| 6 GB | Series S profile, DLSS Performance (or FSR) | Series S profile, DLSS Performance (or FSR) | rules; an imitated 6 GB limit ran Series S without faults; real 6 GB cards need testers |
-| 8 GB | Series S profile, DLSS Performance (or FSR) | Series S profile, DLSS Performance (or FSR) | rules; testers report memory running short (issue #68) |
-| 12 GB | Series S profile (too little RAM for Series X) | **Series X profile at 1440p, DLSS Balanced** | **measured here** (a 12 GB RTX card, 32 GB RAM) |
-| 16 GB and more | Series S profile | Series X profile at 1440p, DLSS Balanced; 4K on a 4K monitor (16 GB: Performance); 20 GB and more: DLSS Quality | rules |
+| `KEEP_SHOWN=2` | a texture slot that gets a new texture keeps showing the old one until the new one is up, instead of grey | `KEEP_SHOWN=1` | |
+| `QUEUE_SNAPSHOT=1` | the texture pass works through a copy of its queue, so the program's threads do not wait for it | `QUEUE_SNAPSHOT=0` | |
+| `TEXTURE_STAGE_MS=24` | the texture pass may take 24 ms a frame instead of 16 | `TEXTURE_STAGE_MS=16` | on a PC whose processor is the limit, try 16 if streaming feels heavier, and tell us |
+| `PRESSURE_RELATIVE=1` | memory pressure judged by the PC's own size; set by the launcher **only with more than 16 GB of RAM** | `PRESSURE_RELATIVE=0` | measured with 32 GB only; 16 GB PCs keep the old rule. A 16 GB tester can try `PRESSURE_RELATIVE=1` and tell us |
 
-- **Frame rate:** 30 fps, the program's own. The 40 fps, 60 fps and No limit settings are experimental: they ask the
-  program to run faster, which the layer reaches only in light scenes.
-- **Frame generation** is left off by the button. Frame generation is best from a steady 30 fps; the choice is yours.
-- **VRAM limit:** "Auto" uses what Windows reports for your card. Lower it if you see "out of memory" (see
-  *Troubleshooting*).
+Together they took short drives at the Recommended settings on the tested PC from about 20 fps median (slowest tenth
+17) to about 25 (slowest tenth 19).
 
 ## Upscaling and frame generation
 
