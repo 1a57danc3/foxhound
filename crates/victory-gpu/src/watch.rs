@@ -437,6 +437,13 @@ thread_local! {
     static FOUND: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Log only, always: the kernel's write-watch askings since the last frame
+/// line, all threads: `[calls, 4 KiB pages found written (and reset), 4 KiB
+/// pages walked, nanoseconds]`. What an asking costs goes by the calls, the
+/// pages it walks and the pages it resets; these say which, before askings
+/// are joined or put off (`path-to-30.md` S3).
+pub(crate) static KERNEL_ASKS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
 /// The pages of `[first, last)` the kernel says were written since it was
 /// last asked, in order, each once, with their written parts; `None` if the range is not write-watched
 /// memory of one reservation. The caller holds the range ([`Asking`]).
@@ -450,6 +457,8 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
             found.resize(count, 0);
         }
         let mut granularity = 0;
+        let walked = count as u64;
+        let asked_at = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         // SAFETY: the answer buffer holds `count` entries.
@@ -463,6 +472,15 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
                 &mut granularity,
             )
         } != 0;
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let ns = asked_at.elapsed().as_nanos() as u64;
+            let found = if failed { 0 } else { count as u64 };
+            KERNEL_ASKS[0].fetch_add(1, Relaxed);
+            KERNEL_ASKS[1].fetch_add(found, Relaxed);
+            KERNEL_ASKS[2].fetch_add(walked, Relaxed);
+            KERNEL_ASKS[3].fetch_add(ns, Relaxed);
+        }
         #[cfg(feature = "diagnostics")]
         {
             tally(10, u64::from(failed));

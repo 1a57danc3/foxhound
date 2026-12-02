@@ -10231,6 +10231,18 @@ fn submit_split_line(frames: f64) {
         ms[14],
         ms[15],
     );
+    // The kernel's write-watch askings (log only): what they cost by calls, pages walked and pages reset.
+    {
+        let take = |a: &[AtomicU64; 4]| a.each_ref().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames);
+        let [calls, found, walked, ns] = take(&crate::watch::KERNEL_ASKS);
+        if calls > 0.0 {
+            tracing::info!(
+                "the kernel's write-watch askings per frame, all threads: {calls:.1} calls, {found:.0} pages found written and reset, \
+                 {walked:.0} pages walked, {:.2} ms (the submitting thread's own asking is in the preparing line)",
+                ns / 1e6,
+            );
+        }
+    }
     let [begun, made_again, more] = [0, 1, 2].map(|i| ASKED_FIRST[i].swap(0, Ordering::Relaxed) as f64 / frames);
     if begun > 0.0 {
         tracing::info!(
