@@ -121,7 +121,10 @@ if (-not $NoPrepare) {
         # Shaders: once per build and per set of switches (some change a translation; what is translated
         # already is found again, so a needless pass costs half a minute).
         $exeInfo = Get-Item $victory
-        $stamp = "$($exeInfo.Length) $($exeInfo.LastWriteTimeUtc.Ticks) $env:VICTORY_HOST_WAVE " + (($settings.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')
+        # The title profile decides translations too: its state line (which profile, its tables and roles) is part
+        # of the stamp, so that a profile installed or changed later translates again.
+        $profileLine = @(& $victory title-profile status $Exe 2>$null | Where-Object { "$_" -like 'PROFILE *' }) -join ' '
+        $stamp = "$($exeInfo.Length) $($exeInfo.LastWriteTimeUtc.Ticks) $env:VICTORY_HOST_WAVE $profileLine " + (($settings.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')
         $stampFile = Join-Path $env:LOCALAPPDATA "victory\prepared-$Build.txt"
         if ((Get-Content $stampFile -Raw -ErrorAction SilentlyContinue) -ne $stamp) {
             Write-Host 'Translating the program''s shaders (once per build: a few minutes, up to 15 on a first install; it uses the processor, not the card)...'

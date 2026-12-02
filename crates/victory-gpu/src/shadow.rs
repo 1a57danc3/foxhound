@@ -7697,8 +7697,10 @@ pub(crate) fn spans() -> Vec<(u64, u64, bool)> {
 /// The risk: a stream that really reaches past a texture's start (memory the
 /// title reuses for vertices while the texture resource lives on, a texture
 /// placed over a buffer, a change the index does not hear of) gets a window
-/// that ends early, and a shader reading past it reads zeros: collapsed or
-/// exploded geometry. A drive with the switch on watches characters and
+/// that ends early. A root view has no size the card checks reads against,
+/// so a shader reading past the window reads whatever memory lies beyond it,
+/// not zeros (only a sized view is bounds-checked): collapsed or exploded
+/// geometry, or a page fault where nothing lies beyond. A drive with the switch on watches characters and
 /// vehicles for broken meshes. Port of VIctory-SandBar e4142045
 /// (SandBar-developer), GPL-3.0. Read once.
 pub(crate) fn stream_bound() -> bool {

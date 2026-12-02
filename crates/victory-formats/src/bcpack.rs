@@ -2132,9 +2132,19 @@ mod tests {
 
     /// The format's own tables, from the file `VICTORY_BCPACK_TABLES` names
     /// (they are not part of the repository); none if it is not set, and the
-    /// tests that want them check only the tables we made.
+    /// tests that want them check only the tables we made, and say so. With
+    /// `VICTORY_BCPACK_REQUIRE_TABLES=1` (the CI job that has them) a missing
+    /// file fails instead: the decoder's rewrite passed with nothing checked
+    /// against them.
     fn named() -> Option<Tables> {
-        let path = std::env::var_os("VICTORY_BCPACK_TABLES")?;
+        let Some(path) = std::env::var_os("VICTORY_BCPACK_TABLES") else {
+            assert!(
+                std::env::var_os("VICTORY_BCPACK_REQUIRE_TABLES").is_none_or(|v| v != "1"),
+                "VICTORY_BCPACK_REQUIRE_TABLES=1, and VICTORY_BCPACK_TABLES names no table file"
+            );
+            eprintln!("BCPack tests: the format's own tables were not given (VICTORY_BCPACK_TABLES): only the tables we made are checked");
+            return None;
+        };
         Some(Tables::parse(&std::fs::read(path).expect("VICTORY_BCPACK_TABLES")).expect("the named tables parse"))
     }
 

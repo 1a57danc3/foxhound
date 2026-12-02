@@ -97,6 +97,24 @@ namespace Foxhound
         }
     }
 
+    // victory.exe is built for processors with AVX2, as the console's are: on one without it, it stops at its first
+    // such instruction, before its own check can say why. Asked of Windows (feature 40); a Windows that does not know
+    // the feature answers no for every processor, so the player can start all the same, and is not asked again.
+    static class CpuCheck
+    {
+        [DllImport("kernel32.dll")] static extern bool IsProcessorFeaturePresent(int feature);
+        const int Avx2 = 40;
+
+        public static string Warning()
+        {
+            try { if (IsProcessorFeaturePresent(Avx2)) return null; }
+            catch (Exception) { return null; }
+            return "Windows says this processor lacks AVX2, which the game needs (processors from about 2013 on have it). " +
+                "Without it the game stops at once.\n\nStart anyway? (An older Windows may say so of every processor: if the " +
+                "game starts, it is not asked again.)";
+        }
+    }
+
     static class Native
     {
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -3346,6 +3364,13 @@ namespace Foxhound
                     if (choice == "Load title profile...") { LoadProfile(); return; }
                     if (dontAsk) { store.Set("not_applied_ok", sig); store.Save(); }
                 }
+            }
+            string cpu = CpuCheck.Warning();
+            if (cpu != null && !prepareOnly && store.Get("cpu_ok", "") != "1")
+            {
+                if (MessageBox.Show(this, cpu, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                store.Set("cpu_ok", "1");
+                store.Save();
             }
             string memory = MemoryCheck.Warning();
             if (memory != null && !prepareOnly && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;

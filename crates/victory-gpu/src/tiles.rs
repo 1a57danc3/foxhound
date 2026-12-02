@@ -799,7 +799,7 @@ mod tests {
     use windows::core::{Interface, s};
 
     use super::*;
-    use crate::host::{compile, transition, warp_adapter};
+    use crate::host::{compile_now, transition, warp_adapter};
 
     const SIDE: u32 = 1024;
     const LEVELS: u16 = 11;
@@ -1328,7 +1328,9 @@ void look() {
     /// the title asked returns zero.
     fn the_view_starts_at_the_first_level_with_tiles(rig: &mut Rig) -> Option<()> {
         rig.step = "step 5, the view from the first level with tiles";
-        let cs = compile(LOOK, s!("look"), s!("cs_5_1")).ok()?;
+        // (The test's own program, compiled now: the run's `compile` stops a debug build for a
+        // program not built with the crate.)
+        let cs = compile_now(LOOK, s!("look"), s!("cs_5_1")).ok()?;
         let format = DXGI_FORMAT_R8G8B8A8_UNORM;
         let desc = Rig::desc(format, SIDE, LEVELS, true);
         let layout = rig.footprints(&desc);

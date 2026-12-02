@@ -1280,9 +1280,11 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
 #[cfg(windows)]
 mod journal;
 
-/// Saves the pipeline cache now if anything was added (at the end of a run).
+/// Saves the pipeline cache now if anything was added (at the end of a run), and tells the
+/// pipeline journal the run ends on purpose.
 #[cfg(windows)]
 pub fn save_pipeline_cache() {
+    journal::ending();
     library::save(true);
 }
 

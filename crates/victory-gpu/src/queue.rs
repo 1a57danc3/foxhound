@@ -1378,7 +1378,26 @@ const fn queue_table(newer: bool) -> [*const (); 36] {
         f[if newer { newer_slot(slot) } else { slot }] = method;
         i += 1;
     }
+    if newer {
+        f[0xb8 / 8] = suspend_resume::<0xb8> as *const ();
+        f[0xc0 / 8] = suspend_resume::<0xc0> as *const ();
+    }
     f
+}
+
+/// Newer queues' methods 0xb8 and 0xc0, by the calls seen the title's suspend and resume of the
+/// queue (inferred, not written): answered not implemented, as before, and said once each by
+/// what they are taken for (the plain line names only a slot).
+extern "system" fn suspend_resume<const SLOT: usize>() -> crate::object::HRESULT {
+    static SAID: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
+    SAID[usize::from(SLOT == 0xc0)].call_once(|| {
+        tracing::warn!(
+            slot = format_args!("{SLOT:#x}"),
+            "command queue method not implemented: {} (taken from the calls seen; answered not implemented, said once)",
+            if SLOT == 0xb8 { "the queue's suspend" } else { "the queue's resume" }
+        )
+    });
+    crate::object::E_NOTIMPL
 }
 
 static FUNCTIONS: Table<36> = Table(queue_table(false));

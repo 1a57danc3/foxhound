@@ -3730,7 +3730,22 @@ impl HostHeap {
         }
         split.high.fetch_max(slot, Relaxed);
         let floor = (self.mirrored() - self.count) as usize;
-        let new_floor = ((slot - self.count) as usize + 1 + view_split_margin() as usize).min(self.dynamic as usize);
+        // The tables keep [`DYNAMIC`] slots (half of them at most): the heap's first sync finds
+        // pages written up to the heap's end, and the line rose over every dynamic slot, so that
+        // every draw that needs a table was dropped from then on.
+        let most = (self.dynamic - DYNAMIC.min(self.dynamic / 2)) as usize;
+        let wanted = (slot - self.count) as usize + 1 + view_split_margin() as usize;
+        if wanted > most {
+            static CAPPED: std::sync::Once = std::sync::Once::new();
+            CAPPED.call_once(|| {
+                tracing::info!(
+                    slot,
+                    line = self.count + most as u32,
+                    "the title wrote a view slot past what the per-draw tables can give up: the line stops there (VICTORY_VIEW_SPLIT_ADAPTIVE)"
+                )
+            });
+        }
+        let new_floor = wanted.min(most);
         if new_floor <= floor {
             return;
         }

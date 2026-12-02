@@ -193,6 +193,10 @@ enum Command {
         /// Remove them (without it, only list them).
         #[arg(long)]
         delete: bool,
+        /// Also the folders of the builds before 0.8.3 (0.8.2 and earlier still read them: such
+        /// a build started again translates everything again).
+        #[arg(long)]
+        older: bool,
     },
     /// Check NVIDIA Streamline, DLSS and DLSS Frame Generation on this PC
     /// without the title (`VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_MODE`,
@@ -308,7 +312,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::GetD3d12 => agility::get_d3d12(),
         #[cfg(windows)]
-        Command::Caches { delete } => caches::run(delete),
+        Command::Caches { delete, older } => caches::run(delete, older),
         #[cfg(windows)]
         Command::UpscalerCheck { output, device, present } => {
             let size = output
