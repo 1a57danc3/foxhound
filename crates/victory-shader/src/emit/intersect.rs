@@ -48,16 +48,24 @@ thread_local! {
     pub(in crate::emit) static OCCLUSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// The container digest of the program being translated (for the census's node-kind slots,
+    /// [`crate::emit::kind_site`]); set and cleared with [`OCCLUSION`].
+    static DIGEST: std::cell::Cell<Option<[u8; 16]>> = const { std::cell::Cell::new(None) };
+}
+
 /// Notes whether `container` is a program of the title's shadow rays ([`OCCLUSION`]), before it is
 /// translated.
 pub(in crate::emit) fn note_program(container: &[u8]) {
     OCCLUSION.set(occlusion_program(container));
+    DIGEST.set(container.get(4..20).and_then(|d| d.try_into().ok()));
 }
 
 /// Takes the note of [`note_program`] back: the next program lowered on this thread is no
 /// shadow-ray program unless it is noted as one.
 pub(in crate::emit) fn forget_program() {
     OCCLUSION.set(false);
+    DIGEST.set(None);
 }
 
 /// Whether a program's rays are shadow rays that are to answer as occluded: a program of that
@@ -269,6 +277,13 @@ impl<'a> Lower<'a> {
         let pair = self.s.m.bin(head, Bin::And, pointer, k6);
         let is_box = self.s.m.cmp(head, pred::EQ, pair, k4);
         let is_triangle = self.s.m.cmp(head, pred::IULT, kind, k4);
+        // The census: which kinds of node this test meets (a sample, the first lane of each host
+        // wave here), so a walk's tests can be told apart (one for boxes, one for triangles, or each
+        // for every kind). Only with the switch; nothing is emitted otherwise.
+        if matches!(at, NodeAt::Memory { .. }) && super::super::trace_census::on() {
+            self.census_kind(site, is_box, is_triangle);
+        }
+        let head = self.cur;
         let (box_block, leaf_block) = (self.s.m.new_block(), self.s.m.new_block());
         let (triangle_block, join) = (self.s.m.new_block(), self.s.m.new_block());
         self.s
@@ -309,6 +324,36 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(dst + k as u8), r, guard);
         }
         Ok(())
+    }
+
+    /// The census's count of the kind of node the first lane of this host wave meets at the node
+    /// test at `site`: one atomic add into the faults buffer's node-kind table
+    /// ([`crate::emit::KIND_SITES_BASE`]). Starts in the current block and leaves `self.cur` at
+    /// the block after it. The slot is said once on stderr, with the program and the place.
+    fn census_kind(&mut self, site: (usize, usize), is_box: V, is_triangle: V) {
+        use crate::emit::shader::{KIND_SITES_BASE, SLOT_FAULTS, kind_site};
+        let Some(digest) = DIGEST.get() else { return };
+        let slot = kind_site(&digest, site.0 as u32, site.1 as u32);
+        let id: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        eprintln!("ray-tracing census: node-kind slot {slot}: program {id}, node test at block {} instruction {}", site.0, site.1);
+        let c = self.cur;
+        let i1t = self.s.t.i1;
+        let i32t = self.s.t.i32;
+        self.s.flags |= flags::WAVE_OPS;
+        let first = self.s.op(c, "waveIsFirstLane", Attr::NoUnwind, i1t, 110, &[]);
+        let at = self.begin_guarded(Some(first));
+        let c = self.cur;
+        let (k0, k1, k2) = (self.s.m.i32(0), self.s.m.i32(1), self.s.m.i32(2));
+        let leaf = self.s.m.select(c, is_triangle, k1, k2);
+        let which = self.s.m.select(c, is_box, k0, leaf);
+        let base = self.s.m.i32((KIND_SITES_BASE + slot * 4) * 4);
+        let k4 = self.s.m.i32(4);
+        let off = self.s.m.bin(c, Bin::Mul, which, k4);
+        let byte = self.s.m.bin(c, Bin::Add, base, off);
+        let faults = self.s.root_uav_handle(SLOT_FAULTS);
+        let (iu, add, one) = (self.s.m.undef(i32t), self.s.m.i32(0), self.s.m.i32(1));
+        self.s.op(c, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[faults, add, byte, iu, iu, one]);
+        self.end_guarded(at, &[]);
     }
 
     /// Title memory at `low`/`high` for a node's bytes: the raw view of the

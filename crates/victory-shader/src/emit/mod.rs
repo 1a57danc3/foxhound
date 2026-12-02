@@ -124,7 +124,7 @@ pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_host_nvidia, set_host_rdna, with_lds_unbounded};
 pub use rect::rect_list_gs;
 pub use shader::{
-    FAULTS_CUT_LANES, FAULTS_DWORDS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS,
+    FAULTS_CUT_LANES, FAULTS_DWORDS, kind_site, KIND_SITES, KIND_SITES_BASE, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS,
     SLOT_MEMORY, SLOT_RT_STRUCTURE, SLOT_STRIDES, SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, SLOT_VIEW_ADDRESSES_OFFSET, heap_view_addresses,
     USER_DATA_SPACE, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_RT_TOP, USER_ROOT_ADDRESS,
     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, raw_views,
@@ -1747,6 +1747,18 @@ mod tests {
         assert_eq!(parse_shader_opt(Some("127")), all);
         assert_eq!(parse_shader_opt(Some("0xffffffff")), all);
         assert_eq!(parse_shader_opt(Some("on")), usual);
+    }
+
+    #[test]
+    fn a_node_tests_census_slot_is_the_same_in_every_process_and_in_the_table() {
+        let d = [7u8; 16];
+        let s = super::kind_site(&d, 3, 9);
+        assert_eq!(s, super::kind_site(&d, 3, 9));
+        assert!(s < super::KIND_SITES);
+        assert_ne!(super::kind_site(&d, 3, 9), super::kind_site(&d, 9, 3), "the place counts, not only its parts");
+        // The table lies past the notes and the count, inside the buffer the host makes.
+        assert_eq!(super::KIND_SITES_BASE, super::FAULTS_CUT_LANES + 1);
+        assert_eq!(super::FAULTS_DWORDS, super::KIND_SITES_BASE + super::KIND_SITES * 4);
     }
 
     #[test]

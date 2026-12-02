@@ -88,8 +88,26 @@ pub const MEMORY_FAULTS: u32 = 4096;
 /// short by the loop limit (`lower.rs` `count_iteration`), added to by each such lane, read and
 /// cleared by the host for the log.
 pub const FAULTS_CUT_LANES: u32 = MEMORY_FAULTS;
-/// Dwords the host makes the [`SLOT_FAULTS`] buffer with: the notes and the count.
-pub const FAULTS_DWORDS: u32 = MEMORY_FAULTS + 1;
+/// The [`SLOT_FAULTS`] buffer's node-kind table after the count, for the ray-tracing census
+/// (`VICTORY_HW_RT_CENSUS=1`, off): [`KIND_SITES`] slots of 4 dwords (boxes, triangles,
+/// instances or procedural nodes, unused) that a node test adds to, one per emitted node test
+/// (its slot a hash of the program's digest and the test's place, [`kind_site`]).
+pub const KIND_SITES_BASE: u32 = FAULTS_CUT_LANES + 1;
+/// Slots of the node-kind table.
+pub const KIND_SITES: u32 = 8192;
+/// Dwords the host makes the [`SLOT_FAULTS`] buffer with: the notes, the count and the node-kind
+/// table.
+pub const FAULTS_DWORDS: u32 = KIND_SITES_BASE + KIND_SITES * 4;
+
+/// The node-kind table's slot of the node test at instruction `inst` of block `block` of the
+/// program of container digest `digest` (FNV-1a, so that a translation in another process, or one
+/// read from the shader cache, counts in the same slot; two tests may share one, which the
+/// census's own lines show).
+pub fn kind_site(digest: &[u8; 16], block: u32, inst: u32) -> u32 {
+    let bytes = digest.iter().copied().chain(block.to_le_bytes()).chain(inst.to_le_bytes());
+    let h = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    (h % u64::from(KIND_SITES)) as u32
+}
 /// `RootType::Other` code of a user-data dword the host computes: the view
 /// heap slot of the memory copies' views ([`SLOT_MEMORY`]).
 pub const USER_MEMORY_BASE: u32 = 0x100;

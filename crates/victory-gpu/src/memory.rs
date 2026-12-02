@@ -69,7 +69,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use victory_shader::emit::{FAULTS_CUT_LANES, FAULTS_DWORDS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
+use victory_shader::emit::{FAULTS_CUT_LANES, FAULTS_DWORDS, KIND_SITES, KIND_SITES_BASE, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
 use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::descriptor::host::HostHeap;
@@ -705,6 +705,7 @@ impl Memory {
             n
         };
         cut_lanes(cut);
+        kind_census(self.faults.1);
         let mut pages = Vec::new();
         for i in 1..MEMORY_FAULTS as usize {
             // SAFETY: inside the faults' mapping; the GPU may be writing,
@@ -1318,6 +1319,39 @@ mod dump {
             }
             self.dump.due = Some((self.frame + 12, copies));
         }
+    }
+}
+
+/// The ray-tracing census's node-kind table in the faults buffer at `faults` (only with
+/// `VICTORY_HW_RT_CENSUS=1`, whose programs add to it): every 5 s, one line with each slot that
+/// changed since the last, as slot:boxes/triangles/other (totals since the start).
+fn kind_census(faults: *mut u32) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT_CENSUS").is_some_and(|v| v == "1")) {
+        return;
+    }
+    static LAST: Mutex<(Option<std::time::Instant>, Vec<[u32; 3]>)> = Mutex::new((None, Vec::new()));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if last.0.is_some_and(|t| now.duration_since(t).as_secs() < 5) {
+        return;
+    }
+    last.0 = Some(now);
+    if last.1.is_empty() {
+        last.1 = vec![[0; 3]; KIND_SITES as usize];
+    }
+    let mut said = Vec::new();
+    for slot in 0..KIND_SITES as usize {
+        // SAFETY: inside the faults' mapping (FAULTS_DWORDS); the GPU may be adding: a count read
+        // a little early is read whole the next time.
+        let counts: [u32; 3] = std::array::from_fn(|k| unsafe { faults.add(KIND_SITES_BASE as usize + slot * 4 + k).read_volatile() });
+        if counts != last.1[slot] {
+            last.1[slot] = counts;
+            said.push(format!("{slot}:{}/{}/{}", counts[0], counts[1], counts[2]));
+        }
+    }
+    if !said.is_empty() {
+        tracing::info!(slots = said.len(), "ray-tracing census: node kinds by slot (boxes/triangles/other) {}", said.join(" "));
     }
 }
 
