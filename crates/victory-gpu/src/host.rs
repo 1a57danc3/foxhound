@@ -3354,6 +3354,12 @@ impl CardPlan {
                 let n = (to - from) as u64;
                 if crate::shadow::overlaps_gpu_readonly(at, n) {
                     if !checking {
+                        // Only a piece wholly in read-only memory trips the guard (only a range kept
+                        // whole declares one); a straddling piece is counted.
+                        if !crate::shadow::within_gpu_readonly(at, n) {
+                            crate::shadow::gpu_ro_guard_straddle();
+                            continue;
+                        }
                         if crate::shadow::gpu_ro_guard_trip() {
                             tracing::warn!(
                                 piece = format_args!("{at:#x}..{:#x}", at + n),
@@ -11978,10 +11984,11 @@ impl Meter {
                 let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
                 if at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60)) {
                     *at = Some(std::time::Instant::now());
-                    let [seen, kept, trips] = crate::shadow::GUARD_STATS.each_ref().map(|a| a.load(Ordering::Relaxed));
+                    let [seen, kept, trips, straddles] = crate::shadow::GUARD_STATS.each_ref().map(|a| a.load(Ordering::Relaxed));
                     tracing::info!(
                         "the read-only skip's guard since the start (VICTORY_GPU_RO_GUARD): {seen} declared ranges touching read-only \
-                         memory, {kept} of them kept whole and checked, tripped {trips} times (the skip is {} now)",
+                         memory, {kept} of them kept whole and checked, tripped {trips} times (the skip is {} now); straddles changed: \
+                         {straddles} (pieces partly read-only that changed: no trip)",
                         if trips > 0 { "off" } else { "on" }
                     );
                 }

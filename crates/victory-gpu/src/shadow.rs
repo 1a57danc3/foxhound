@@ -3362,11 +3362,14 @@ pub fn gpu_readonly_noted() -> bool {
 /// `VICTORY_GPU_RO_GUARD=1` (off; only with [`gpu_ro_skip`]): one declared
 /// range in [`GUARD_EVERY`] that touches read-only memory is kept whole, and
 /// the compare after its submission is looked at as [`gpu_ro_check`] looks
-/// at it. A changed piece in read-only memory turns the skip off for the rest
-/// of the run ([`gpu_ro_guard_trip`]), with one warning: a shader did write
-/// such memory, or a piece straddles read-only and writable memory and its
-/// writable part changed (64 KiB pieces); either way the skip stops, which
-/// loses nothing but its saving. Read once.
+/// at it. A changed piece wholly inside read-only memory turns the skip off
+/// for the rest of the run ([`gpu_ro_guard_trip`]), with one warning: only a
+/// range kept whole declares such a piece (the skipped ones never do), so a
+/// change there is a shader write into read-only memory. A changed piece that
+/// straddles read-only and writable memory (pieces are 64 KiB) is counted
+/// apart and does not trip it: its writable part may be what changed.
+/// Submissions recorded before a trip keep what they left out: the guard
+/// bounds the loss, it cannot undo it. Read once.
 pub(crate) fn gpu_ro_guard() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| gpu_ro_skip() && std::env::var_os("VICTORY_GPU_RO_GUARD").is_some_and(|v| v == "1"))
@@ -3380,8 +3383,15 @@ const GUARD_EVERY: u64 = 64;
 static GUARD_TRIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Since the start: ranges touching read-only memory seen by [`gpu_ro_guard`],
-/// those of them kept whole (checked), and the guard's trips (0 or 1).
-pub(crate) static GUARD_STATS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// those of them kept whole (checked), the guard's trips (0 or 1), and
+/// changed pieces that straddle read-only and writable memory (not trips).
+pub(crate) static GUARD_STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// [`gpu_ro_guard`]: a changed piece that straddles read-only and writable
+/// memory (counted, no trip).
+pub(crate) fn gpu_ro_guard_straddle() {
+    GUARD_STATS[3].fetch_add(1, Ordering::Relaxed);
+}
 
 /// Whether the skip acts now: [`gpu_ro_skip`], and not turned off by
 /// [`gpu_ro_guard`].
@@ -3550,6 +3560,12 @@ pub(crate) fn overlaps_gpu_readonly(start: u64, len: u64) -> bool {
     let all = GPU_READONLY.read().unwrap_or_else(|e| e.into_inner());
     let i = all.partition_point(|&(_, b)| b <= start);
     all.get(i).is_some_and(|&(a, _)| a < end)
+}
+
+/// Whether all of `[start, start + len)` lies in read-only GPU intervals
+/// ([`gpu_ro_guard`]'s trip: a piece no skipped range declares).
+pub(crate) fn within_gpu_readonly(start: u64, len: u64) -> bool {
+    gpu_writable_parts(start, len).is_some_and(|parts| parts.is_empty())
 }
 
 /// The parts of `[start, start + len)` shaders may write: `None` when no
@@ -8677,7 +8693,29 @@ mod write_combined_tests {
 
 #[cfg(test)]
 mod gpu_readonly_tests {
-    use super::{GPU_READONLY, cut_gpu_readonly, gpu_readonly_bounds, gpu_writable_parts, overlaps_gpu_readonly};
+    use super::{GPU_READONLY, cut_gpu_readonly, gpu_readonly_bounds, gpu_writable_parts, overlaps_gpu_readonly, within_gpu_readonly};
+
+    /// The guard's trip rule: a piece wholly inside read-only memory is within it; one that
+    /// straddles its edge, or lies beside it, is not.
+    #[test]
+    fn only_a_piece_wholly_inside_read_only_memory_is_within_it() {
+        let base = 0x7e40_0000_0000u64;
+        {
+            let mut all = GPU_READONLY.write().unwrap();
+            all.push((base + 0x1_0000, base + 0x4_0000));
+            all.sort_unstable();
+            gpu_readonly_bounds(&all);
+        }
+        assert!(within_gpu_readonly(base + 0x2_0000, 0x1_0000), "inside");
+        assert!(within_gpu_readonly(base + 0x1_0000, 0x3_0000), "the whole interval");
+        assert!(!within_gpu_readonly(base + 0x8000, 0x1_0000), "straddles the start");
+        assert!(!within_gpu_readonly(base + 0x3_8000, 0x1_0000), "straddles the end");
+        assert!(!within_gpu_readonly(base, 0x1_0000), "beside it");
+        assert!(overlaps_gpu_readonly(base + 0x8000, 0x1_0000), "a straddle still overlaps (the check's rule)");
+        let mut all = GPU_READONLY.write().unwrap();
+        all.retain(|&(a, _)| a != base + 0x1_0000);
+        gpu_readonly_bounds(&all);
+    }
 
     /// A read-only interval cut out of declared ranges: a hole in the middle
     /// leaves two parts, a range all inside it none, and ranges beside it
