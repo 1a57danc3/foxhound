@@ -1269,6 +1269,29 @@ pub(crate) fn writes_into(start: usize, end: usize, guarded: bool, out: &mut Vec
 /// Diagnostics (`VICTORY_DETILE_COUNT=1`, `crate::texture`): of the pages of
 /// `[start, end)`, how many the journal has written after asking `since`,
 /// and how many there are.
+/// The pages of `[start, end)` the journal has written after asking `since`
+/// (> 0), as byte ranges from `start`, joined where they touch and cut to the
+/// range: what `crate::texture`'s partial refresh reads again. Asks nothing
+/// new: the asking that found the writes has noted them.
+pub(crate) fn written_ranges_after(start: usize, end: usize, since: u64) -> Vec<(u64, u64)> {
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    let j = journal();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    let mut add = |page: usize| {
+        let (a, b) = ((page * PAGE).max(start) - start, ((page + 1) * PAGE).min(end) - start);
+        match out.last_mut() {
+            Some(last) if last.1 == a as u64 => last.1 = b as u64,
+            _ => out.push((a as u64, b as u64)),
+        }
+    };
+    if last.saturating_sub(first) <= 4 {
+        (first..last).filter(|page| j.written_fast.get(page).is_some_and(|&w| w > since)).for_each(&mut add);
+    } else {
+        j.written.range(first..last).filter(|(_, &w)| w > since).for_each(|(&page, _)| add(page));
+    }
+    out
+}
+
 pub(crate) fn pages_written_after(start: usize, end: usize, since: u64) -> (usize, usize) {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     (journal().written_after_count(first, last, since), last.saturating_sub(first))

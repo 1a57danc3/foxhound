@@ -62,6 +62,12 @@ pub(crate) struct Staging {
     /// Made by the pass over textures picked by index, for one upload
     /// ([`once`]): read when the list is submitted, and never looked at again.
     once: std::sync::atomic::AtomicBool,
+    /// Whether the staging buffer holds a whole detile of all of the
+    /// texture's memory, read in place ([`partial`]'s precondition: the
+    /// bytes a partial refresh leaves are still that detile's). Cleared at
+    /// every detile and set only after a whole one read in place; a failed
+    /// or incomplete one leaves it clear, so the next refresh is whole.
+    complete: std::sync::atomic::AtomicBool,
     /// The staging buffer's bytes (counted in `STAGED` while it lives).
     bytes: u64,
     memory: *const u8,
@@ -126,7 +132,51 @@ struct Last {
     /// A guarded texture is hashed on its turn every `1 << turn_shift` frames ([`turn_frames`]); 0: not
     /// set yet (the first interval, [`TURN_FIRST`]).
     turn_shift: u8,
+    /// A partial refresh ([`partial`]) changed the staging buffer without a
+    /// new hash of the whole memory: the next hash that differs detiles
+    /// whole without counting as a change the guard did not see.
+    hash_stale: bool,
 }
+
+/// `VICTORY_TEXTURE_PARTIAL=1` (off): a texture whose write the write watch
+/// or the guards named, with a list of the pages written, is read again only
+/// in the swizzle blocks those pages touch and detiled only there, into the
+/// staging buffer that holds its last whole detile
+/// (`victory_formats::texture::Layout::touched`, `detile_rect`). Whole as
+/// before: the first detile, after a detile that failed or did not read all
+/// of the memory in place, the exact refreshes, the hash paths, textures
+/// read through the copy, linear and XOR-addressed layouts, a change of the
+/// levels on demand, and changes over [`partial_most`] of the texture. The
+/// upload stays whole. Spec: spec-partial-detile.md (clean-room).
+pub(crate) fn partial() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_PARTIAL").is_some_and(|v| v == "1"))
+}
+
+/// The most of a texture, in percent of its bytes (blocks touched), that is
+/// detiled partly (`VICTORY_TEXTURE_PARTIAL_MOST`, 50; held to 1..=100).
+fn partial_most() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_PARTIAL_MOST").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(50).clamp(1, 100)
+    })
+}
+
+/// `VICTORY_TEXTURE_PARTIAL_CHECK=1` (slow; diagnostics): after each partial
+/// refresh the texture is also detiled whole into scratch rows and compared
+/// with the staging buffer, subresource by subresource; a difference is
+/// warned once a texture and counted.
+fn partial_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_PARTIAL_CHECK").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame-rate line: partial refreshes, the bytes they read,
+/// rectangles detiled, microseconds of them; refreshes that went whole for:
+/// no page listed, over the share, the layout (linear, XOR, unaddressed),
+/// the levels on demand, a failed rectangle; and with
+/// [`partial_check`], partial refreshes that differed from a whole detile.
+pub(crate) static PARTIAL: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 
 /// The first interval of a guarded texture's turns (frames, as a shift): every eighth frame, as before.
 const TURN_FIRST: u8 = 3;
@@ -1686,6 +1736,10 @@ impl Staging {
         let allow_guard = *GUARD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_GUARD").is_none_or(|v| v != "0"));
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
+        // `VICTORY_TEXTURE_PARTIAL`: the asking after which the pages to read
+        // again were written (set below for a guarded texture with a named
+        // write and a complete staging buffer).
+        let mut partial_since: Option<u64> = None;
         let mut guard_frame = 0u64;
         let asked = last.asked;
         if !alone
@@ -1719,6 +1773,14 @@ impl Staging {
                 return size;
             }
             let unwritten = !any_written;
+            if partial()
+                && any_written
+                && !exact
+                && asked != 0
+                && self.complete.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                partial_since = Some(asked);
+            }
             last.asked = now;
             let frame = crate::frame::current();
             let turn = turn_due(frame, start, last.turn_shift);
@@ -1854,6 +1916,12 @@ impl Staging {
                 size
             });
         }
+        // `VICTORY_TEXTURE_PARTIAL`: the blocks the written pages touch alone.
+        if let Some(since) = partial_since.filter(|_| !blind)
+            && let Some(read) = self.refresh_partial(last, start, size, since)
+        {
+            return read;
+        }
         // SAFETY: committed memory of the texture's layout size, and it
         // stays committed while `_mapped` is held.
         let tiled = unsafe { std::slice::from_raw_parts(self.memory, size) };
@@ -1865,11 +1933,139 @@ impl Staging {
             return size;
         }
         last.hash = Some(hash);
-        found_blind(last);
+        if std::mem::take(&mut last.hash_stale) {
+            note_blind_unchanged(last);
+        } else {
+            found_blind(last);
+        }
         self.detile(tiled);
+        self.complete.store(true, std::sync::atomic::Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
         size
+    }
+
+    /// [`partial`]: reads again only the swizzle blocks of the pages written
+    /// after asking `since` and detiles only those into the staging buffer,
+    /// which holds the last whole detile ([`Staging::complete`]). `None`:
+    /// the caller refreshes whole (counted by reason). Called with title
+    /// memory held still (`_mapped`), after the asking that found the writes.
+    fn refresh_partial(&self, last: &mut Last, start: usize, size: usize, since: u64) -> Option<usize> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let whole = |reason: usize| {
+            PARTIAL[reason].fetch_add(1, Relaxed);
+            None
+        };
+        let layout = &self.layout;
+        if layout.desc.swizzle == victory_formats::texture::Swizzle::LINEAR {
+            return whole(6);
+        }
+        let written = crate::watch::written_ranges_after(start, start + size, since);
+        if written.is_empty() {
+            return whole(4);
+        }
+        // Whole blocks: a block detiled is read whole, changed bytes or not.
+        let align = layout.alignment.max(1);
+        let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(written.len());
+        for (a, b) in written {
+            let (a, b) = (a / align * align, b.div_ceil(align).saturating_mul(align).min(size as u64));
+            match ranges.last_mut() {
+                Some(last) if last.1 >= a => last.1 = last.1.max(b),
+                _ => ranges.push((a, b)),
+            }
+        }
+        let bytes: u64 = ranges.iter().map(|&(a, b)| b - a).sum();
+        if bytes * 100 > size as u64 * partial_most() {
+            return whole(5);
+        }
+        // The levels on demand as the last whole detile judged them.
+        let held = if self.on_demand {
+            let held = self.held_levels(self.judgement());
+            if held != self.detiled.load(Relaxed) {
+                return whole(7);
+            }
+            held
+        } else {
+            u32::MAX
+        };
+        let Some(rects) = layout.touched(&ranges) else {
+            return whole(6);
+        };
+        let began = std::time::Instant::now();
+        let mips = self.mips - self.first;
+        let done = with_read(size, |read| {
+            for &(a, b) in &ranges {
+                // SAFETY: inside the texture's memory, held still by the caller; inside the read buffer.
+                unsafe { crate::host::copy_mapped(read.as_mut_ptr().add(a as usize), self.memory.add(a as usize), (b - a) as usize, false) };
+            }
+            for r in &rects {
+                if r.mip < self.first || (r.mip < 32 && held & (1 << r.mip) == 0) {
+                    continue;
+                }
+                let i = (r.slice * mips + (r.mip - self.first)) as usize;
+                let (Some(footprint), Some(&rows)) = (self.footprints.get(i), self.rows.get(i)) else {
+                    return false;
+                };
+                let f = footprint.Footprint;
+                let pitch = f.RowPitch as usize;
+                let len = (pitch * rows as usize * f.Depth as usize).min(self.bytes.saturating_sub(footprint.Offset) as usize);
+                // SAFETY: the subresource's part of the mapped staging buffer, as `detile` takes it.
+                let linear = unsafe { std::slice::from_raw_parts_mut(self.data.add(footprint.Offset as usize), len) };
+                if let Err(e) = layout.detile_rect(read, r, linear, pitch, pitch * rows as usize) {
+                    static SAID: std::sync::Once = std::sync::Once::new();
+                    SAID.call_once(|| tracing::warn!(?e, ?r, "a partial texture detile failed: detiled whole (VICTORY_TEXTURE_PARTIAL)"));
+                    return false;
+                }
+            }
+            true
+        });
+        if !done {
+            // (What it wrote is overwritten by the whole detile that follows.)
+            return whole(8);
+        }
+        self.dirty.store(true, Relaxed);
+        last.hash_stale = true;
+        last.hash = None;
+        PARTIAL[0].fetch_add(1, Relaxed);
+        PARTIAL[1].fetch_add(bytes, Relaxed);
+        PARTIAL[2].fetch_add(rects.len() as u64, Relaxed);
+        PARTIAL[3].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        if partial_check() {
+            self.check_partial(size);
+        }
+        Some(bytes as usize)
+    }
+
+    /// [`partial_check`]: the whole detile of the memory as it is now,
+    /// compared with the staging buffer subresource by subresource.
+    fn check_partial(&self, size: usize) {
+        // SAFETY: committed memory of the texture's layout size, held still by the caller.
+        let tiled = unsafe { std::slice::from_raw_parts(self.memory, size) };
+        let held = if self.on_demand { self.detiled.load(std::sync::atomic::Ordering::Relaxed) } else { u32::MAX };
+        for (i, (footprint, &rows)) in self.footprints.iter().zip(&self.rows).enumerate() {
+            let (mip, slice) = self.part(i);
+            if mip < 32 && held & (1 << mip) == 0 {
+                continue;
+            }
+            let f = footprint.Footprint;
+            let pitch = f.RowPitch as usize;
+            let len = (pitch * rows as usize * f.Depth as usize).min(self.bytes.saturating_sub(footprint.Offset) as usize);
+            let mut scratch = vec![0u8; len];
+            // SAFETY: the subresource's part of the mapped staging buffer.
+            let staged = unsafe { std::slice::from_raw_parts(self.data.add(footprint.Offset as usize), len) };
+            scratch.copy_from_slice(staged);
+            if self.layout.detile(tiled, mip, slice, &mut scratch, pitch, pitch * rows as usize).is_err() {
+                continue;
+            }
+            if let Some(at) = scratch.iter().zip(staged).position(|(a, b)| a != b) {
+                PARTIAL[9].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::warn!(memory = ?self.memory, mip, slice, at, "a partial texture detile differs from a whole one (VICTORY_TEXTURE_PARTIAL_CHECK)")
+                });
+                return;
+            }
+        }
     }
 
     /// A refresh while the runtime is remapping title memory ([`no_wait`]):
@@ -1975,6 +2171,7 @@ impl Staging {
     /// Detiles `tiled` (the texture's memory) into the staging buffer.
     fn detile(&self, tiled: &[u8]) {
         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.complete.store(false, std::sync::atomic::Ordering::Relaxed);
         {
             use std::sync::atomic::Ordering::Relaxed;
             DETILES[0].fetch_add(1, Relaxed);
@@ -2495,6 +2692,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         serial: copy.serial,
         holds: copy.holds.clone(),
         once: std::sync::atomic::AtomicBool::new(once() && !on_demand && PICKING.get().is_some()),
+        complete: std::sync::atomic::AtomicBool::new(false),
         bytes: total,
         memory,
         last: Mutex::default(),

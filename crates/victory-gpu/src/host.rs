@@ -11968,6 +11968,24 @@ impl Meter {
                     d[8],
                 );
             }
+            if crate::texture::partial() {
+                let p: Vec<f64> = crate::texture::PARTIAL.iter().map(|a| a.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+                tracing::info!(
+                    "partial texture refreshes per frame (VICTORY_TEXTURE_PARTIAL): {:.1}, {:.2} MB read, {:.0} rectangles, \
+                     {:.2} ms; whole instead for: no page listed {:.1}, over the share {:.1}, the layout {:.1}, levels on demand \
+                     {:.1}, a failed rectangle {:.1}; differing from a whole detile (VICTORY_TEXTURE_PARTIAL_CHECK): {:.2}",
+                    p[0],
+                    p[1] / (1 << 20) as f64,
+                    p[2],
+                    p[3] / 1000.0,
+                    p[4],
+                    p[5],
+                    p[6],
+                    p[7],
+                    p[8],
+                    p[9],
+                );
+            }
             let [through, left, filled, short] =
                 [0, 1, 2, 3].map(|i| crate::texture::UNLOCKED[i].swap(0, Ordering::Relaxed) as f64 / frames);
             if through + left + filled > 0.0 {
