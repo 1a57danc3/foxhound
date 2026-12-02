@@ -327,10 +327,13 @@ pub extern "system" fn XMemVirtualAlloc(
     if watch_added {
         kind |= MEM_WRITE_WATCH;
     }
+    // The address, and on a refusal the system's error read right after the call: the
+    // address-space walk and the log lines below make calls of their own that overwrite it (the
+    // refusal line could name another call's error).
     let mut allocate = |kind: u32| {
         // SAFETY: the title's own arguments, cleaned of console bits; the
         // parameter points at `requirements`, which outlives the call.
-        unsafe {
+        let at = unsafe {
             VirtualAlloc2(
                 GetCurrentProcess(),
                 base,
@@ -344,16 +347,22 @@ pub extern "system" fn XMemVirtualAlloc(
                 },
                 constrained.into(),
             )
-        }
+        };
+        let error = at.is_null().then(std::io::Error::last_os_error);
+        (at, error)
     };
-    let mut at = if constrained && refuse_for_test(size) { std::ptr::null_mut() } else { allocate(kind) };
+    let (mut at, mut error) = if constrained && refuse_for_test(size) {
+        (std::ptr::null_mut(), Some(std::io::Error::other("refused for a test (VICTORY_TEST_REFUSE_MB)")))
+    } else {
+        allocate(kind)
+    };
     // Refused with the watch it was given here: as before, without it. Counted
     // as refused for the watch only when the call without it succeeds (a
     // fixed address can also be refused for being taken).
     if watch_added {
         if at.is_null() {
             kind &= !MEM_WRITE_WATCH;
-            at = allocate(kind);
+            (at, error) = allocate(kind);
             if !at.is_null() {
                 victory_gpu::reserve_watched(size as u64, false);
             }
@@ -364,29 +373,32 @@ pub extern "system" fn XMemVirtualAlloc(
     if at.is_null() && constrained {
         // No room in the title's window: the spare kept for it goes, and the
         // request is tried again.
-        let error = std::io::Error::last_os_error();
+        let first_error = error.take().unwrap_or_else(|| std::io::Error::other("no error read"));
         let (gap, runs) = largest_free_gap(lowest, highest);
         // Not for a refusal at the commit limit: address space does not cure
         // that, and the spare would be gone for the request that needs it.
-        let spare = error.raw_os_error() != Some(ERROR_COMMITMENT_LIMIT as i32)
+        let spare = first_error.raw_os_error() != Some(ERROR_COMMITMENT_LIMIT as i32)
             && release_title_spare(highest <= u32::MAX as usize);
         if spare {
-            at = allocate(kind);
+            (at, error) = allocate(kind);
         }
         tracing::warn!(
             size,
             kind = format_args!("{kind:#x}"),
             flags = format_args!("{flags:#x}"),
-            %error,
+            error = %first_error,
             largest_free_mb = gap >> 20,
             free_runs = runs,
             spare_given_back = spare,
             at = format_args!("{at:p}"),
             "XMemVirtualAlloc: no room at first in the title's window"
         );
+        if !spare {
+            error = Some(first_error);
+        }
     }
     if at.is_null() {
-        let error = std::io::Error::last_os_error();
+        let error = error.unwrap_or_else(|| std::io::Error::other("no error read"));
         refused(if kind & MEM_COMMIT != 0 { "commit" } else { "reserve" });
         if kind & MEM_COMMIT != 0 {
             commit_refused(size, "virtual memory", error);
@@ -484,7 +496,11 @@ fn refused_said(kind: &'static str, what: std::fmt::Arguments) {
     }
     said.push(kind);
     drop(said);
-    tracing::warn!(kind, "{what} (the first; counted in the streaming log's E line from here on)");
+    // (Counted only while the streaming log is on: without it, nothing after the first is told.)
+    tracing::warn!(
+        kind,
+        "{what} (the first; the rest are counted in the streaming log's E line when that log is on, VICTORY_DSTORAGE_LOG)"
+    );
 }
 
 /// A memory call of the title's for the streaming log

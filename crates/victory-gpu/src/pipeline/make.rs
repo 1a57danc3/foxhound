@@ -785,6 +785,7 @@ fn wait(p: &Pending, frame: u64) {
     }
     frame_total::give_back(frame, left, waited);
     wait_stats::waited(waited, ran_out);
+    crate::list::thin::waited(waited.as_micros() as u64);
     if compute && waited > Duration::from_millis(100) {
         tracing::info!(
             ms = waited.as_millis() as u64,

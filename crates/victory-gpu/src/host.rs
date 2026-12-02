@@ -421,6 +421,7 @@ pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> window
     // SAFETY: a live heap or resource of the device's.
     let made = unsafe { device.MakeResident(&[Some(object)]) };
     let us = started.elapsed().as_micros() as u64;
+    crate::list::thin::waited(us);
     RESIDENT[0].fetch_add(1, Ordering::Relaxed);
     RESIDENT[1].fetch_add(us, Ordering::Relaxed);
     RESIDENT[2].fetch_max(us, Ordering::Relaxed);
@@ -2844,14 +2845,12 @@ pub(crate) fn dred_on() -> bool {
 }
 
 /// Breadcrumbs and the faulting address, but no markers and no texts
-/// (`VICTORY_D3D12_DRED=light`): which list a removed device stopped in, at
+/// (`VICTORY_D3D12_DRED=light`, in every build): which list a removed device stopped in, at
 /// which of its commands, and the pipelines the list binds; formatting a text
 /// for every command is what makes the whole of it slow.
 pub(crate) fn dred_light() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| v == "light")
-    })
+    *ON.get_or_init(|| std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| v == "light"))
 }
 
 /// Any of the three.
@@ -2861,12 +2860,25 @@ pub(crate) fn dred_any() -> bool {
 
 /// Whether only the faulting address of a removed device is kept
 /// (`VICTORY_D3D12_DRED=faults`): no breadcrumbs, no markers and no texts, so
-/// it costs next to nothing and can stay on while the title is played.
+/// it costs next to nothing and can stay on while the title is played. On by default in every
+/// build (`VICTORY_D3D12_DRED=0`: off): 0.8.3 compiled every level out of release builds, so a
+/// removed device's report could not tell a bad address from a hang. In a release build `1` asks
+/// for this level too (the whole of it is the diagnostics build's).
 pub(crate) fn dred_faults() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var_os("VICTORY_D3D12_DRED").is_some_and(|v| v == "faults")
+    *ON.get_or_init(|| match std::env::var("VICTORY_D3D12_DRED") {
+        Err(_) => true,
+        Ok(v) => v.trim() == "faults" || (v.trim() == "1" && !cfg!(feature = "diagnostics")),
     })
+}
+
+/// Whether a level of device-removed data was asked for by `VICTORY_D3D12_DRED` (not only the
+/// default): our objects are named, and diagnostics builds keep their memory book, only then. The
+/// default `faults` level names nothing (a name for every texture made costs at each creation);
+/// the faulting address is still placed among our memory by `shadow::near` and `near_heaps`.
+pub(crate) fn dred_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| dred_any() && std::env::var_os("VICTORY_D3D12_DRED").is_some())
 }
 
 /// The lists alive while device-removed data is on, by the number their name
@@ -2966,7 +2978,7 @@ fn name_it(object: &impl Interface, text: impl FnOnce() -> String) {
     if crate::replay::record::on() {
         let text = text();
         crate::replay::record::name(object, &text);
-        if dred_any()
+        if dred_asked()
             && let Ok(object) = object.cast::<ID3D12Object>()
         {
             // SAFETY: a plain call on a live object.
@@ -2974,7 +2986,7 @@ fn name_it(object: &impl Interface, text: impl FnOnce() -> String) {
         }
         return;
     }
-    if dred_any()
+    if dred_asked()
         && let Ok(object) = object.cast::<ID3D12Object>()
     {
         // SAFETY: a plain call on a live object.
@@ -8365,6 +8377,10 @@ impl Host {
                 text.push_str(&crate::descriptor::host::near_heaps(va));
                 #[cfg(feature = "diagnostics")]
                 text.push_str(&crate::book::at_loss(va));
+            } else if dred_any() {
+                // (The card stopped without a bad address: a hang the driver reset, or a fault
+                // of another kind.)
+                text.push_str("; no page fault was recorded (a hang or reset, not a bad address)");
             }
             // The plain output: the extended one (with marker texts) came
             // back without stopped lists on this host.
@@ -8718,9 +8734,16 @@ impl HostList {
         drop(_prof);
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
-            fail(format_args!(
-                "a host command list did not close ({e}): a command recorded into it was invalid"
-            ));
+            // (Out of memory is not an invalid command: the card or the PC had no room for the
+            // list's memory.)
+            let why = if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+                "the card or the PC ran out of memory for the list (a lower VRAM limit, texture quality or resolution may help)"
+            } else if e.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED {
+                "the host device was removed"
+            } else {
+                "a command recorded into it was invalid"
+            };
+            fail(format_args!("a host command list did not close ({e}): {why}"));
         }
     }
 
@@ -10380,7 +10403,7 @@ fn submit_split_line(frames: f64) {
         if calls > 0.0 {
             tracing::info!(
                 "the kernel's write-watch askings per frame, all threads: {calls:.1} calls, {found:.0} pages found written and reset, \
-                 {walked:.0} pages walked, {:.2} ms (the submitting thread's own asking is in the preparing line)",
+                 {walked:.0} pages walked, {:.2} ms (the submitting thread's askings among them; its time is also in the preparing line)",
                 ns / 1e6,
             );
         }
@@ -12696,7 +12719,7 @@ impl Meter {
                  GPU; {back_ms:.1} copying back {back_mb:.1} MB), {draws:.0} draws/frame, \
                  dropped {dropped:.0} without a host pipeline ({making} being made) and \
                  {indirect:.0} indirect ({left_out:.0} of all these left out on purpose: \
-                 ray-tracing passes without the structure builder); heap buffers {picked:.1} passes {picked_ms:.1} ms; texture slots written so far: {placed} placed, {objects} of objects; \
+                 ray-tracing passes and the structure builder's stages while it is off); heap buffers {picked:.1} passes {picked_ms:.1} ms; texture slots written so far: {placed} placed, {objects} of objects; \
                  textures picked by index: {picked_textures} uploaded so far ({picked_mb} MB), \
                  {picked_waiting} waiting, {picked_away} passed over unmapped; depth textures with unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x, unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}; \
                  raw view clamp (past end, shortened, sub-dword, unaligned) since start: SRV {raw_srv:?}, UAV {raw_uav:?}",
@@ -12776,18 +12799,31 @@ impl Meter {
                 );
                 // Long sessions (#414), log only: host slots keeping released resources alive (a
                 // window of 65,536 slots a minute, in turn), and the write watch's journal size.
+                // The slot count (`VICTORY_KEPT_CENSUS=1`, off): a lock and a view lookup for each
+                // of the window's slots, on this thread, while the title plays.
                 {
                     static WINDOW: AtomicU64 = AtomicU64::new(0);
+                    static CENSUS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
                     const N: usize = 1 << 16;
                     let (journal, fast) = crate::watch::journal_entries();
-                    let census = crate::descriptor::with_view_heap(|heap| {
+                    let census_on = *CENSUS_ON.get_or_init(|| crate::switch::on("VICTORY_KEPT_CENSUS"));
+                    let census = census_on.then(|| crate::descriptor::with_view_heap(|heap| {
                         let slots = heap.slots().max(1);
                         let from = (WINDOW.fetch_add(N as u64, Ordering::Relaxed) as usize) % slots;
                         let (kept, stale) = heap.kept_census(from, N);
                         (from, slots, kept, stale)
-                    });
+                    })).flatten();
+                    let released = crate::descriptor::host::STALE_RELEASED.each_ref().map(|a| a.load(Ordering::Relaxed));
+                    if !census_on {
+                        tracing::info!(
+                            "host slots made null since the start (VICTORY_RELEASE_STALE_SLOTS): {} slots, {} MB; the write \
+                             watch's journal: {journal} pages ({fast} in the fast map); slots that keep a released \
+                             resource are counted with VICTORY_KEPT_CENSUS=1",
+                            released[0],
+                            released[1] >> 20,
+                        );
+                    }
                     if let Some((from, slots, kept, stale)) = census {
-                        let released = crate::descriptor::host::STALE_RELEASED.each_ref().map(|a| a.load(Ordering::Relaxed));
                         tracing::info!(
                             "host slots {from}..{} of {slots}: {kept} keep a host resource, {stale} of them made from a view whose \
                              resource was released (they keep its card memory until written again); made null since the start \

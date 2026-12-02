@@ -7332,20 +7332,28 @@ pub(crate) static PAST_SHARE: [std::sync::atomic::AtomicU64; 3] = [const { std::
 /// `share`, the highest `highest`. A shader that reads one reads what the
 /// host heap holds there: our per-draw tables (`dynamic_slots`) up to the
 /// heap's end, the null slot past it, not the title's view: wrong or empty
-/// textures. Counted for the memory line and said once with the first
-/// slot. Log only.
+/// textures. Counted for the memory line. Log only. (Pages are counted
+/// whole: one that only straddles the share counts its slots past it, which
+/// need not hold anything; [`title_page_past_share`] says the first page
+/// wholly past it.)
 pub(crate) fn title_slots_past_share(n: u64, highest: u64, share: u32) {
     use std::sync::atomic::Ordering::Relaxed;
     PAST_SHARE[0].fetch_add(n, Relaxed);
     PAST_SHARE[1].fetch_max(highest, Relaxed);
     PAST_SHARE[2].store(u64::from(share), Relaxed);
+}
+
+/// The title wrote a page of view records wholly past the host heap's share (from slot `first`):
+/// said once a run. 0.8.3 said it for any page that reached past the share, which every start on
+/// a card with that share does at its edge, and advised a change of `VICTORY_DYNAMIC_SLOTS`, which
+/// takes the slots from our per-draw tables.
+pub(crate) fn title_page_past_share(first: u64, share: u32) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
         tracing::warn!(
-            highest,
+            first,
             share,
-            "the title wrote view slots past the host heap's share: shaders that read them get our per-draw tables or the null slot \
-             (VICTORY_DYNAMIC_SLOTS sets how many slots our tables take)"
+            "the title wrote a page of view slots wholly past the host heap's share: shaders that read those slots get our per-draw tables or the null slot, not the title's view"
         )
     });
 }

@@ -829,10 +829,12 @@ pub(crate) fn hold_present() -> bool {
 }
 
 /// Draws and dispatches asked of pipelines left out on purpose since the last
-/// call (ray-tracing passes without the structure builder).
+/// call (ray-tracing passes without the structure builder), and the builder's
+/// own stages dropped while it is off ([`note_builder_off`]; the frame line
+/// counted those as dropped alone).
 #[cfg(windows)]
 pub(crate) fn take_left_out() -> u64 {
-    make::take_left_out()
+    make::take_left_out() + BUILDER_OFF_LINE.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Draws and dispatches dropped since the last [`take_drops`], by reason
@@ -1002,6 +1004,10 @@ pub(crate) fn note_why(why: String) {
 #[cfg(windows)]
 static BUILDER_OFF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// [`BUILDER_OFF`] since the frame line's last [`take_left_out`].
+#[cfg(windows)]
+static BUILDER_OFF_LINE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Why [`BUILDER_OFF`]'s dispatches were dropped, as the log says it.
 #[cfg(windows)]
 const BUILDER_OFF_WHY: &str = "a stage of the ray-tracing structure builder, which is off";
@@ -1012,6 +1018,7 @@ pub(crate) fn note_builder_off() {
     #[cfg(feature = "diagnostics")]
     crate::capture::op(0, || format!("DROPPED {BUILDER_OFF_WHY}"));
     BUILDER_OFF.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    BUILDER_OFF_LINE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The drops counted since the last call, most first.

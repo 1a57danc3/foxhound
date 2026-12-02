@@ -416,14 +416,30 @@ pub fn run(
     let mapped: Vec<&str> = dlls.iter().map(|(name, _)| name.as_str()).collect();
     let absent = absent_title_dlls(&imported, &mapped, &wanted);
     if !absent.is_empty() {
-        let message = format!(
-            "{} not in {}, and neither the host nor VIctory provides {}: the package is \
-             incomplete; copy every file of the package next to the executable",
-            absent.join(", "),
-            title_dir.display(),
-            if absent.len() == 1 { "it" } else { "them" },
-        );
-        println!("missing dlls   {message}");
+        // An executable the title profile is not for may be another version, which imports
+        // what this package never had: said apart from a package with files missing (one report
+        // was told its package was incomplete when its executable was not a supported one).
+        let other_version = victory_profile::get().is_some_and(|p| p.exe_differs());
+        let message = if other_version {
+            format!(
+                "{} not in {}, and neither the host nor VIctory provides {}: this executable is not the one \
+                 the title profile is for, and may be a version VIctory does not support (check the \
+                 executable before copying files)",
+                absent.join(", "),
+                title_dir.display(),
+                if absent.len() == 1 { "it" } else { "them" },
+            )
+        } else {
+            format!(
+                "{} not in {}, and neither the host nor VIctory provides {}: the package is \
+                 incomplete, or the executable is a version VIctory does not support; copy every \
+                 file of the package next to the executable",
+                absent.join(", "),
+                title_dir.display(),
+                if absent.len() == 1 { "it" } else { "them" },
+            )
+        };
+        println!("{}   {message}", if other_version { "unsupported?" } else { "missing dlls" });
         // None of their imports can be bound, so the title stops at its first
         // call into one, early in its start (#930), with nothing saying why.
         // Stubs only if asked for.

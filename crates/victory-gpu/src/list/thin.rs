@@ -174,9 +174,12 @@ impl Front {
     fn run_here(&mut self) {
         let Some(recording) = &self.recording else { return };
         let words = std::mem::take(&mut self.words);
+        // (Mesh dispatches are bake draws too: the line left them out.)
         let draw = words.first().is_some_and(|&w| {
             let op = w & 0xffff;
-            op == Plain::DRAW as u64 || op == Plain::DRAW_INDEXED as u64 || op == Plain::EXECUTE_INDIRECT as u64
+            [Plain::DRAW, Plain::DRAW_INDEXED, Plain::EXECUTE_INDIRECT, Plain::DISPATCH_MESH, Plain::DISPATCH_MESH_X]
+                .into_iter()
+                .any(|p| op == p as u64)
         });
         STATS[4].fetch_add(u64::from(draw), Relaxed);
         recording.translate_one(words);
@@ -266,6 +269,21 @@ static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// call ([`in_order`]) and the microseconds the title waited before them.
 static CHUNKS: AtomicU64 = AtomicU64::new(0);
 static STATS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// Of [`STATS`]' translation time, the microseconds spent waiting for a host pipeline or for
+/// memory to be made resident ([`waited`]): the line said them as translation.
+static WAITS_US: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// Microseconds this thread waited for a pipeline or for memory ([`waited`]).
+    static WAITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// This thread waited `us` microseconds for a host pipeline or for memory to be made resident: a
+/// translation of ours that waits says it apart from its own work ([`line`]). (Any thread may
+/// call it; only ours read it back.)
+pub(crate) fn waited(us: u64) {
+    WAITED.with(|w| w.set(w.get().wrapping_add(us)));
+}
 
 fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -375,12 +393,14 @@ impl Recording {
     /// [`translate`] of a stream, counted; whether it closed the list.
     fn translate_on(&self, back: This, stream: &[u64]) -> bool {
         let began = std::time::Instant::now();
+        let waited_before = WAITED.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let (calls, closed) = translate(back, stream, || self.abandoned.load(Acquire));
         #[cfg(test)]
         let (calls, closed) = tests::translate(back, stream);
         STATS[0].fetch_add(calls, Relaxed);
         STATS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        WAITS_US.fetch_add(WAITED.with(std::cell::Cell::get).wrapping_sub(waited_before), Relaxed);
         closed
     }
 
@@ -522,10 +542,12 @@ pub(crate) fn line(frames: f64) {
         return;
     }
     let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64 / frames).collect();
+    let waits = WAITS_US.swap(0, Relaxed) as f64 / frames;
     tracing::info!(
-        "list calls translated by threads of ours per frame (VICTORY_THIN): {:.0} in {:.1} ms (all threads), {:.1} lists, {:.1} pieces; left in the middle {:.2}; bake draws translated at the call {:.2} ({:.0} since the last line), the title waited {:.2} ms a frame before them (VICTORY_THIN_BAKE={})",
+        "list calls translated by threads of ours per frame (VICTORY_THIN): {:.0} in {:.1} ms (all threads), of it {:.1} ms waiting for host pipelines or memory, {:.1} lists, {:.1} pieces; left in the middle {:.2}; bake draws translated at the call {:.2} ({:.0} since the last line), the title waited {:.2} ms a frame before them (VICTORY_THIN_BAKE={})",
         s[0],
         s[1] / 1000.0,
+        waits / 1000.0,
         s[2],
         CHUNKS.swap(0, Relaxed) as f64 / frames,
         s[3],

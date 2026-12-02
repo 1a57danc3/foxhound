@@ -1325,7 +1325,7 @@ fn page_mappings_refused(pool: u64, refused: [u64; 3]) {
             tracing::warn!(
                 pool = format_args!("{pool:#x}"),
                 ranges = n,
-                "CopyPageMappingsBatchX: {} (answered done all the same; the tiles there read zeros; the first, counted in the streaming log's E line from here on)",
+                "CopyPageMappingsBatchX: {} (answered done all the same; the tiles there read zeros; the first; the rest are counted, and said in the streaming log's E line when that log is on, VICTORY_DSTORAGE_LOG)",
                 WHAT[kind]
             );
         }

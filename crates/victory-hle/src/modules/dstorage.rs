@@ -239,9 +239,15 @@ extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(256)
     }) << 20;
-    tracing::info!(size, floor, "dstorage: staging buffer size");
+    let in_use = u64::from(size).max(floor);
+    // (The size in use, not only the title's ask: a log said 32 MiB where 256 were in use.)
+    tracing::info!(
+        asked_mib = u64::from(size) >> 20,
+        in_use_mib = in_use >> 20,
+        "dstorage: staging buffer: the title's size, and the size in use (at least VICTORY_DSTORAGE_STAGING_MB, 256 unless set)"
+    );
     if let Some(scheduler) = scheduler() {
-        scheduler.lock().staging = u64::from(size).max(floor);
+        scheduler.lock().staging = in_use;
     }
     S_OK
 }
