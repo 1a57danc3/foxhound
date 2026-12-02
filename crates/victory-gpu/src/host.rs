@@ -5273,6 +5273,7 @@ impl Drop for ProfClose<'_> {
     }
 }
 mod fps;
+mod mark;
 mod panel;
 mod place;
 pub(crate) mod present_aside;
@@ -12697,6 +12698,19 @@ impl Host {
             } else {
                 crate::capture::probe(&self.device, list, texture)
             };
+            // F8: a mark, the picture of what is shown and a line in the log (`mark`).
+            let marked = if mark::pressed() {
+                if composed {
+                    list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                    let taken = mark::take(&self.device, list, &back, frame);
+                    list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                    taken
+                } else {
+                    mark::take(&self.device, list, texture, frame)
+                }
+            } else {
+                None
+            };
             #[cfg(feature = "diagnostics")]
             let watched = if composed {
                 None
@@ -12749,6 +12763,9 @@ impl Host {
                     0
                 }
             };
+            if let Some(taken) = marked {
+                mark::sent(taken, flown, frame);
+            }
             #[cfg(feature = "diagnostics")]
             if let Some(taken) = watched {
                 crate::popwatch::sent(taken, flown, frame);
