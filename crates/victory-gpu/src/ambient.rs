@@ -431,14 +431,15 @@ fn air() -> f32 {
 }
 
 /// Which colours of what the probes' memory held are taken as garbage and dropped
-/// (`VICTORY_AMBIENT_FILTER`): 0 none; 1 magenta and deep blue, as before; 2 (unset) neon green
+/// (`VICTORY_AMBIENT_FILTER`): 0 none; 1 (unset) magenta and deep blue, as in 0.8.2; 2 neon green
 /// too. The green clause after VIctory-xmem 5a60834 (lobomfz; ported there from coastingVI by
-/// way of dfmbrollins/victory-linux-nvidia; GPL-3.0-or-later, as this).
+/// way of dfmbrollins/victory-linux-nvidia; GPL-3.0-or-later, as this). 0.8.3 made 2 the default
+/// with no comparison: probe light that is green on its own could be dropped with it.
 fn garbage() -> u32 {
     static SET: OnceLock<u32> = OnceLock::new();
     *SET.get_or_init(|| {
         let set = std::env::var("VICTORY_AMBIENT_FILTER").unwrap_or_default();
-        let kinds = set.trim().parse().ok().filter(|v: &u32| *v <= 2).unwrap_or(2);
+        let kinds = set.trim().parse().ok().filter(|v: &u32| *v <= 2).unwrap_or(1);
         tracing::info!(kinds, "probe colours taken as garbage: 0 none, 1 magenta and deep blue, 2 neon green too (VICTORY_AMBIENT_FILTER)");
         kinds
     })
@@ -462,17 +463,19 @@ fn shade() -> [f32; 2] {
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
-const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS + 1) * 16;
+const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS + 2) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
-/// Bytes of the depth kept: a float a texel, up to 2560x1440 (a larger depth
-/// is not kept, and the reflections read the frame's own alone, as before).
-const DEPTH_BYTES: u64 = 2560 * 1440 * 4;
+/// Bytes of the depth kept: a float a texel, up to 3840x2160 (a larger depth is not kept, and the
+/// reflections read the frame's own alone, as before). 0.8.3 kept up to 2560x1440: renders of
+/// 3440x1440 and 4K went without it.
+const DEPTH_BYTES: u64 = 3840 * 2160 * 4;
 
 struct Pass {
     root: ID3D12RootSignature,
     keep: ID3D12PipelineState,
     mean: ID3D12PipelineState,
     place: ID3D12PipelineState,
+    distance: ID3D12PipelineState,
     gather: ID3D12PipelineState,
     raise: ID3D12PipelineState,
     air: ID3D12PipelineState,
@@ -510,6 +513,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let keep = pipeline("KEEP", s!("keep"))?;
     let mean = pipeline("KEEP", s!("mean"))?;
     let place = pipeline("PLACE", s!("place"))?;
+    let distance = pipeline("PLACE", s!("distance"))?;
     let gather = pipeline("GATHER", s!("gather"))?;
     let raise = pipeline("RAISE", s!("raise"))?;
     let air = pipeline("AIR", s!("clear_air"))?;
@@ -521,6 +525,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         keep,
         mean,
         place,
+        distance,
         gather,
         raise,
         air,
@@ -565,9 +570,10 @@ const STATS_BYTES: u64 = 24;
 /// (a close view at a wall turned dark, grainy and blue, its figure black). The floor follows the
 /// room's slow mean while the view is three metres or more deep, down as well as up (a dark room,
 /// the night: a dark floor); closer, it keeps what it had until a view is open again, never under
-/// the slow mean. A view with too little depth to tell (under a quarter of 144 points: a close shot
-/// whose depth this pass does not see read as all sky, 50 m deep) keeps the floor and how close
-/// the view was. A cut straight from a bright place into a close view of a dark one keeps the
+/// the slow mean. How far the view is comes from the scene's depth in the resolve pass
+/// (`distance`; 0.8.3 read the keep pass's light image as depth, so a close view never read as
+/// close). A view with too little depth to tell (under a quarter of 144 points nearer than 50 m, or
+/// none measured yet) keeps the floor and how close the view was. A cut straight from a bright place into a close view of a dark one keeps the
 /// bright floor until the view opens.
 ///
 /// `VICTORY_AMBIENT_FLOOR=<share>,<least>`: in a close view the light is not under `least` either,
@@ -993,6 +999,10 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 if constant == 0.0 {
                     run(&pass.place, 8, 9, 1);
                     run(&pass.gather, 20, 45, 1);
+                }
+                // How far the view is, from the scene's depth, for the floor's next `mean`.
+                if floor > 0.0 {
+                    run(&pass.distance, 1, 1, 1);
                 }
                 run(&pass.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
                 if u64::from(views.depth_size[0]) * u64::from(views.depth_size[1]) * 4 <= DEPTH_BYTES {

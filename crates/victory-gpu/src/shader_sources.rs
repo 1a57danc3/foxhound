@@ -60,6 +60,9 @@ Texture2D<float> depth : register(t0);
 // After the shares, the room's floor: the light the room was seen to send out (rgb), and how close
 // the view is now (a: 1 at a metre or less, 0 from three metres).
 #define FLOOR (SHARES + 25 * CELLS)
+// After the floor, how far the view is, as the resolve pass measured it from the scene's depth
+// (`distance`): the mean distance (x), the points nearer than 50 m (y), and 1 once measured (z).
+#define DISTANCE (FLOOR + 1)
 RWStructuredBuffer<float4> cells : register(u1);
 // The floor's counts for the host (memory it reads): frames, frames the floor rose over the room's
 // mean, the floor's luminance and the view's distance (as float bits), frames whose view had too
@@ -115,17 +118,12 @@ void mean() {
     float3 slow = was.a > 0.0 ? lerp(was.rgb, now, follow) : now;
     cells[CELLS] = float4(slow, 1.0);
     if (floor_share <= 0.0) return;
-    // How far the view is: the mean distance of 16x9 points of the scene (at most 50 m each).
-    float2 size = float2(width, height);
-    float zsum = 0.0;
-    uint zn = 0, there = 0;
-    for (uint y = 0; y < 9; y++) for (uint x = 0; x < 16; x++) {
-        float z = seen(int2((float2(x, y) + 0.5) * size / float2(16, 9)), size).z;
-        // (The sky and anything past 50 m count as 50 m: far.)
-        if (z > 0.0) { zsum += min(z, 50.0); zn++; }
-        if (z < 50.0) there++;
-    }
-    float dist = zn > 0 ? zsum / zn : 50.0;
+    // How far the view is, as the resolve pass last measured it from the scene's depth
+    // (`distance`). This pass has no depth: its table holds the light image, which 0.8.3 read as
+    // depth here, so a close view never read as close. Not measured yet: nothing known (held).
+    float4 measured = cells[DISTANCE];
+    float dist = measured.z > 0.0 ? measured.x : 50.0;
+    uint there = measured.z > 0.0 ? uint(measured.y) : 0;
     // The room as seen from three metres or more: the floor follows the slow mean, down as well
     // as up (a dark room, the night: a dark floor). Closer, the view sees too little of the room
     // to tell its light (a wall fills it): the floor keeps what it had, until a view is open
@@ -153,6 +151,23 @@ void place(uint3 at : SV_DispatchThreadID) {
     float2 size = float2(width, height);
     float3 p = seen(int2((float2(at.xy) + 0.5) * size / float2(CX, CY)), size);
     cells[CELLS + 1 + at.y * CX + at.x] = float4(p, p.z * p.z);
+}
+// How far the view is, for the room's floor (`VICTORY_AMBIENT_FLOOR`; the keep pass's `mean` reads
+// it): the mean distance of 16x9 points of the scene's depth (at most 50 m each), and how many of
+// them are nearer than 50 m.
+[RootSignature(RS)]
+[numthreads(1, 1, 1)]
+void distance() {
+    float2 size = float2(width, height);
+    float zsum = 0.0;
+    uint zn = 0, there = 0;
+    for (uint y = 0; y < 9; y++) for (uint x = 0; x < 16; x++) {
+        float z = seen(int2((float2(x, y) + 0.5) * size / float2(16, 9)), size).z;
+        // (The sky and anything past 50 m count as 50 m: far.)
+        if (z > 0.0) { zsum += min(z, 50.0); zn++; }
+        if (z < 50.0) there++;
+    }
+    cells[DISTANCE] = float4(zn > 0 ? zsum / zn : 50.0, float(there), 1.0, 0.0);
 }
 #endif
 
@@ -1081,10 +1096,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 /// The ambient passes: the `#define` that selects a pass's part of [`AMBIENT`], and its entry.
 #[allow(dead_code)]
-pub(crate) const AMBIENT_PASSES: [(&str, &str); 8] = [
+pub(crate) const AMBIENT_PASSES: [(&str, &str); 9] = [
     ("KEEP", "keep"),
     ("KEEP", "mean"),
     ("PLACE", "place"),
+    ("PLACE", "distance"),
     ("GATHER", "gather"),
     ("RAISE", "raise"),
     ("AIR", "clear_air"),

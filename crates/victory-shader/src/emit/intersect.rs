@@ -261,6 +261,8 @@ impl<'a> Lower<'a> {
         };
         let c = self.cur;
         if OCCLUSION.get() {
+            // (Said in the host's log, with its switch: 0.8.3 gave no sign of it.)
+            crate::emit::note(|n| n.shadow_rays_occluded = true);
             // Shadow rays without structures: occluded, as the title's own structures would have
             // them in shade. A box enters one child, a triangle that every triangle test hits just
             // short of the ray's end; instances and procedural nodes are missed. Nothing is read.

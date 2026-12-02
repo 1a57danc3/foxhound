@@ -4807,10 +4807,23 @@ impl State {
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on()
             && crate::ambient::follows(role)
-            && self.ambient(list, p, role)
         {
-            self.host_pipeline = 0;
-            self.host_roots[1] = 0;
+            let ran = self.ambient(list, p, role);
+            self.after_miss_depth(role);
+            if ran {
+                self.host_pipeline = 0;
+                self.host_roots[1] = 0;
+            }
+        }
+    }
+
+    /// After the stand-in for reflections (`Role::Miss`): it may have put the depth-stencil target
+    /// in a read state to read the picture's depth (`ambient`'s `frame_depth`), which the state
+    /// kept for the target did not know, so the next draw wrote depth in that read state. The next
+    /// draw now moves the target back.
+    fn after_miss_depth(&mut self, role: crate::ambient::Role) {
+        if role == crate::ambient::Role::Miss {
+            self.last_depth_state = 0;
         }
     }
 
@@ -6569,7 +6582,9 @@ impl State {
             && crate::ambient::on()
         {
             unsettle_indirect(list);
-            if self.ambient(list, p, role) {
+            let ran = self.ambient(list, p, role);
+            self.after_miss_depth(role);
+            if ran {
                 self.host_pipeline = 0;
                 self.host_roots[1] = 0;
             }

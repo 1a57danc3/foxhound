@@ -1028,6 +1028,17 @@ pub fn find(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Option<Profile> {
         roles = %profile.role_counts().iter().map(|(r, n)| format!("{r}={n}")).collect::<Vec<_>>().join(","),
         "title profile: shaders per role"
     );
+    // The translator's stand-in for shadow rays, said once a run (a translation the shader cache
+    // serves says nothing of it): the profile's shadow-ray programs answer "occluded" while the
+    // structures are not built.
+    let shadow_rays = profile.role_counts().iter().find(|(r, _)| *r == "shadow_rays").map_or(0, |(_, n)| *n);
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
+    if shadow_rays > 0 && !set("VICTORY_BVH_BUILDER") && !set("VICTORY_SHADOW_RAYS_LIT") {
+        tracing::info!(
+            programs = shadow_rays,
+            "the title profile's shadow-ray programs answer every ray \"occluded\" while no ray-tracing structures are built (VICTORY_SHADOW_RAYS_LIT=1 tests them as other rays)"
+        );
+    }
     if profile.exe_differs {
         tracing::warn!(
             profile_for = %hex_of(&profile.image),

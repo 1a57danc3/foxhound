@@ -522,11 +522,20 @@ pub struct Notes {
     /// Full-width typed buffer stores at a scalar or built offset, stored where it is 0
     /// (`VICTORY_TYPED_STORE_BASE=0`: refused).
     pub typed_stores_at_base: u32,
+    /// A program of the title profile's shadow rays whose node tests answer "occluded" while the
+    /// structures are not built (`VICTORY_SHADOW_RAYS_LIT=1`: tested as other rays are).
+    pub shadow_rays_occluded: bool,
 }
 
 thread_local! {
     static NOTES: std::cell::Cell<Notes> = const {
-        std::cell::Cell::new(Notes { widened_refused: false, loops_raised: 0, most_trips: 0, typed_stores_at_base: 0 })
+        std::cell::Cell::new(Notes {
+            widened_refused: false,
+            loops_raised: 0,
+            most_trips: 0,
+            typed_stores_at_base: 0,
+            shadow_rays_occluded: false,
+        })
     };
 }
 

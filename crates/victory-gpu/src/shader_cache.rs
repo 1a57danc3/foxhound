@@ -241,11 +241,12 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
 
 /// Says what a translation did that 0.8.3 made default with little testing, each with its
 /// switch: a wave64 program widened from the profile's refused list, loops run past the stage's
-/// cap, typed stores at a scalar offset, a program without the shared-memory bound. Each
+/// cap, typed stores at a scalar offset, a program without the shared-memory bound, shadow rays
+/// answered "occluded" while no structures are built. Each
 /// program once a translation (a cache hit translates nothing); the first 32 of each kind, then
 /// at powers of two.
 fn say_notes(c: &[u8], notes: victory_shader::emit::Notes, lds_unbounded: bool, took: std::time::Duration) {
-    static SAID: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static SAID: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
     let id = || {
         let hash = blake3::hash(c);
         format!("{:016x}", u64::from_be_bytes(hash.as_bytes()[..8].try_into().expect("eight bytes")))
@@ -286,6 +287,16 @@ fn say_notes(c: &[u8], notes: victory_shader::emit::Notes, lds_unbounded: bool, 
             stores = notes.typed_stores_at_base,
             "typed buffer stores at a scalar or built offset, made where that offset is 0 \
              (VICTORY_TYPED_STORE_BASE=0 refuses the program)"
+        );
+    }
+    if notes.shadow_rays_occluded
+        && let Some(n) = due(4)
+    {
+        tracing::info!(
+            n,
+            program = id(),
+            "a program of the title profile's shadow rays answers every ray \"occluded\" while no ray-tracing structures are built \
+             (VICTORY_SHADOW_RAYS_LIT=1 tests them as other rays)"
         );
     }
     if lds_unbounded && let Some(n) = due(3) {
