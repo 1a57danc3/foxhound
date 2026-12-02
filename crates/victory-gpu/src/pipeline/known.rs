@@ -200,12 +200,20 @@ pub fn keys(dir: &Path) -> Vec<String> {
 }
 
 /// What a driver's cached pipelines depend on besides the title's: the
-/// translator with its settings, and the driver.
+/// translator with its settings, the driver, and the program that made them.
+/// The driver keeps its cache per program path, so pipelines `victory warm`
+/// made through victory.exe are not in the cache victory-diag.exe (or a copy in
+/// another folder) reads: without the path, a diagnostics prepare found every
+/// pipeline "made before", made none, and its start drew with thousands being
+/// made (2026-12-02).
 pub fn fingerprint() -> String {
     let mut h = blake3::Hasher::new();
     h.update(&crate::shader_cache::translation());
     if let Some(host) = crate::host::host() {
         h.update(&host.driver().to_le_bytes());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        h.update(exe.to_string_lossy().to_lowercase().as_bytes());
     }
     h.update(&super::samplers::order());
     h.finalize().to_hex()[..16].to_owned()
