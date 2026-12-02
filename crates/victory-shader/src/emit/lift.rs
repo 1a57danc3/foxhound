@@ -2,12 +2,19 @@
 //! ([`super::rayquery`]), recognised by their structure, and why not where not.
 //! `VICTORY_HW_RT_LIFT=report` (off by default) prints one line per loop; nothing is lifted yet.
 //!
-//! A first stage takes only opaque-only loops of the first template: a natural loop holding the
-//! GPU's 64-bit node test (`image_bvh64_intersect_ray`) and no 32-bit one, a stack it pushes and
-//! pops in shared memory, no texture read inside (an alpha test would need candidate handling),
-//! and an edge out of the loop. The loads after it that read what the loop wrote are counted:
-//! each must be classified as a committed-hit field before a loop is lifted, so a loop with any
-//! is reported as a candidate with that many reads to classify.
+//! Two templates of walk, told apart by the platform's own node-test instructions alone: template
+//! A holds the 64-bit node test (`image_bvh64_intersect_ray`) and no 32-bit one; template B holds
+//! exactly two 32-bit node tests (`image_bvh_intersect_ray`) and no 64-bit one. Either keeps a
+//! stack it pushes and pops in shared memory and has an edge out of the loop. A texture read
+//! inside marks candidate (any-hit) processing (`opaque: false`), which the candidate emitter
+//! ([`super::rayquery_candidates`]) is for. The loads after the loop that read what it wrote are
+//! counted: each must be classified as a committed-hit field before the loop is lifted.
+//!
+//! The order the census set (w5, 64 programs, 397 loops): first B opaque with no such reads
+//! ([`Verdict::first_take`]), then B opaque with a few classified reads, then B with candidates,
+//! A last. Whether B's two tests are one for boxes and one for triangles, or two walks, is not in
+//! the structure (the node pointer decides each call's kind); the census's node-kind counts tell,
+//! and only the emission depends on it, not this recognition.
 
 use crate::ir::{Exit, Program};
 
@@ -30,15 +37,23 @@ pub(super) struct BlockView {
     pub loop_reads: usize,
 }
 
+/// The two templates of walk ([module doc](self)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Template {
+    /// The 64-bit node test, any number of them, no 32-bit one.
+    A,
+    /// Exactly two 32-bit node tests, no 64-bit one.
+    B,
+}
+
 /// Why a loop is not taken.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Why {
-    /// It holds a 32-bit node test (the second template, a later stage).
-    SecondTemplate,
+    /// Its node tests are neither template's: 64-bit and 32-bit ones together, or a count of
+    /// 32-bit ones other than two (`tests64`, `tests32`).
+    Shape { tests64: usize, tests32: usize },
     /// No push and pop of a stack in shared memory (a stack in registers is not recognised yet).
     NoStack,
-    /// A texture read inside: candidate (any-hit) processing, a later stage.
-    NotOpaque,
     /// No edge leaves the loop.
     NoExit,
 }
@@ -46,9 +61,18 @@ pub(super) enum Why {
 /// The verdict on one loop with node tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Verdict {
-    /// Recognised; `reads` loads after it read what it wrote and must be classified first.
-    Candidate { header: usize, reads: usize },
+    /// Recognised: its template, whether it is opaque-only (no texture read inside), and how many
+    /// loads after it read what it wrote (each to be classified before lifting).
+    Candidate { header: usize, template: Template, opaque: bool, reads: usize },
     Not { header: usize, why: Why },
+}
+
+impl Verdict {
+    /// The census's first take: template B, opaque-only, nothing read after it that it wrote (its
+    /// result leaves only in registers).
+    pub(super) fn first_take(&self) -> bool {
+        matches!(self, Verdict::Candidate { template: Template::B, opaque: true, reads: 0, .. })
+    }
 }
 
 fn successors(exit: &Exit) -> Vec<usize> {
@@ -118,12 +142,14 @@ pub(super) fn recognise(blocks: &[BlockView], loop_reads: impl Fn(&[usize]) -> u
             let header = *header;
             let names = || body.iter().flat_map(|&b| blocks[b].names.iter().copied());
             let not = |why| Verdict::Not { header, why };
-            if names().any(|n| n == "image_bvh_intersect_ray") {
-                return not(Why::SecondTemplate);
-            }
-            if names().any(|n| n.starts_with("image_sample") || n.starts_with("image_gather") || n.starts_with("image_load")) {
-                return not(Why::NotOpaque);
-            }
+            let tests64 = names().filter(|&n| n == "image_bvh64_intersect_ray").count();
+            let tests32 = names().filter(|&n| n == "image_bvh_intersect_ray").count();
+            let template = match (tests64, tests32) {
+                (1.., 0) => Template::A,
+                (0, 2) => Template::B,
+                _ => return not(Why::Shape { tests64, tests32 }),
+            };
+            let opaque = !names().any(|n| n.starts_with("image_sample") || n.starts_with("image_gather") || n.starts_with("image_load"));
             let push = names().any(|n| n.starts_with("ds_write") || n.starts_with("ds_store"));
             let pop = names().any(|n| n.starts_with("ds_read") || n.starts_with("ds_load"));
             if !(push && pop) {
@@ -133,7 +159,7 @@ pub(super) fn recognise(blocks: &[BlockView], loop_reads: impl Fn(&[usize]) -> u
             if !leaves {
                 return not(Why::NoExit);
             }
-            Verdict::Candidate { header, reads: loop_reads(body) }
+            Verdict::Candidate { header, template, opaque, reads: loop_reads(body) }
         })
         .collect()
 }
@@ -180,7 +206,11 @@ pub(super) fn note(p: &Program, digest: &[u8; 16]) {
     let said: Vec<String> = verdicts
         .iter()
         .map(|v| match v {
-            Verdict::Candidate { header, reads } => format!("loop at {header}: candidate, {reads} reads after it to classify"),
+            Verdict::Candidate { header, template, opaque, reads } => format!(
+                "loop at {header}: template {template:?}, {}, {reads} reads after it to classify{}",
+                if *opaque { "opaque-only" } else { "candidates" },
+                if v.first_take() { ", first take" } else { "" }
+            ),
             Verdict::Not { header, why } => format!("loop at {header}: not lifted ({why:?})"),
         })
         .collect();
@@ -209,7 +239,7 @@ mod tests {
     fn a_stack_walk_with_one_node_test_and_an_exit_is_a_candidate() {
         // 0: set up; 1: pop, test, push, back to 1 or out to 2; 2: after.
         let b = blocks(&[(&["s_mov_b32"], &[1]), (&["ds_read_b32", TEST64, "ds_write_b32"], &[1, 2]), (&["global_load_dword"], &[])]);
-        assert_eq!(recognise(&b, |_| 1), [Verdict::Candidate { header: 1, reads: 1 }]);
+        assert_eq!(recognise(&b, |_| 1), [Verdict::Candidate { header: 1, template: Template::A, opaque: true, reads: 1 }]);
     }
 
     #[test]
@@ -222,18 +252,64 @@ mod tests {
             (&[], &[1, 4]),
             (&[], &[]),
         ]);
-        assert_eq!(recognise(&b, |_| 0), [Verdict::Candidate { header: 1, reads: 0 }]);
+        assert_eq!(recognise(&b, |_| 0), [Verdict::Candidate { header: 1, template: Template::A, opaque: true, reads: 0 }]);
     }
 
     #[test]
     fn what_is_not_taken_says_why() {
-        let second = blocks(&[(&[], &[1]), (&["ds_read_b32", "image_bvh_intersect_ray", "ds_write_b32"], &[1, 2]), (&[], &[])]);
-        assert_eq!(recognise(&second, |_| 0), [Verdict::Not { header: 1, why: Why::SecondTemplate }]);
         let alpha = blocks(&[(&[], &[1]), (&["ds_read_b32", TEST64, "image_sample_lz", "ds_write_b32"], &[1, 2]), (&[], &[])]);
-        assert_eq!(recognise(&alpha, |_| 0), [Verdict::Not { header: 1, why: Why::NotOpaque }]);
+        assert_eq!(recognise(&alpha, |_| 0), [Verdict::Candidate { header: 1, template: Template::A, opaque: false, reads: 0 }]);
         let registers = blocks(&[(&[], &[1]), (&[TEST64, "v_mov_b32"], &[1, 2]), (&[], &[])]);
         assert_eq!(recognise(&registers, |_| 0), [Verdict::Not { header: 1, why: Why::NoStack }]);
         let endless = blocks(&[(&[], &[1]), (&["ds_read_b32", TEST64, "ds_write_b32"], &[1])]);
+        assert_eq!(recognise(&endless, |_| 0), [Verdict::Not { header: 1, why: Why::NoExit }]);
+    }
+
+    const TEST32: &str = "image_bvh_intersect_ray";
+
+    #[test]
+    fn template_b_is_two_32_bit_tests_with_a_shared_stack_and_an_exit() {
+        // As the census found every B loop: two 32-bit tests (here in two blocks of the body), a
+        // stack in shared memory, an edge out.
+        let b = blocks(&[
+            (&["s_mov_b32"], &[1]),
+            (&["ds_read_b32", TEST32], &[2, 3]),
+            (&[TEST32, "ds_write_b32"], &[3]),
+            (&["v_cmp_eq_u32"], &[1, 4]),
+            (&[], &[]),
+        ]);
+        let v = recognise(&b, |_| 0);
+        assert_eq!(v, [Verdict::Candidate { header: 1, template: Template::B, opaque: true, reads: 0 }]);
+        assert!(v[0].first_take());
+        // With reads after it to classify, or a texture read inside: B, but not the first take.
+        assert!(!recognise(&b, |_| 3)[0].first_take());
+        let mut alpha = b.clone();
+        alpha[2].names.push("image_sample_lz");
+        let v = recognise(&alpha, |_| 0);
+        assert_eq!(v, [Verdict::Candidate { header: 1, template: Template::B, opaque: false, reads: 0 }]);
+        assert!(!v[0].first_take());
+    }
+
+    #[test]
+    fn near_misses_of_template_b_are_refused_by_shape() {
+        let with = |tests: &[&'static str]| {
+            let mut names = vec!["ds_read_b32"];
+            names.extend_from_slice(tests);
+            names.push("ds_write_b32");
+            let mut b = blocks(&[(&[], &[1]), (&[], &[1, 2]), (&[], &[])]);
+            b[1].names = names;
+            recognise(&b, |_| 0)
+        };
+        // One 32-bit test, three of them, and 32-bit with 64-bit together: neither template.
+        assert_eq!(with(&[TEST32]), [Verdict::Not { header: 1, why: Why::Shape { tests64: 0, tests32: 1 } }]);
+        assert_eq!(with(&[TEST32, TEST32, TEST32]), [Verdict::Not { header: 1, why: Why::Shape { tests64: 0, tests32: 3 } }]);
+        assert_eq!(with(&[TEST64, TEST32, TEST32]), [Verdict::Not { header: 1, why: Why::Shape { tests64: 1, tests32: 2 } }]);
+        // Two 32-bit tests without a shared-memory stack, or without an exit: refused as before.
+        let mut regs = blocks(&[(&[], &[1]), (&[], &[1, 2]), (&[], &[])]);
+        regs[1].names = vec![TEST32, TEST32, "v_mov_b32"];
+        assert_eq!(recognise(&regs, |_| 0), [Verdict::Not { header: 1, why: Why::NoStack }]);
+        let mut endless = blocks(&[(&[], &[1]), (&[], &[1])]);
+        endless[1].names = vec!["ds_read_b32", TEST32, TEST32, "ds_write_b32"];
         assert_eq!(recognise(&endless, |_| 0), [Verdict::Not { header: 1, why: Why::NoExit }]);
     }
 

@@ -5,8 +5,8 @@
 //! the ray's flags say otherwise; each such candidate is handed to a closure of the caller's (the
 //! console's test of it: a texture read and an alpha comparison, say), committed when the closure
 //! says so, and traversal goes on. A procedural candidate is passed over (the structures hold
-//! triangles only). Called by nothing yet: the recogniser ([`super::lift`]) refuses such loops
-//! (`Why::NotOpaque`) until it can hand their candidate code over.
+//! triangles only). Called by nothing yet: the recogniser ([`super::lift`]) reports such loops as
+//! candidates that are not opaque-only (`opaque: false`) until it can hand their candidate code over.
 //!
 //! Opcodes and operation names as DXIL's specification (DXIL.rst, "Opcode Table CoreOps", its
 //! RayQuery rows) gives them: RayQuery_CommitNonOpaqueTriangleHit 182, RayQuery_CandidateType
