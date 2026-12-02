@@ -524,14 +524,22 @@ pub(crate) enum MissNote {
 }
 
 /// The layer values of the miss dispatches left as the title had them, with their counts since the
-/// last line: each value is said once when first seen, the counts in the ten-second line.
+/// last line: each value is said once when first seen, the counts in the ten-second line. At most
+/// [`LEFT_LAYERS_MOST`] values; past them (a constant that is not a layer, say) the rest are
+/// counted together as others, said once.
 static LEFT_LAYERS: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
+
+/// Distinct layer values [`LEFT_LAYERS`] keeps.
+const LEFT_LAYERS_MOST: usize = 16;
+
+/// Miss dispatches left past [`LEFT_LAYERS_MOST`] values, since the last line.
+static LEFT_OTHERS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether miss dispatches of layer `layer` are followed besides opaque surfaces and the alpha
 /// layer (`VICTORY_AMBIENT_SPECULAR_LAYERS=<values>`, comma-separated, as the reflections' line
 /// names them; none by default). The layers left are those whose depth is not of the surface the
-/// ray leaves (water's is of what lies under it), so the reflected direction the estimate is taken
-/// along would be wrong there; a layer named here is followed as opaque surfaces are, for one whose
+/// ray leaves (a layer drawn over another surface keeps that surface's depth), so the reflected
+/// direction the estimate is taken along would be wrong there; a layer named here is followed as opaque surfaces are, for one whose
 /// misses keep the sky's light where a room's belongs.
 pub(crate) fn follows_layer(layer: u32) -> bool {
     static LAYERS: OnceLock<Vec<u32>> = OnceLock::new();
@@ -574,6 +582,17 @@ pub(crate) fn note_miss(note: MissNote) {
             let mut left = LEFT_LAYERS.lock().unwrap_or_else(|e| e.into_inner());
             match left.iter_mut().find(|(l, _)| *l == layer) {
                 Some(entry) => entry.1 += 1,
+                None if left.len() >= LEFT_LAYERS_MOST => {
+                    if LEFT_OTHERS.fetch_add(1, Relaxed) == 0 {
+                        static SAID: std::sync::Once = std::sync::Once::new();
+                        SAID.call_once(|| {
+                            tracing::info!(
+                                most = LEFT_LAYERS_MOST,
+                                "miss dispatches of more layer values than are named: the rest are counted together as others"
+                            );
+                        });
+                    }
+                }
                 None => {
                     tracing::info!(
                         layer = format_args!("{layer:#x}"),
@@ -608,7 +627,11 @@ pub(crate) fn note_miss(note: MissNote) {
     let Specular { share, sky } = specular().unwrap_or(Specular { share: 0.0, sky: 0.0 });
     let by_layer: Vec<String> = {
         let mut left = LEFT_LAYERS.lock().unwrap_or_else(|e| e.into_inner());
-        let said = left.iter().filter(|(_, n)| *n > 0).map(|(l, n)| format!("{n} of layer {l:#x}")).collect();
+        let mut said: Vec<String> = left.iter().filter(|(_, n)| *n > 0).map(|(l, n)| format!("{n} of layer {l:#x}")).collect();
+        let others = LEFT_OTHERS.swap(0, Relaxed);
+        if others > 0 {
+            said.push(format!("{others} of other values"));
+        }
         for entry in left.iter_mut() {
             entry.1 = 0;
         }
