@@ -649,7 +649,9 @@ pub(crate) fn sync_heaps() {
                 let past_from = first_slot.max(u64::from(mirrored_count));
                 if end_slot > past_from {
                     host::title_slots_past_share(end_slot - past_from, end_slot - 1, mirrored_count);
-                    past_share_page(from, to, start, step, mirrored_count, heap_count, samplers);
+                    if past_share_count() {
+                        past_share_page(from, to, start, step, mirrored_count, heap_count, samplers);
+                    }
                 }
                 if first_slot >= u64::from(mirrored_count) {
                     let past = ((to - start as usize) as u64).div_ceil(step) - first_slot;
@@ -1442,7 +1444,16 @@ fn views_split() -> bool {
 }
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
-/// Log only, always: the records of the written page part `[from, to)` of a
+/// `VICTORY_PAST_SHARE_COUNT=1` (off): [`past_share_page`]'s count of the
+/// records changed past the host heap's share, by part. A measuring tool for
+/// a start of its own: off, nothing of it runs and its marks are never
+/// allocated. Read once.
+fn past_share_count() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PAST_SHARE_COUNT").is_some_and(|v| v == "1"))
+}
+
+/// Log only (`VICTORY_PAST_SHARE_COUNT`): the records of the written page part `[from, to)` of a
 /// title heap at `start` (records of `step` bytes) that lie at or past the
 /// host heap's share `share`, of the heap's `count`, are read and compared
 /// with the marks last seen there ([`host::record_mark`]): counted by part
@@ -1454,6 +1465,11 @@ const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 /// page and again after the share moves (`VICTORY_VIEW_SPLIT_ADAPTIVE`, the
 /// marks start again), counts every record not of zeros as changed: a spike
 /// once, not the title's doing.
+///
+/// Only with [`past_share_count`]: it reads every written page part past the
+/// share once more and compares it under one lock, which the heap sync's jobs
+/// then wait on (the sync's reading and comparing went from about 2 ms to
+/// about 20 ms a frame with it always on).
 fn past_share_page(from: usize, to: usize, start: u64, step: u64, share: u32, count: u32, samplers: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     if samplers || step == 0 || count <= share {
