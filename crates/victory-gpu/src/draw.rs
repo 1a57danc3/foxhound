@@ -3936,7 +3936,14 @@ impl State {
             bytes_at_most
         } else if burst {
             TEXTURE_BURST[0].fetch_add(1, Ordering::Relaxed);
-            bytes_at_most.max(per_frame)
+            // Only the pressure term goes: a smaller PC's guard on live staging stays.
+            crate::residency::prefetch_limit(
+                bytes_at_most.max(per_frame),
+                false,
+                critical,
+                crate::residency::limited_host_ram(),
+                crate::texture::live_staging_bytes(),
+            )
         } else {
             crate::residency::prefetch_limit(
                 bytes_at_most,
@@ -7221,8 +7228,6 @@ fn texspk_cap_ms(
     scaled.min(1000)
 }
 
-/// Per-frame texture staging byte budget scaled from the adapter's local VRAM
-/// budget (`None` keeps the 192 MiB 12 GiB baseline).
 /// `VICTORY_TEXTURE_BURST=1` (off): while at least
 /// `VICTORY_TEXTURE_BURST_DUE` slots (512) are due in the queue of textures
 /// picked by index, the pass's bytes a frame are not cut by the PC's memory
@@ -7252,6 +7257,8 @@ fn texture_burst_due(pressured: bool, critical: bool) -> bool {
 /// Since the last frame-rate line: passes that burst ([`texture_burst`]).
 pub(crate) static TEXTURE_BURST: [AtomicU64; 1] = [const { AtomicU64::new(0) }; 1];
 
+/// Per-frame texture staging byte budget scaled from the adapter's local VRAM
+/// budget (`None` keeps the 192 MiB 12 GiB baseline).
 fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
