@@ -140,7 +140,25 @@ pub fn run(
     // FidelityFX path, which DLSS takes over (the title profile's
     // `upscaler_path` group).
     let asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
-    let available = victory_hle::streamline::init(&asked);
+    // On Series X every one of them (DLSS, its frame generation, AMD's upscaler and frame
+    // generation, the plain stretch) takes over the title's FidelityFX path, which is in the
+    // program only with the title profile's upscaler route (`upscaler_path`, `scene_scale`):
+    // without it none can apply, and Streamline and AMD's libraries are not loaded at all
+    // (0.8.3 loaded them, proxied the swap chain and then ran the title's own output). The Series S profile runs that path at its own sizes: there
+    // they still load. `VICTORY_STREAMLINE_NO_ROUTE=1`: loaded all the same.
+    let route = victory_profile::get().is_some_and(|p| p.has_group("upscaler_path") && p.has_group("scene_scale"));
+    let skip_streamline = matches!(console, Console::SeriesX)
+        && !route
+        && (asked.any() || asked.fsr_framegen)
+        && std::env::var_os("VICTORY_STREAMLINE_NO_ROUTE").is_none_or(|v| v != "1");
+    let available = if skip_streamline {
+        println!(
+            "upscaling      DLSS, FSR and frame generation need a title profile with the upscaler route: none is loaded, the title's own output and upscaling run"
+        );
+        victory_hle::streamline::Available::default()
+    } else {
+        victory_hle::streamline::init(&asked)
+    };
     // `VICTORY_FSR_PATH=1`: the title's FidelityFX path at VICTORY_DLSS_MODE's
     // scale with its own FidelityFX upscaling (no Streamline): DLSS's
     // comparison, and on Series X what that path alone looks like.
@@ -149,7 +167,7 @@ pub fn run(
     if fsr_path && !asked.any() {
         println!("upscaling      the title's own FidelityFX at the {} scale (VICTORY_FSR_PATH=1)", asked.mode.name());
     }
-    if asked.any() {
+    if asked.any() && !skip_streamline {
         println!(
             "upscaling      {}, frame generation {}{}",
             if available.dlss {
@@ -199,8 +217,22 @@ pub fn run(
         || named.is_some()
         || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
     let native = native_asked && with_groups(&["native_output", "scene_scale"]).is_some();
+    // A native output asked for and not written: its switches are taken back, so that the
+    // host draws for the program's own output (with `VICTORY_NATIVE_ULTRAWIDE=1` left set
+    // the fullscreen picture got no bars, and with `VICTORY_NATIVE_1440P=1` the interface
+    // was placed for a 1440p output that was not there).
+    let not_native = |why: &str| {
+        // SAFETY: nothing else runs yet; the host reads these later.
+        unsafe {
+            for name in ["VICTORY_NATIVE_1440P", "VICTORY_NATIVE_ULTRAWIDE", "VICTORY_RENDER_1080P", "VICTORY_NATIVE_OUTPUT"] {
+                std::env::remove_var(name);
+            }
+        }
+        let mode = std::env::var("VICTORY_DISPLAY_MODE").unwrap_or_else(|_| "3840x2160, the default".into());
+        println!("display        the program's own output ({why}); display mode reported to it: {mode}");
+    };
     if native_asked && !native {
-        println!("display        a 1440p-tall output needs a title profile with it (docs/title-profile-format.md): the program's own output");
+        not_native("a 1440p-tall output needs a title profile with its output groups, docs/title-profile-format.md");
     }
     // A group whose stock bytes are not there: often the executable was
     // changed in place (`changed_copy`).
@@ -292,7 +324,10 @@ pub fn run(
                 }
                 images
             }
-            None => cfg.cache_subdir("images")?,
+            None => {
+                not_native("its patch was refused");
+                cfg.cache_subdir("images")?
+            }
         }
     } else if let Some(mode) = upscaler {
         let (up, scale) = (upscaler_values(mode), scale_values(mode.scale()));
@@ -313,6 +348,10 @@ pub fn run(
             }
         }
     } else {
+        if !native_asked {
+            let mode = std::env::var("VICTORY_DISPLAY_MODE").unwrap_or_else(|_| "3840x2160, the default".into());
+            println!("display        the program's own output (no other asked for); display mode reported to it: {mode}");
+        }
         cfg.cache_subdir("images")?
     };
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);

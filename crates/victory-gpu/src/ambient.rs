@@ -125,15 +125,173 @@ fn title_names() -> &'static Names {
             miss: crate::title::name("ambient.miss"),
         };
         if names.resolve.is_none() && names.radiance.is_none() && names.air.is_none() && names.miss.is_none() {
-            crate::title::without("the stand-in for indirect light and reflections");
+            if shape_on() {
+                tracing::info!(
+                    profile = victory_profile::get().is_some(),
+                    "the stand-in for indirect light: the title profile names none of its programs; they are looked for by the places their tables bind (the reflections' stand-in stays off; VICTORY_AMBIENT_SHAPE=0: none)"
+                );
+            } else {
+                crate::title::without("the stand-in for indirect light and reflections");
+            }
         }
         names
     })
 }
 
-/// The program's part in this, by its name in the container.
+/// The program's part in this, by its name in the container; without the
+/// profile's names, by the places its tables bind ([`shape_role`]).
 pub(crate) fn role(container: &[u8]) -> Option<Role> {
-    role_in(container, title_names())
+    let role = find_role(container);
+    if role.is_some() {
+        FOUND_ANY.store(true, AtomicOrdering::Relaxed);
+    } else {
+        none_found();
+    }
+    role
+}
+
+/// Whether any program has been given a part ([`role`]).
+static FOUND_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// With a stand-in asked for (`VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR`): a warning, once,
+/// when some 1,800 frames have gone by (half a minute at 60) and no program has been found for
+/// it, by the profile's names or by the places it binds: the stand-in then does nothing, and
+/// rooms stay dark where no lamp reaches (0.8.3 said nothing).
+fn none_found() {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if FOUND_ANY.load(AtomicOrdering::Relaxed) || SAID.load(AtomicOrdering::Relaxed) || crate::frame::current() < 1800 {
+        return;
+    }
+    if on() && !SAID.swap(true, AtomicOrdering::Relaxed) {
+        tracing::warn!(
+            profile = victory_profile::get().is_some(),
+            by_shape = shape_on(),
+            "the indirect light's stand-in is asked for but no program of the title has been found for it (by the profile's names or the places its tables bind): it does nothing"
+        );
+    }
+}
+
+fn find_role(container: &[u8]) -> Option<Role> {
+    let names = title_names();
+    let named = names.resolve.is_some() || names.radiance.is_some() || names.air.is_some() || names.miss.is_some();
+    if named {
+        let role = role_in(container, names);
+        if shape_on() {
+            compare_shape(container, role);
+        }
+        return role;
+    }
+    if !shape_on() {
+        return None;
+    }
+    let role = shape_role(container)?;
+    let mut found = BY_SHAPE.lock().unwrap_or_else(|e| e.into_inner());
+    let at = role as usize;
+    let key = *blake3::hash(container).as_bytes();
+    if !found[at].contains(&key) {
+        found[at].push(key);
+        let n = found[at].len();
+        if n <= 4 || n.is_power_of_two() {
+            tracing::info!(
+                ?role,
+                programs = n,
+                followed = n == 1 || !weak(role),
+                "indirect light's stand-in: a program found by the places its tables bind (no title profile names them)"
+            );
+        }
+    }
+    Some(role)
+}
+
+/// Whether the stand-in follows `role` now: always by the profile's names; by
+/// binding shape, the resolve always (its hook checks a 32-bit 2D image and a
+/// depth of its size before it records), the radiance and the air only while
+/// one program alone has their shape (one bound place each: with two, either
+/// could be another of the title's passes, and the estimate would be made of
+/// the wrong light).
+pub(crate) fn follows(role: Role) -> bool {
+    let names = title_names();
+    if names.resolve.is_some() || names.radiance.is_some() || names.air.is_some() || names.miss.is_some() {
+        return true;
+    }
+    !weak(role) || BY_SHAPE.lock().unwrap_or_else(|e| e.into_inner())[role as usize].len() <= 1
+}
+
+/// A role whose shape is one bound place.
+fn weak(role: Role) -> bool {
+    matches!(role, Role::Radiance | Role::Air)
+}
+
+/// The programs found by shape, by role ([`Role`] as an index): their
+/// containers' hashes.
+static BY_SHAPE: Mutex<[Vec<[u8; 32]>; 4]> = Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
+
+/// Whether programs are looked for by the places their tables bind
+/// (`VICTORY_AMBIENT_SHAPE=0`: not; the stand-in then needs the profile).
+fn shape_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_SHAPE").is_none_or(|v| v != "0"))
+}
+
+/// A compute program's part by the places its tables bind, those the hooks
+/// read ([`LIGHT`], [`DEPTH`], [`RADIANCE`], [`AIR`]): an unordered view at
+/// [`LIGHT`] and a shader view at [`DEPTH`] is the resolve; one at
+/// [`RADIANCE`] and none at [`AIR`] the radiance; one at [`AIR`] and none at
+/// [`RADIANCE`] the air. The miss programs are not looked for so: their
+/// variants bind the rays' image at other places. A rule that names no title,
+/// standing in where the title profile names no programs (without a profile
+/// rooms were left black).
+fn shape_role(container: &[u8]) -> Option<Role> {
+    use victory_shader::{Container, FourCC};
+    let c = Container::parse(container).ok()?;
+    let programs = victory_shader::native_programs(c.part(FourCC::DXIL)?.data).ok()?;
+    let [p] = programs.as_slice() else { return None };
+    shape_of(p)
+}
+
+/// [`shape_role`] for one native program.
+fn shape_of(p: &victory_shader::NativeProgram) -> Option<Role> {
+    use victory_shader::{HwStage, ResourceType, RootType};
+    if p.stage != HwStage::Cs {
+        return None;
+    }
+    let has = |kind: ResourceType, (slot, offset): (u8, u32)| {
+        p.used.iter().any(|u| u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset))
+    };
+    let (light, depth) = (has(ResourceType::Uav, LIGHT), has(ResourceType::Srv, DEPTH));
+    let (radiance, air) = (has(ResourceType::Uav, RADIANCE), has(ResourceType::Uav, AIR));
+    if light && depth {
+        Some(Role::Resolve)
+    } else if radiance && !air && !light {
+        Some(Role::Radiance)
+    } else if air && !radiance && !light {
+        Some(Role::Air)
+    } else {
+        None
+    }
+}
+
+/// With the profile's names: whether the shape rule finds the same, said for
+/// the first programs either finds (a run with the profile tells how far the
+/// rule can be trusted without one).
+fn compare_shape(container: &[u8], named: Option<Role>) {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.load(AtomicOrdering::Relaxed) >= 48 {
+        return;
+    }
+    let shaped = shape_role(container);
+    if named.is_none() && shaped.is_none() {
+        return;
+    }
+    let n = SAID.fetch_add(1, AtomicOrdering::Relaxed);
+    if n < 48 {
+        tracing::info!(
+            ?named,
+            ?shaped,
+            agree = named == shaped,
+            "indirect light's stand-in: the profile's name and the places the program binds (a check of the rule used without a profile)"
+        );
+    }
 }
 
 fn role_in(container: &[u8], names: &Names) -> Option<Role> {
@@ -898,6 +1056,45 @@ mod tests {
         assert_eq!(role(b"..CS_TestMiss_Extra_00000005_Wrapped.."), None);
         assert_eq!(role(b"..CS_Other_TestMiss_00000006_Wrapped.."), None);
         assert_eq!(role(b"..CS_TestMiss_0000000"), None);
+    }
+
+    /// Without the profile's names: a compute program's part by the places its
+    /// tables bind; a pixel program, or one with an ambiguous set, has none.
+    #[test]
+    fn roles_by_the_places_their_tables_bind() {
+        use victory_shader::native::{ComputeIo, StageIo};
+        use victory_shader::{HwStage, NativeProgram, ResourceType, RootType, UsedResource};
+        let program = |stage: HwStage, at: &[(ResourceType, (u8, u32))]| NativeProgram {
+            stage,
+            wave64: false,
+            vgprs: 4,
+            layout: Vec::new(),
+            used: at
+                .iter()
+                .map(|&(kind, (slot, offset))| UsedResource {
+                    kind,
+                    root: RootType::Table,
+                    table_offset_dwords: offset,
+                    lower_bound: 0,
+                    stride: 8,
+                    dwords: 8,
+                    user_data: 0,
+                    slot,
+                })
+                .collect(),
+            io: StageIo::Cs(ComputeIo { rsrc2: 0, threads: [8, 8, 1] }),
+            code: Vec::new(),
+        };
+        let (uav, srv) = (ResourceType::Uav, ResourceType::Srv);
+        let cs = HwStage::Cs;
+        assert_eq!(shape_of(&program(cs, &[(uav, LIGHT), (srv, DEPTH)])), Some(Role::Resolve));
+        assert_eq!(shape_of(&program(cs, &[(uav, LIGHT)])), None);
+        assert_eq!(shape_of(&program(cs, &[(srv, LIGHT), (srv, DEPTH)])), None);
+        assert_eq!(shape_of(&program(cs, &[(uav, RADIANCE), (srv, (0, 8))])), Some(Role::Radiance));
+        assert_eq!(shape_of(&program(cs, &[(uav, AIR)])), Some(Role::Air));
+        assert_eq!(shape_of(&program(cs, &[(uav, AIR), (uav, RADIANCE)])), None);
+        assert_eq!(shape_of(&program(cs, &[(uav, MISS_LIGHT), (srv, MISS_DEPTH)])), None);
+        assert_eq!(shape_of(&program(HwStage::Ps, &[(uav, LIGHT), (srv, DEPTH)])), None);
     }
 
     #[test]

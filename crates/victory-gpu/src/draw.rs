@@ -342,6 +342,10 @@ struct BakeSync {
 /// (shared by every permutation, catching pixel shaders the profile does not
 /// list). Without a profile, none.
 fn bake_shader(shader: &crate::pipeline::Shader) -> bool {
+    // A pixel program a draw of a bake's shape used (`Shader::mark_bake`), named or not.
+    if shader.shape_bake() {
+        return true;
+    }
     static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ANY.get_or_init(|| crate::title::has_any(&["bake", "bake_geometry"], "bake uploads")) {
         return false;
@@ -3182,13 +3186,20 @@ impl State {
         if p.stages.iter().any(|s| bake_shader(&s.shader)) {
             return true;
         }
-        self.depth == 0
+        let shape = self.depth == 0
             && self.targets.len() >= 4
             && self
                 .targets
                 .first()
                 .and_then(|&t| crate::resource::texture_kind(t as This))
-                .is_some_and(|(w, h, _)| w >= 512 && w == u64::from(h))
+                .is_some_and(|(w, h, _)| w >= 512 && w == u64::from(h));
+        // Its pixel program is marked: binds of it are then known as a bake's before any
+        // draw (`bake_pipeline`), and its later pipelines start at creation (without a
+        // profile no bake was known so).
+        if shape && let Some(ps) = p.stages.iter().find(|s| s.shader.stage == "pixel") {
+            ps.shader.mark_bake();
+        }
+        shape
     }
 
     /// The title slots a draw of the title's bake can pick textures from.
@@ -4795,6 +4806,7 @@ impl State {
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on()
+            && crate::ambient::follows(role)
             && self.ambient(list, p, role)
         {
             self.host_pipeline = 0;

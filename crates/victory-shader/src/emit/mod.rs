@@ -311,6 +311,16 @@ pub fn meet_sites() -> [u32; 3] {
     lower::meet_sites()
 }
 
+/// Whether, without a title profile, every wave64 compute program stuck on a host of 32-lane
+/// waves is tried in the wave-wide form ([`widen`]) before it is refused
+/// (`VICTORY_WAVE_WIDE_GENERIC=1`; off: that form puts group barriers inside branches, and
+/// it has been tested for lost devices only on the programs a profile names). Part of the
+/// translation: the shader cache keys on it.
+pub fn wave_wide_generic() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_GENERIC").is_some_and(|v| v == "1"))
+}
+
 fn widened_from_refused() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_REFUSED").is_none_or(|v| v != "0"))
@@ -978,7 +988,9 @@ pub fn emit(
             && profile_roles::plays(&c.digest, profile_roles::SCENE_KERNEL_64)
             || matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 128)
                 && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE)
-            || (widened_from_refused() && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE_REFUSED));
+            || (widened_from_refused() && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE_REFUSED))
+            // Without a profile, behind `VICTORY_WAVE_WIDE_GENERIC=1`: every stuck program.
+            || (wave_wide_generic() && victory_profile::get().is_none());
         let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
         // A program of groups of two console waves the profile names for per-wave meets
         // (`meet_lowering`, with `VICTORY_MEET_LOWERING=1`; off by default): its divergent LDS is

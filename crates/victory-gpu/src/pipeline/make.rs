@@ -102,6 +102,25 @@ fn leave_out() -> &'static [String] {
         }
         all.sort();
         all.dedup();
+        // What the profile's pipeline roles hold, said once: an empty role's rule names no
+        // pipeline (0.8.3 said nothing, and a run without a profile looked the same in the
+        // log as one with it).
+        let n = |role: &str| crate::title::hashes(role).len() + usize::from(crate::title::name(role).is_some());
+        let profile = victory_profile::get().is_some();
+        tracing::info!(
+            profile,
+            left_out = all.len(),
+            profile_left_out = n("leave_out"),
+            rt_resolve = n("rt_resolve"),
+            scene_input = n("scene_input"),
+            bake = n("bake"),
+            "pipelines named for leaving out, hit resolves, first-scene inputs and bakes (0: that role is empty, its rule names no pipeline)"
+        );
+        if all.is_empty() && !profile {
+            tracing::warn!(
+                "no pipeline is left out by name: no title profile is loaded and VICTORY_LEAVE_OUT is not set (the launcher sets it to the two costliest without a profile)"
+            );
+        }
         all
     })
 }
@@ -123,6 +142,17 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if skip_rt && named_role(shaders, "rt_resolve") {
         return Some("shades ray-tracing hits without BVH, left out");
     }
+    if skip_rt && walks_left_out() && shaders.iter().any(|s| s.walks_structures()) {
+        let n = WALKS_LEFT_OUT.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 3 || n.is_power_of_two() {
+            tracing::info!(
+                pipelines = n,
+                hashes = %shaders.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>().join(","),
+                "a compute pipeline that walks ray-tracing structures is left out: none is built"
+            );
+        }
+        return Some("walks ray-tracing structures while none is built, left out");
+    }
     // The screen probes' ray activation runs without the structure builder
     // too: left out, the probes kept stale values and surfaces lit mostly by
     // them took a magenta or violet cast (papers on a wall, irises), at no
@@ -138,11 +168,44 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     None
 }
 
+/// Pipelines left out by [`walks_left_out`]'s rule since the start.
+static WALKS_LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether compute programs that walk ray-tracing structures
+/// ([`Shader::walks_structures`]) are left out while none is built: when no
+/// title profile names the hit-resolve programs (its `rt_resolve` role), a
+/// rule that names no title stands in for it. Asked only while the builder
+/// is off and `VICTORY_RT_RESOLVE` is not 1 (see [`left_out`]); not with
+/// hardware ray tracing asked for (`VICTORY_HW_RT=1`: the host builds the
+/// structures), nor with `VICTORY_RT_WALKS=1`. Such a program finds nothing
+/// in memory no builder wrote, and ends every walk at its first node
+/// (`victory_shader::bvh::user_node`). v0.8.2 left out some 700 hit-resolve
+/// dispatches a frame by name; 0.8.3 without a profile none, and their
+/// pipelines joined the cold compile queue.
+/// Said once.
+fn walks_left_out() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let profile_names_them = crate::title::name("rt_resolve").is_some() || !crate::title::hashes("rt_resolve").is_empty();
+        let asked = std::env::var_os("VICTORY_RT_WALKS").is_some_and(|v| v == "1");
+        let on = !profile_names_them && !crate::hwrt::asked() && !asked;
+        tracing::info!(
+            on,
+            profile_names_them,
+            "compute programs that walk ray-tracing structures: left out while none is built, unless the title profile names the hit resolves (VICTORY_RT_WALKS=1 runs them)"
+        );
+        on
+    })
+}
+
 /// Confirmed first-scene producers (the title profile's `scene_input` role)
-/// and the bake's pixel shaders (`bake`). Prepare these at creation even on a
-/// cold launch so first scenes and bakes never miss their first frame.
+/// and the bake's pixel shaders (`bake`, or a bake's shape drawn with it this
+/// run: `Shader::mark_bake`). Prepare these at creation even on a cold launch
+/// so first scenes and bakes never miss their first frame.
 fn scene_input(shaders: &[Arc<Shader>]) -> bool {
-    shaders.iter().any(|s| crate::title::plays(&s.hash, "scene_input") || crate::title::plays(&s.hash, "bake"))
+    shaders.iter().any(|s| {
+        crate::title::plays(&s.hash, "scene_input") || crate::title::plays(&s.hash, "bake") || s.shape_bake()
+    })
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
