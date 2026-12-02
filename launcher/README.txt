@@ -52,10 +52,12 @@ Start
 6. "Getting ready": the game's shaders are translated (a few minutes, once
    per version of Foxhound and of the title profile) and the pipelines earlier
    runs used are compiled (seconds; minutes after an update of Foxhound or of
-   the graphics driver). Let it finish. Cancel keeps what is done. "Skip:
-   start now" starts the game at once: the pipelines not compiled yet are
-   compiled while you play, and until each is ready what it draws is missing
-   and the frame rate is low.
+   the graphics driver). The 0.8.4 title profile lists the game's pipelines:
+   the first time, all of them are compiled before the game starts (many
+   minutes, once; those the game draws first come first). Let it finish.
+   Cancel keeps what is done. "Skip: start now" starts the game at once: the
+   pipelines not compiled yet are compiled while you play, and until each is
+   ready what it draws is missing and the frame rate is low.
 7. While playing, F1 opens the settings. Each one says whether it takes
    effect "at once" or "after restart". "Controls", "Restart the game" and
    "Quit the game" are there too.
@@ -193,8 +195,14 @@ Folders
                       amd_fidelityfx_framegeneration_dx12.dll.
   Cache folder        where translated shaders and compiled pipelines are kept
                       (several GB). Choose another drive if C: is short of
-                      room. "Clear old" removes the translated shaders of
-                      other Foxhound versions (asked first).
+                      room. "Caches..." lists what each choice removes, then
+                      asks: "Clear old builds" (the translated shaders of
+                      other Foxhound versions), "Prepare again" (this
+                      version's translated shaders and compiled pipelines:
+                      the next Play makes them again) or "Start fresh"
+                      (also the list of pipelines and the patched copies:
+                      the next start is a first start). Saves and settings
+                      are never removed.
 Further switches      One NAME=value a line (VICTORY_ is put in front); they
                       override the rows. TITLE_PROFILE_DIR and BCPACK_TABLES
                       set here are used for the profile check too. See the

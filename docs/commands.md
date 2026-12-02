@@ -50,9 +50,11 @@ victory shader-info [paths...] [--verbose] [--disasm]
 victory translate [paths...] [--validate] [--pipelines] [--list] [--jobs N]
 victory run <exe> [--execute] [--unimplemented trap|zero] [--strict]
             [--console series-x|series-s] [-- <program arguments>]
-victory caches [--delete] [--older]
+victory caches [--delete] [--older | --start-over [--everything]]
+victory warm [--jobs N] [--limit N] [--again] [--used]
 victory title-profile status <exe>
 victory title-profile install <profile.toml> <exe>
+victory title-profile pipelines <out>
 victory upscaler-check [--device] [--present]
 victory config
 ```
@@ -60,6 +62,18 @@ victory config
 - `caches` lists the cache folders that other builds of foxhound made. `--delete` removes them. The folders of builds
   older than the translator stamp, which 0.8.2 still reads, are only counted (an `older` line) and are removed
   only with `--older` too.
+- `caches --start-over` lists what the preparation made for this build instead: its translated shaders and the
+  pipelines compiled from the record of the program's pipelines (the host pipeline library and the lists of those
+  made, failed and slow). With `--delete` they go, and the next preparation translates and compiles them all again;
+  the record itself is kept. `--everything` also takes the record, every build's translated shaders and the patched
+  images: the next start is a first start. Only names the layer writes are taken, never the data folder (saves) or
+  the crash journal. The launcher's **Caches…** button (All settings, Folders) offers these as "Clear old builds",
+  "Prepare again" and "Start fresh". The play script keeps its own stamp, `%LOCALAPPDATA%\victory\prepared-*.txt`:
+  delete it too after `--start-over`, so that the script translates again.
+- `warm` compiles the record's pipelines ahead in child processes, those that runs drew with first. Before that it
+  adds the entries of the title profile's pipeline list that the record lacks (`VICTORY_PIPELINE_LIST=<file>` in
+  its place; see [title-profile-format.md](title-profile-format.md)). `title-profile pipelines <out>` writes such a
+  list from the record.
 - `title-profile status` prints one line, `PROFILE loaded|not-loaded|refused`, with the folder, the patch groups,
   missing tables, the roles covered, the BCPack table file and any unused copies; the launcher reads this line.
   `install` checks a chosen `profile.toml` (and the table files beside it, renamed ones too) against the executable

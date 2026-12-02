@@ -45,6 +45,14 @@ Textures packed with BCPack need the format's table file, `bcpack-tables.bin`, w
 
 Each must parse; one that does not is said, and the next is tried. Without any, packed textures are filled with flat grey blocks of their kind and a line says how many (`VICTORY_BCPACK_NEUTRAL=0`: such reads fail instead, as in 0.8.3, and their textures keep whatever their memory held).
 
+### The pipeline list
+
+A run with `VICTORY_PIPELINE_BOOK=1` (the launcher sets it) writes down every pipeline the title creates, and the next "Getting ready" compiles them ahead (`victory warm`). Before a first run there is nothing written down, so a first run compiles each pipeline when it is first drawn. A profile's `pipelines` table lists them instead: entries as the record in the cache folder has them (a key, the stage and BLAKE3 hash of each shader, and the Direct3D 12 state: blend, rasterizer, depth, input layout, formats), without the shaders themselves.
+
+`victory warm` adds the listed entries the record lacks before it compiles. It reads each shader they need from the title's own files, found by its hash (the folder of `VICTORY_TITLE_EXE`, else the configured game folder), and says what came of it in one line: `title profile pipelines: <n> listed, <n> in the record already, <n> added, <n> without their shaders in the game's files`. An entry whose shaders are not all found (another version of the title) is not added. `VICTORY_PIPELINE_LIST=<file>` takes a list file in place of the table.
+
+`victory title-profile pipelines <out>` writes the record in the cache folder as such a list, the pipelines that runs drew with first (`warm` compiles in the list's order after those), and prints the `[[table]]` lines that name it. Engines before 0.8.4 read the profile and ignore the table.
+
 ## The file
 
 `profile.toml`, plain text, with binary tables beside it:
@@ -85,6 +93,11 @@ replace = "…hex…"               # as many bytes as `expect`
 [[table]]
 name = "bcpack"
 file = "bcpack-tables.bin"      # beside profile.toml (or in the places above)
+blake3 = "…64 hex…"
+
+[[table]]
+name = "pipelines"              # optional: the pipeline list (see above)
+file = "pipelines.bin"
 blake3 = "…64 hex…"
 ```
 

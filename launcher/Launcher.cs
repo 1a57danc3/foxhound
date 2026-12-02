@@ -2428,13 +2428,14 @@ namespace Foxhound
             fidelityfxBox = PathRow(scroll, "FidelityFX SDK", x, y, w, PickFidelityFx);
             y += 34;
             cacheBox = PathRow(scroll, "Cache folder", x, y, w, PickCache);
-            // Translated shaders of other builds (each build translates its own once): asked
-            // before anything goes, and never this build's, the pipelines or the saves.
+            // What Getting ready made: other builds' translated shaders, or this build's
+            // translations and pipelines so that they are made again. Asked before anything goes;
+            // never the saves.
             cacheBox.Width -= 112;
-            Button clearOld = Theme.Button("Clear old", false);
-            clearOld.Location = new Point(x + w - 88 - 108, y - 1); clearOld.Size = new Size(100, 28);
-            clearOld.Click += delegate { ClearOldCaches(); };
-            scroll.Controls.Add(clearOld);
+            Button caches = Theme.Button("Caches...", false);
+            caches.Location = new Point(x + w - 88 - 108, y - 1); caches.Size = new Size(100, 28);
+            caches.Click += delegate { CleanUpCaches(); };
+            scroll.Controls.Add(caches);
             y += 34;
             Label folderNote = Theme.Label("NVIDIA's Streamline SDK (for DLSS) and AMD's FidelityFX SDK (for FSR) are downloaded by you; folders named streamline or fidelityfx beside Foxhound.exe are found by themselves. The cache holds translated shaders and pipelines (several GB): another drive when C: is short of room.", Theme.Small, Theme.Dim);
             folderNote.AutoSize = false; folderNote.Location = new Point(x, y); folderNote.Size = new Size(w, 50);
@@ -2577,11 +2578,13 @@ namespace Foxhound
             return bytes >= (1L << 30) ? string.Format("{0:0.0} GB", bytes / (double)(1L << 30)) : string.Format("{0:0} MB", bytes / (double)(1L << 20));
         }
 
-        // "Clear old": `victory caches` lists the shader translations of other builds in the cache
-        // folder (by the translator's stamp, apps\victory\src\caches.rs); after the player agrees,
-        // `victory caches --delete` removes them. This build's translations, the pipelines, the
-        // patched images and the data folder (the saves) are never touched.
-        void ClearOldCaches()
+        // "Caches...": what each choice would remove is listed first (apps\victory\src\caches.rs):
+        // `victory caches` the translated shaders of other builds; `--start-over` this build's
+        // translations and the pipelines compiled from the record of the game's pipelines, so that
+        // the next Play makes them all again; `--everything` also the record, every build's
+        // translations and the patched images (the next start is a first start). After the
+        // player picks one, the same with `--delete`. The data folder (the saves) is never touched.
+        void CleanUpCaches()
         {
             if (main.Busy) { status.Text = "Close the game first."; return; }
             if (!File.Exists(main.Victory)) { status.Text = "victory.exe is not beside this launcher. Keep the files of the release together."; return; }
@@ -2589,37 +2592,62 @@ namespace Foxhound
             string log = Path.Combine(Store.LogDir, "caches.log");
             SaveExtra();
             Dictionary<string, string> env = Settings.Environment_(store, card, main.Here);
-            long[] found = new long[2];
+            string[] modes = { "caches", "caches --start-over", "caches --start-over --everything" };
+            long[] size = new long[3];
+            long[] count = new long[3];
+            Cursor = Cursors.WaitCursor;
+            try
+            {
+                for (int m = 0; m < modes.Length; m++)
+                {
+                    int at = m;
+                    int listed = main.RunTool(modes[m], env, log, delegate(string line)
+                    {
+                        string[] parts = line.Split(' ');
+                        long a, b;
+                        if (parts.Length == 3 && parts[0] == "total" && long.TryParse(parts[1], out a) && long.TryParse(parts[2], out b))
+                            lock (size) { size[at] = a; count[at] = b; }
+                    });
+                    if (listed != 0) { status.Text = "The caches could not be looked at (see caches.log under Logs)."; return; }
+                }
+            }
+            finally { Cursor = Cursors.Default; }
+            string where = Settings.CacheDir(store).Length > 0 ? Settings.CacheDir(store) : Settings.DefaultCacheDir;
+            string text = "The cache folder " + where + " holds what Getting ready makes: the game's shaders translated for this PC and its pipelines compiled for your graphics card. Your saves and settings are kept whatever you pick.\n\n" +
+                (count[0] > 0 ? "Clear old builds: the translated shaders of other Foxhound versions, " + Gb(size[0]) + ". This version does not use them; an older version started again translates its shaders again.\n\n" : "") +
+                "Prepare again: this version's translated shaders and compiled pipelines, " + Gb(size[1]) + ". The next Play translates and compiles them all again: a few minutes for the shaders, much longer for the pipelines (\"Skip\" starts the game sooner). For a picture or frame rate that went wrong after an update, or caches you think are damaged.\n\n" +
+                "Start fresh: all of these, the list of the game's pipelines and the patched copies of its program, " + Gb(size[2]) + ". The next start is a first start.";
+            List<string> buttons = new List<string>();
+            if (count[0] > 0) buttons.Add("Clear old builds");
+            buttons.Add("Prepare again");
+            buttons.Add("Start fresh");
+            buttons.Add("Cancel");
+            bool unused;
+            int pick = ChoiceForm.Ask(this, "Foxhound: caches", text, buttons.ToArray(), null, out unused);
+            string choice = pick < 0 ? "Cancel" : buttons[pick];
+            int mode = choice == "Clear old builds" ? 0 : choice == "Prepare again" ? 1 : choice == "Start fresh" ? 2 : -1;
+            if (mode < 0) return;
             long[] freed = new long[2];
             List<string> kept = new List<string>();
-            Action<string> read = delegate(string line)
-            {
-                string[] parts = line.Split(' ');
-                long a, b;
-                if (parts.Length == 3 && (parts[0] == "total" || parts[0] == "deleted") && long.TryParse(parts[1], out a) && long.TryParse(parts[2], out b))
-                {
-                    long[] into = parts[0] == "total" ? found : freed;
-                    lock (into) { into[0] = a; into[1] = b; }
-                }
-                else if (parts.Length >= 2 && parts[0] == "kept") lock (kept) kept.Add(parts[1]);
-            };
             Cursor = Cursors.WaitCursor;
             int code;
-            try { code = main.RunTool("caches", env, log, read); }
+            try
+            {
+                code = main.RunTool(modes[mode] + " --delete", env, log, delegate(string line)
+                {
+                    string[] parts = line.Split(' ');
+                    long a, b;
+                    if (parts.Length == 3 && parts[0] == "deleted" && long.TryParse(parts[1], out a) && long.TryParse(parts[2], out b))
+                        lock (freed) { freed[0] = a; freed[1] = b; }
+                    else if (parts.Length >= 2 && parts[0] == "kept") lock (kept) kept.Add(parts[1]);
+                });
+            }
             finally { Cursor = Cursors.Default; }
-            if (code != 0) { status.Text = "The caches could not be looked at (see caches.log under Logs)."; return; }
-            if (found[1] == 0) { status.Text = "There are no translated shaders of other builds in the cache folder."; return; }
-            string where = Settings.CacheDir(store).Length > 0 ? Settings.CacheDir(store) : Settings.DefaultCacheDir;
-            string ask = string.Format(
-                "Translated shaders of other Foxhound builds take {0} in {1} ({2} folder(s)). This build does not use them.\n\n" +
-                "Remove them? This build's translated shaders, the pipelines and your saves are kept. An older build started again translates its shaders again (a few minutes, once).",
-                Gb(found[0]), Path.Combine(where, "shaders"), found[1]);
-            if (MessageBox.Show(this, ask, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            Cursor = Cursors.WaitCursor;
-            try { code = main.RunTool("caches --delete", env, log, read); }
-            finally { Cursor = Cursors.Default; }
-            if (code != 0) { status.Text = "The old caches could not be removed (see caches.log under Logs)."; return; }
-            status.Text = "Freed " + Gb(freed[0]) + "." + (kept.Count > 0 ? " " + kept.Count + " item(s) were in use or read only and are kept (see caches.log)." : "");
+            // The next Play translates the shaders again (its stamp says what was prepared).
+            if (mode > 0) { try { File.Delete(Path.Combine(Store.Dir, "prepared.txt")); } catch (Exception) { } }
+            if (code != 0) { status.Text = "The caches could not be removed (see caches.log under Logs)."; return; }
+            status.Text = "Freed " + Gb(freed[0]) + "." + (mode > 0 ? " The next Play prepares everything again." : "") +
+                (kept.Count > 0 ? " " + kept.Count + " item(s) were in use or read only and are kept (see caches.log)." : "");
         }
     }
 
@@ -3488,9 +3516,11 @@ namespace Foxhound
                     if (last > 0) { int t = last; Ui(delegate { store.Set("shader_total", t.ToString()); store.Save(); }); }
                 }
                 began = DateTime.Now;
-                Stage("Compiling pipelines", "Those earlier runs used. Seconds; much longer after an update of Foxhound or of the graphics driver.", -1, 0);
+                Stage("Compiling pipelines", "Seconds when they were compiled before; the first time, and after an update of Foxhound or of the graphics driver, much longer.", -1, 0);
                 int known = -1;
                 Ui(delegate { if (loading != null) loading.CanSkip(true); });
+                // (A title profile that lists the game's pipelines has them added to the record first: a first
+                // start then compiles them all here.)
                 int warmCode = RunTool("warm", toolEnv, prepLog, delegate(string line)
                 {
                     Match k = Regex.Match(line, @"^(\d+) pipelines known");
@@ -3501,7 +3531,7 @@ namespace Foxhound
                     double spent = (DateTime.Now - began).TotalSeconds;
                     double left = done > 0 ? spent * (all - done) / done : 0;
                     string rest = left >= 90 ? string.Format("about {0:0} minutes left", left / 60) : string.Format("about {0:0} s left", left);
-                    string slow = left >= 600 ? " The graphics driver is compiling them anew (after an update, or the first time from this folder). \"Skip\" starts the game now: what is not compiled yet is compiled while you play, and until then the things it draws are missing and the frame rate is low." : "";
+                    string slow = left >= 600 ? " The graphics driver is compiling them anew (the first time, or after an update), those the game draws first first. \"Skip\" starts the game now: the rest are compiled while you play, and until then some things it draws are missing and the frame rate is lower." : "";
                     Stage("Compiling pipelines", string.Format("{0:N0} of {1:N0}, {2}.", done, all, rest) + slow, done, all);
                 });
                 Ui(delegate { if (loading != null) loading.CanSkip(false); });
@@ -3515,7 +3545,7 @@ namespace Foxhound
                 // (A pipeline not made yet is waited for up to half a second a frame; past that what it draws is left out
                 // until it is made: pipeline/make.rs.)
                 Stage("Starting the game", known == 0
-                    ? "First run on this PC: each scene compiles its pipelines the first time it is shown. Until they are made, some objects and effects are missing and the frame rate is low (the frame-rate counter says how many are being made). This is remembered: the next start compiles them here, ahead. F1 while playing: settings."
+                    ? "First run on this PC: each scene compiles its pipelines the first time it is shown. Until they are made, some objects and effects are missing and the frame rate is low (the frame-rate counter says how many are being made). This is remembered: the next start compiles them here, ahead. (A title profile that lists the game's pipelines has them compiled ahead of the first start.) F1 while playing: settings."
                     : "The window appears in about half a minute. F1 while playing: settings, restart, quit.", -1, 0);
                 Ui(delegate { Start(victory, exe, console, env, profile); });
             }

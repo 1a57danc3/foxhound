@@ -70,17 +70,20 @@ No tools and no build: about 10 minutes.
    once when changed.
 8. **The "Getting ready" window** comes up before the first start and after updates: it translates the program's
    shaders (a few minutes, once per version of foxhound and set of switches) and compiles the pipelines earlier runs
-   used (seconds; minutes after an update of foxhound or of the graphics driver). **Let it finish.** It has no close
-   box; "Cancel" asks first and keeps what is done. During pipeline compiling, **"Skip: compile while playing"**
-   starts at once, with a slow picture in new scenes at first.
+   used (seconds; minutes after an update of foxhound or of the graphics driver). With a title profile that lists
+   the program's pipelines (0.8.4's does), the first time compiles all of them ahead: many minutes, once (16 minutes
+   for 88,604 pipelines on the PC it was measured on), those drawn first first. **Let it finish.** It has
+   no close box; "Cancel" asks first and keeps what is done. During pipeline compiling, **"Skip: compile while
+   playing"** starts at once, with a slow picture in new scenes at first.
 9. **While playing, F1** opens the settings. Each one says whether it takes effect "at once" or "after restart";
    "Restart the game" and "Quit the game" are in the same menu. The **Frame-rate counter** row shows a small
    counter in the upper left corner; "Statistics on screen" (off by default) shows a box of numbers there instead,
    which F3 hides and shows.
 
-**The very first run is slow, once.** A scene shown for the first time on your PC compiles its pipelines while you
-play: for about a minute the picture runs at a few frames a second and objects are missing. Every pipeline is
-written down; from the next start on, the "Getting ready" window compiles them ahead.
+**Without a pipeline list, the very first run is slow, once.** A scene shown for the first time on your PC compiles
+its pipelines while you play: for about a minute the picture runs at a few frames a second and objects are missing.
+Every pipeline is written down; from the next start on, the "Getting ready" window compiles them ahead. A title
+profile with a pipeline list (0.8.4's) has them compiled before the first start instead.
 
 ## Recommended settings
 
@@ -240,7 +243,13 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
   done at the next start. "Skip" starts at once and compiles pipelines while you play (slow at first in new scenes).
 - **Slow first start, stutter in every new scene.** That is shader translation and pipeline compiling, once per
   version of foxhound, graphics driver and folder (the NVIDIA driver keeps its pipelines per program path). The second
-  start is the one to judge. Start through the launcher: other scripts set other switches and translate again.
+  start is the one to judge. Start through the launcher: other scripts set other switches and translate again. With
+  a title profile that lists the pipelines, the first "Getting ready" compiles them ahead; if it was skipped,
+  the next one goes on where it stopped.
+- **Wrong picture or frame rate after an update, or caches that seem damaged.** All settings, Folders,
+  **Caches…**: "Prepare again" removes this version's translated shaders and compiled pipelines, and the next Play
+  makes them all again; "Start fresh" also removes the list of pipelines and the patched copies, as before a first
+  start; "Clear old builds" removes other versions' translated shaders. Saves and settings are never touched.
 - **Out of video memory, or DLSS stops with "out of VRAM".** The layer lowers its budget by itself when DLSS
   reports it (`VICTORY_DLSS_SHED`) and keeps room for frame generation (`VICTORY_FRAMEGEN_RESERVE_MB`). If it goes on:
   a lower "VRAM limit", DLSS Performance, frame generation off, or the Series S profile.

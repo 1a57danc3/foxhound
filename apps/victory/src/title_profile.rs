@@ -371,7 +371,28 @@ pub(crate) fn command(action: crate::ProfileAction) -> anyhow::Result<()> {
                 Err(e) => println!("PROFILE refused {} | {}", field(&e), field(&profile.display().to_string())),
             }
         }
+        #[cfg(windows)]
+        crate::ProfileAction::Pipelines { out } => pipelines_table(&out)?,
     }
+    Ok(())
+}
+
+/// `title-profile pipelines <out>`: the record as a profile's `pipelines`
+/// table (`known::list`), the pipelines runs drew with first.
+#[cfg(windows)]
+fn pipelines_table(out: &Path) -> anyhow::Result<()> {
+    let dir = victory_core::Config::load()?.cache_subdir("shaders")?.with_file_name("pipelines");
+    let mut first = std::collections::HashSet::new();
+    for file in ["early-pipelines-runs.txt", "early-pipelines.txt"] {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+        first.extend(text.lines().filter_map(|l| l.split_whitespace().next()).map(str::to_owned));
+    }
+    let (bytes, n, drawn) = victory_hle::known_pipelines::list(&dir, &first);
+    anyhow::ensure!(n > 0, "no pipelines whose shaders it holds in the record in {}", dir.display());
+    std::fs::write(out, &bytes)?;
+    let name = out.file_name().map_or_else(|| out.display().to_string(), |n| n.to_string_lossy().into_owned());
+    println!("{n} pipelines ({drawn} drawn with first), {} bytes, written to {}", bytes.len(), out.display());
+    println!("[[table]]\nname = \"pipelines\"\nfile = \"{name}\"\nblake3 = \"{}\"", blake3::hash(&bytes).to_hex());
     Ok(())
 }
 

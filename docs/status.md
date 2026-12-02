@@ -34,7 +34,9 @@ What is known to be wrong:
 - **First run:** each pipeline is compiled by the driver the first time it is drawn: for about a minute per new
   scene the picture runs at a few frames a second and objects are missing. Once per scene. After an update of
   foxhound or of the graphics driver, or from a new folder, the driver compiles them all again on the loading
-  screen (16 minutes for 88,604 pipelines here; "Skip" starts without waiting).
+  screen (16 minutes for 88,604 pipelines here; "Skip" starts without waiting). A title profile with a pipeline
+  list has them compiled there before the first run too (see
+  [title-profile-format.md](title-profile-format.md#the-pipeline-list)).
 - **Start:** the picture stands still for 1 to 2 s at the first 3D frame, and the first frames can be too dark.
 - **Reported, not reproduced here:** all-white frames with only the HUD, objects that show or vanish for an
   instant, blocky faces, dark patches on water.
