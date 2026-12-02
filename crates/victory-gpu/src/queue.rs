@@ -848,6 +848,10 @@ pub(crate) enum Written {
     GpuTimestamp,
     /// The CPU's performance counter.
     SystemTimestamp,
+    /// A measured occlusion result in a host list's read-back buffer at `address` (the list has
+    /// run), or `fallback` ("visible") if the device was lost (`VICTORY_QUERIES=1`).
+    #[cfg(windows)]
+    Measured { address: usize, fallback: u64 },
 }
 
 impl Written {
@@ -864,6 +868,20 @@ impl Written {
                 as_loaded(now, at as usize, gpu_load())
             }
             Written::SystemTimestamp => system_timestamp(),
+            #[cfg(windows)]
+            Written::Measured { address, fallback } => {
+                use crate::query::occlusion;
+                if occlusion::device_lost() {
+                    occlusion::late(occlusion::Late::Lost);
+                    fallback
+                } else {
+                    // SAFETY: the host list's read-back slot, written by its resolve; the list has
+                    // run and is not reset before its writes are done.
+                    let value = unsafe { (address as *const u64).read_volatile() };
+                    occlusion::answered(value);
+                    value
+                }
+            }
         };
         #[cfg(all(windows, feature = "diagnostics"))]
         crate::timeline::told("written when its list had run", at as usize, value);

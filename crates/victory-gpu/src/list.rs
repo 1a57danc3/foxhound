@@ -1627,18 +1627,41 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
 }
 
 /// `BeginQuery(heap, type, index)`: queries are answered when resolved
-/// (counted with `VICTORY_QUERY_COUNT=1`, [`query_count`]).
-extern "system" fn query_begin(_: This, _heap: This, kind: u32, _index: u32) {
+/// (counted with `VICTORY_QUERY_COUNT=1`, [`query_count`]). With
+/// `VICTORY_QUERIES=1` an occlusion query (types 0 and 1) runs on the card
+/// (`crate::query::occlusion`).
+pub(super) extern "system" fn query_begin(this: This, heap: This, kind: u32, index: u32) {
     if query_count::on() {
         query_count::begin(kind);
     }
+    #[cfg(windows)]
+    if kind <= 1
+        && crate::query::occlusion::enabled()
+        && let Some(list) = host_list(this)
+    {
+        list.queries.lock().unwrap_or_else(|e| e.into_inner()).begin(&list.list, heap, kind, index);
+    }
+    #[cfg(not(windows))]
+    let _ = (this, heap, index);
 }
 
 /// `EndQuery(heap, type, index)`: as [`query_begin`].
-extern "system" fn query_end(_: This, _heap: This, kind: u32, _index: u32) {
+pub(super) extern "system" fn query_end(this: This, heap: This, kind: u32, index: u32) {
     if query_count::on() {
         query_count::end(kind);
     }
+    #[cfg(windows)]
+    if kind <= 1
+        && crate::query::occlusion::enabled()
+        && let Some(list) = host_list(this)
+    {
+        let native = list.queries.lock().unwrap_or_else(|e| e.into_inner()).end(&list.list, heap, kind, index);
+        if let Some(native) = native {
+            list.keep(&native);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (this, heap, index);
 }
 
 /// `ResolveQueryData(heap, type, first, count, buffer, offset)`: writes
@@ -1650,9 +1673,9 @@ extern "system" fn query_end(_: This, _heap: This, kind: u32, _index: u32) {
 /// not measured ones (time spans come out as the submission's length).
 extern "system" fn resolve_queries(
     this: This,
-    _heap: This,
+    heap: This,
     kind: u32,
-    _first: u32,
+    first: u32,
     count: u32,
     buffer: This,
     offset: u64,
@@ -1680,7 +1703,34 @@ extern "system" fn resolve_queries(
     if query_count::on() {
         query_count::resolve(kind, count, crate::resource::buffer_heap(buffer), data as u64 + offset, end - offset);
     }
+    // With `VICTORY_QUERIES=1`: occlusion results measured in this host list after their end,
+    // else "visible" as before (`crate::query::occlusion`).
+    #[cfg(windows)]
+    let measured = (kind == OCCLUSION || kind == BINARY) && crate::query::occlusion::enabled();
+    #[cfg(windows)]
+    let list = if measured { host_list(this) } else { None };
+    #[cfg(not(windows))]
+    let _ = (heap, first);
     for i in 0..u64::from(count) {
+        #[cfg(windows)]
+        let what = match (&list, what) {
+            (Some(list), Written::Value(fallback)) => {
+                use crate::query::occlusion;
+                let answer = list.queries.lock().unwrap_or_else(|e| e.into_inner()).answer(heap, kind, first + i as u32);
+                match answer {
+                    Ok(address) => Written::Measured { address, fallback },
+                    Err(why) => {
+                        occlusion::late(why);
+                        what
+                    }
+                }
+            }
+            (None, _) if measured => {
+                crate::query::occlusion::late(crate::query::occlusion::Late::NotHere);
+                what
+            }
+            _ => what,
+        };
         // Wider results are written as 8-byte pieces.
         for piece in 0..bytes / 8 {
             // SAFETY: inside the buffer, checked above.
@@ -1688,6 +1738,10 @@ extern "system" fn resolve_queries(
             let what = if piece == 0 { what } else { Written::Value(0) };
             defer_write(this, at as u64, what, 8);
         }
+    }
+    #[cfg(windows)]
+    if measured {
+        crate::query::occlusion::line();
     }
 }
 
@@ -1972,6 +2026,10 @@ mod state {
         if indirect != 0 {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("indirect mesh dispatches dropped"));
+            #[cfg(windows)]
+            if let Some(list) = super::host_list(this) {
+                list.taint_queries();
+            }
             return;
         }
         with_state(this, |list, s| s.dispatch_mesh(list, x));
@@ -2051,6 +2109,10 @@ extern "system" fn execute_indirect(
 ) {
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {
+        #[cfg(windows)]
+        if let Some(list) = host_list(this) {
+            list.taint_queries();
+        }
         return;
     };
     let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
@@ -2079,6 +2141,10 @@ extern "system" fn execute_indirect(
     }
     if ran {
         return;
+    }
+    #[cfg(windows)]
+    if let Some(list) = host_list(this) {
+        list.taint_queries();
     }
     INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());

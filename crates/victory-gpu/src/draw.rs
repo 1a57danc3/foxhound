@@ -5385,6 +5385,8 @@ impl State {
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             dropped(self.pipeline);
+            // Open occlusion queries would count samples not drawn (`VICTORY_QUERIES=1`).
+            list.taint_queries();
         }
     }
 
@@ -5889,6 +5891,8 @@ impl State {
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             dropped(self.pipeline);
+            // Open occlusion queries would count samples not drawn (`VICTORY_QUERIES=1`).
+            list.taint_queries();
         }
     }
 
@@ -6096,6 +6100,8 @@ impl State {
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             dropped(self.pipeline);
+            // Open occlusion queries would count samples not drawn (`VICTORY_QUERIES=1`).
+            list.taint_queries();
         }
     }
 }

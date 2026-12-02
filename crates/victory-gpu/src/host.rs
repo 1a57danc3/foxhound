@@ -1831,6 +1831,8 @@ pub(crate) struct HostList {
     /// size: it moves with the list, is used again only when the list is recorded again (after
     /// its fence), and goes when the list goes.
     pub(crate) rt_scratch: Mutex<Option<(ID3D12Resource, u64)>>,
+    /// Its occlusion queries while it is recorded (`VICTORY_QUERIES=1`, `crate::query::occlusion`).
+    pub(crate) queries: Mutex<crate::query::occlusion::Recording>,
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
     /// Upload memory for data the list's draws make (expanded vertices),
@@ -5706,6 +5708,7 @@ impl Host {
                 list,
                 list6,
                 rt_scratch: Mutex::default(),
+                queries: Mutex::default(),
                 deferred: Mutex::default(),
                 scratch: Mutex::default(),
                 states: Mutex::default(),
@@ -8501,6 +8504,10 @@ impl HostList {
         // The card's time by pass (`VICTORY_PROFILE=1`): the end stamp and
         // the resolve (after the steps below, which record into the list).
         let _prof = ProfClose(self);
+        // Queries still open are ended unresolved (D3D12 asks for balance; they answer visible).
+        if crate::query::occlusion::enabled() {
+            self.queries.lock().unwrap_or_else(|e| e.into_inner()).close(&self.list);
+        }
         self.flush_indirect();
         self.twins_to_depth();
         self.textures_back();
@@ -8639,6 +8646,8 @@ impl HostList {
         self.hudless.store(0, Ordering::Relaxed);
         *self.coming.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.deferred() = Deferred::default();
+        // Its writes ran (every submission of the recording has): its query answers go.
+        self.queries.lock().unwrap_or_else(|e| e.into_inner()).reset();
         self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.has_prelude_uploads.store(false, Ordering::Relaxed);
@@ -9704,6 +9713,13 @@ impl HostList {
     }
 
     /// Keeps `object` alive until the list is reset.
+    /// A draw was dropped (`VICTORY_QUERIES=1`): the occlusion queries open now answer visible.
+    pub(crate) fn taint_queries(&self) {
+        if crate::query::occlusion::enabled() {
+            self.queries.lock().unwrap_or_else(|e| e.into_inner()).taint();
+        }
+    }
+
     pub(crate) fn keep(&self, object: &impl Interface) {
         if let Ok(object) = object.cast::<windows::core::IUnknown>() {
             self.deferred().kept.push(object);
