@@ -811,6 +811,11 @@ fn submitting(phase: u64, lists: usize) {
     SUBMITTING[0].store(phase, Ordering::Relaxed);
 }
 
+/// Since the last frame-rate line: lists of sends up to copies in the
+/// card's memory recorded, the copies they served, and the microseconds of
+/// recording them and handing them to the queue (log only).
+static SEND_RECORDING: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
 #[cfg(debug_assertions)]
 thread_local! {
     /// Debug builds: whether this thread is in [`Host::submit`], from the
@@ -5969,6 +5974,7 @@ impl Host {
                 fail(format_args!("no host list to bring host copies in the card's memory up to date"));
             };
             let _recording = crate::timeline::span("copies in the card's memory: the list");
+            let recording_began = std::time::Instant::now();
             let (allocator, list) = &sync;
             // SAFETY: the list's last run finished (it ran ahead of a
             // submission that was waited for, and came back after that);
@@ -6123,6 +6129,11 @@ impl Host {
                 })()
             };
             let sent = recorded.is_ok();
+            // (The list of sends up, recorded and handed to the queue: what one
+            // dispatch for the small runs could spare of the submitting thread.)
+            SEND_RECORDING[0].fetch_add(1, Ordering::Relaxed);
+            SEND_RECORDING[1].fetch_add(dirty.len() as u64, Ordering::Relaxed);
+            SEND_RECORDING[2].fetch_add(recording_began.elapsed().as_micros() as u64, Ordering::Relaxed);
             if let Err(e) = recorded {
                 fail(format_args!("host copies in the card's memory could not be brought up to date ({e})"));
             }
@@ -12010,6 +12021,14 @@ impl Meter {
                     paths[0][0], mb(paths[0][1]), mb(paths[0][2]), paths[0][3] / 1000.0,
                     paths[1][0], mb(paths[1][1]), mb(paths[1][2]), paths[1][3] / 1000.0,
                     paths[2][0], mb(paths[2][1]), mb(paths[2][2]), paths[2][3] / 1000.0,
+                );
+            }
+            let [lists, copies, us] = SEND_RECORDING.each_ref().map(|a| a.swap(0, Ordering::Relaxed) as f64 / frames);
+            if lists > 0.0 {
+                tracing::info!(
+                    "lists of sends up to copies in the card's memory per frame: {lists:.1}, for {copies:.0} copies, {:.2} ms of the \
+                     submitting thread recording and handing them to the queue",
+                    us / 1000.0
                 );
             }
             let past = crate::descriptor::host::PAST_SHARE[0].swap(0, Ordering::Relaxed);
