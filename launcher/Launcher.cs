@@ -36,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Settings and start for the foxhound layer")]
 [assembly: AssemblyCompany("readmet3xt-lab")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
-[assembly: AssemblyVersion("0.8.3.0")]
-[assembly: AssemblyFileVersion("0.8.3.0")]
+[assembly: AssemblyVersion("0.8.3.1")]
+[assembly: AssemblyFileVersion("0.8.3.1")]
 
 namespace Foxhound
 {
@@ -1128,20 +1128,29 @@ namespace Foxhound
         public static void Fit(Form f)
         {
             float k = Dpi / 96f;
-            if (Math.Abs(k - 1f) < 0.01f) return;
             Point at = f.Location;
             Size before = f.ClientSize;
-            f.Scale(new SizeF(k, k));
-            f.Location = at;
-            // Windows keeps a window within the screen: what does not fit is reached by scrolling.
+            if (Math.Abs(k - 1f) >= 0.01f)
+            {
+                f.Scale(new SizeF(k, k));
+                f.Location = at;
+            }
+            // A window taller or wider than the screen's working area (a small screen, or large scaling) is
+            // cut to it, and what does not fit is reached by scrolling, so the Play row can always be reached.
             Size full = new Size((int)Math.Round(before.Width * k), (int)Math.Round(before.Height * k));
             Rectangle work = Screen.FromPoint(at).WorkingArea;
             int chromeW = f.Width - f.ClientSize.Width, chromeH = f.Height - f.ClientSize.Height;
-            if (full.Width + chromeW > work.Width || full.Height + chromeH > work.Height)
+            bool tall = full.Height + chromeH > work.Height;
+            bool wide = full.Width + chromeW > work.Width;
+            if (tall || wide)
             {
-                f.Size = new Size(Math.Min(full.Width + chromeW, work.Width), Math.Min(full.Height + chromeH, work.Height));
+                // Room for the vertical scroll bar, so a window that only lacks height scrolls up and down only.
+                int bar = tall ? SystemInformation.VerticalScrollBarWidth : 0;
+                f.Size = new Size(Math.Min(full.Width + chromeW + bar, work.Width), Math.Min(full.Height + chromeH, work.Height));
                 f.AutoScroll = true;
                 f.AutoScrollMinSize = full;
+                f.Location = new Point(Math.Max(work.Left, Math.Min(f.Left, work.Right - f.Width)),
+                                       Math.Max(work.Top, Math.Min(f.Top, work.Bottom - f.Height)));
             }
         }
     }
