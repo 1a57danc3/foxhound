@@ -12052,6 +12052,14 @@ impl Meter {
                     );
                 }
             }
+            let bursts = crate::draw::TEXTURE_BURST[0].swap(0, Ordering::Relaxed);
+            if bursts > 0 {
+                tracing::info!(
+                    "texture passes per frame that took their whole budget under memory pressure for a backlog of due slots \
+                     (VICTORY_TEXTURE_BURST): {:.1}",
+                    bursts as f64 / frames
+                );
+            }
             let past = crate::descriptor::host::PAST_SHARE[0].swap(0, Ordering::Relaxed);
             if past > 0 {
                 tracing::info!(

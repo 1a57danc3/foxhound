@@ -3928,17 +3928,26 @@ impl State {
         };
         // Apply the shared frame ceiling after early-pass and catch-up budgets.
         // A bake samples its inputs immediately and cannot retry that draw.
+        // `VICTORY_TEXTURE_BURST`: with a backlog of due slots the PC's memory
+        // pressure (not its critical commit) does not cut the frame's bytes.
+        let critical = crate::residency::critical_commit();
+        let burst = !required && asked.is_none() && texture_burst_due(pressured, critical);
         let bytes_at_most = if required || asked.is_some() {
             bytes_at_most
+        } else if burst {
+            TEXTURE_BURST[0].fetch_add(1, Ordering::Relaxed);
+            bytes_at_most.max(per_frame)
         } else {
             crate::residency::prefetch_limit(
                 bytes_at_most,
                 pressured,
-                crate::residency::critical_commit(),
+                critical,
                 crate::residency::limited_host_ram(),
                 crate::texture::live_staging_bytes(),
             )
         };
+        // (And twice the time, the frame's pass cap aside.)
+        let span = if burst { span * 2 } else { span };
 
         // A frame's runs of the pass (its own and the early ones, not those
         // before a bake) within `VICTORY_TEXSPK_PASS_MS` together
@@ -7214,6 +7223,35 @@ fn texspk_cap_ms(
 
 /// Per-frame texture staging byte budget scaled from the adapter's local VRAM
 /// budget (`None` keeps the 192 MiB 12 GiB baseline).
+/// `VICTORY_TEXTURE_BURST=1` (off): while at least
+/// `VICTORY_TEXTURE_BURST_DUE` slots (512) are due in the queue of textures
+/// picked by index, the pass's bytes a frame are not cut by the PC's memory
+/// pressure (`crate::residency::pressured`, which a 32 GB PC is under for
+/// all of play: 64 MB a frame, against 128 to 384), and its time is doubled.
+/// A critical commit still cuts it (`crate::residency::critical_commit`).
+/// Made for the street at speed: 850-930 slots due with the oldest 27-86
+/// frames late while the card had room (drive-w5b).
+fn texture_burst() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_BURST").is_some_and(|v| v == "1"))
+}
+
+/// [`texture_burst`]'s threshold of due slots.
+fn texture_burst_threshold() -> u64 {
+    static DUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *DUE.get_or_init(|| std::env::var("VICTORY_TEXTURE_BURST_DUE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(512))
+}
+
+/// Whether this pass bursts ([`texture_burst`]): the switch, a backlog of due
+/// slots at the queue's last count, memory pressure (else nothing cuts the
+/// budget anyway) and no critical commit.
+fn texture_burst_due(pressured: bool, critical: bool) -> bool {
+    texture_burst() && pressured && !critical && HEAP_TEXTURES_QUEUE[1].load(Ordering::Relaxed) >= texture_burst_threshold()
+}
+
+/// Since the last frame-rate line: passes that burst ([`texture_burst`]).
+pub(crate) static TEXTURE_BURST: [AtomicU64; 1] = [const { AtomicU64::new(0) }; 1];
+
 fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
