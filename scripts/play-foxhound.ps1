@@ -26,7 +26,7 @@ param(
     # 4k: the stock Series X output (3840x2160).
     [ValidateSet('1440', '3440', '1080to1440', '4k')][string]$Res = '1440',
     # DLSS Super Resolution in place of the program's upscaling; needs NVIDIA Streamline (README).
-    [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'balanced',
+    [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance', 'ultraperformance')][string]$Dlss = 'balanced',
     # DLSS Frame Generation (RTX 40 or later, hardware-accelerated GPU scheduling on); needs DLSS.
     [switch]$FrameGen,
     # Frames begin every 1/Fps s whatever the program asks (it asks 1/30); the frame time is the layer's limit.

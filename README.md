@@ -14,12 +14,11 @@ processor, and the layer stands in for the console platform around it:
 - **Audio and input**: the console's audio decoding and output, and its gamepad API on XInput, HID pads or keyboard
   and mouse.
 
-Status: the layer has been developed and tested against one title so far, on NVIDIA RTX cards first. Much of the
-platform is implemented only as far as that title uses it, and many defaults and workarounds were tuned for it.
-Other executables are not expected to run without further work, and parts of the code still describe or patch
-that title's behaviour. What the engine knows of one title (patch sites, the roles its shaders play) is moving into a
-title profile kept outside this repository; without one, the features that need it are off and the log says so
-(see [docs/status.md](docs/status.md)). Measurements and known faults: [docs/status.md](docs/status.md).
+Status: the layer has been developed and tested against one program so far, on NVIDIA RTX cards first. Much of the
+platform is implemented only as far as that program uses it. What the layer needs to know about one program (where
+its patches go, which of its shaders play which role, the tables its texture format needs) lives in a **title
+profile** kept outside this repository (see *Title profiles*). Without one the layer still runs, with the features
+that need a profile off, and the log says so. Measurements and known faults: [docs/status.md](docs/status.md).
 
 > **This repository contains no game files, code or assets**, and none are distributed with its releases. The layer
 > runs only files you already have the right to use. foxhound is not affiliated with or endorsed by Microsoft/Xbox,
@@ -60,13 +59,16 @@ No tools and no build: about 10 minutes.
    AMD's signed `amd_fidelityfx_upscaler_dx12.dll` (FSR upscaling), `amd_fidelityfx_loader_dx12.dll` and
    `amd_fidelityfx_framegeneration_dx12.dll` (FSR frame generation). Without the launcher, put them in a folder named
    `fidelityfx` beside `victory.exe`, or name their folder in `VICTORY_FIDELITYFX_DIR`.
-6. **Choose your settings** (see *Recommended settings* and *Upscaling and frame generation*) and press **Play**.
-7. **The "Getting ready" window** comes up before the first start and after updates: it translates the program's
+6. **Load your title profile** (see *Title profiles*): press **Load title profile…** and choose its `profile.toml`.
+7. **Choose your settings** (see *Recommended settings* and *Upscaling and frame generation*) and press **Play**.
+   The **Ray tracing** row is Off by default; *Software* is experimental, costs frame rate, and re-prepares shaders
+   once when changed.
+8. **The "Getting ready" window** comes up before the first start and after updates: it translates the program's
    shaders (a few minutes, once per version of foxhound and set of switches) and compiles the pipelines earlier runs
    used (seconds; minutes after an update of foxhound or of the graphics driver). **Let it finish.** It has no close
    box; "Cancel" asks first and keeps what is done. During pipeline compiling, **"Skip: compile while playing"**
    starts at once, with a slow picture in new scenes at first.
-8. **While playing, F1** opens the settings. Each one says whether it takes effect "at once" or "after restart";
+9. **While playing, F1** opens the settings. Each one says whether it takes effect "at once" or "after restart";
    "Restart the game" and "Quit the game" are in the same menu. With "Statistics on screen" (off by default) the
    upper left corner shows the frame rate; F3 hides and shows it.
 
@@ -81,7 +83,7 @@ others follow the button's rules and testers' reports (see [docs/status.md](docs
 
 | Card memory | 16 GB RAM | 32 GB RAM or more | Basis |
 |---|---|---|---|
-| 6 GB | Series S profile, DLSS Performance (or FSR) | Series S profile, DLSS Performance (or FSR) | rules; a 6 GB limit on the test card ran Series S, DLSS Quality and frame generation at a median 27.9 fps |
+| 6 GB | Series S profile, DLSS Performance (or FSR) | Series S profile, DLSS Performance (or FSR) | rules; an imitated 6 GB limit ran Series S without faults; real 6 GB cards need testers |
 | 8 GB | Series S profile, DLSS Performance (or FSR) | Series S profile, DLSS Performance (or FSR) | rules; testers report memory running short (issue #68) |
 | 12 GB | Series S profile (too little RAM for Series X) | **Series X profile at 1440p, DLSS Balanced** | **measured here** (a 12 GB RTX card, 32 GB RAM) |
 | 16 GB and more | Series S profile | Series X profile at 1440p, DLSS Balanced; 4K on a 4K monitor (16 GB: Performance); 20 GB and more: DLSS Quality | rules |
@@ -98,8 +100,10 @@ others follow the button's rules and testers' reports (see [docs/status.md](docs
   more (tested at 2560x1440 output, about 11.6 GB of video memory): for 12 GB cards and up with 32 GB of RAM.
   **Series S** renders less (1080p-class output) and needs less video memory; it still holds 22 to 25 GB of RAM.
 - **DLSS Super Resolution** (NVIDIA RTX, Streamline folder set): takes the place of the program's own FidelityFX
-  upscaler, from the program's own motion vectors and depth. Quality (67 %), Balanced (58 %, the default) and
-  Performance (50 %) render fewer pixels and upscale; **DLAA** renders at full size and upscales nothing.
+  upscaler, from the program's own motion vectors and depth. Quality (67 %), Balanced (58 %, the default),
+  Performance (50 %) and Ultra Performance (33 %) render fewer pixels and upscale; **DLAA** renders at full size and
+  upscales nothing. Ultra Performance is in the list for cards with little memory; the **Recommended settings**
+  button still picks Performance for 6 and 8 GB cards until it has been measured there.
 - **FSR upscaling** (any card, `fidelityfx` folder set): AMD's PC upscaler in the same place, **used only when DLSS
   is off**. "FSR" takes FSR 4 where the driver offers it (Radeon RX 9000 with a current driver), else FSR 3.1;
   "FSR 3.1" always takes 3.1.
@@ -113,19 +117,41 @@ others follow the button's rules and testers' reports (see [docs/status.md](docs
 - Frame generation shows more frames than the program renders; it does not make the program itself faster. More in
   [docs/dlss.md](docs/dlss.md) and [docs/multi-frame-generation.md](docs/multi-frame-generation.md).
 
+## Title profiles
+
+foxhound's code implements the console's general system and graphics interfaces only. Everything specific to one
+program (where its patches go, which of its shaders play which role, the constant tables its packed textures need)
+is in a **title profile**: a folder with `profile.toml` and the table files it names. This repository and its
+releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile is obtained separately.
+
+- **Loading one:** the launcher's **Load title profile…** button. Choose the `profile.toml`; the layer checks it
+  against your program's executable and installs it under `%LOCALAPPDATA%\foxhound\profiles`. A profile for another
+  version of the program is refused and the launcher says so.
+- **Without one** the layer runs, but options that need a profile are greyed, and textures in the console's packed
+  format (BCPack) are not decoded (the log says so once).
+- For developers: `VICTORY_TITLE_PROFILE_DIR` names a profile folder, and `VICTORY_BCPACK_TABLES` a table file (it
+  wins over the profile's). The format is in [docs/title-profile-format.md](docs/title-profile-format.md).
+
 ## Troubleshooting
+
+- **Logs:** the launcher's **Logs** button opens `%LOCALAPPDATA%\foxhound\logs`; the newest file is the last start
+  (see *Reporting a problem*).
 
 - **My antivirus flags `Foxhound.exe` or `victory.exe`.** Both are unsigned (a code-signing certificate costs money
   every year), and machine-learning engines flag such programs. Compare the files' SHA-256 with the release notes, or
-  build them yourself from this source (see *Building from source*). Neither program goes online; they write only
-  under `%LOCALAPPDATA%\victory` and `%LOCALAPPDATA%\foxhound`, plus one desktop shortcut.
+  build them yourself from this source (see *Building from source*). Neither program goes online, except that on
+  Windows 10 the launcher offers, and only after you say yes, to download Microsoft's Direct3D 12 runtime from
+  nuget.org (see below). They write only under `%LOCALAPPDATA%\victory` and `%LOCALAPPDATA%\foxhound`, plus one desktop shortcut.
 - **Windows 10 asks to download Direct3D 12.** Windows 10's own Direct3D 12 lacks what every translated shader uses.
   The launcher fetches Microsoft's newer runtime (the D3D12 Agility SDK, about 20 MB, from nuget.org, kept only when
   Microsoft signed it) into a `D3D12` folder beside `victory.exe`. `scripts\get-d3d12.ps1 -Dir <folder of victory.exe>`
   does the same by hand.
 - **Linux with Proton or Wine.** Not tested by us; testers run it through vkd3d-proton. The launcher recognises Wine
   and skips the Windows 10 question; if it still asks, set `VICTORY_D3D12_CHECK=0`. Compiled pipelines are kept
-  between starts.
+  between starts. **A black screen under Proton:** the layer builds a few small shaders of its own at start with
+  Windows' shader compiler, and Proton's built-in one refuses them (the log says "composer not made … 0x80004005").
+  Install the native compiler into the prefix (`protontricks <appid> d3dcompiler_47`, or winetricks), then start
+  again. A later build ships these shaders precompiled.
 - **I closed the "Getting ready" window (or pressed Cancel).** Nothing is lost: what was done is kept and the rest is
   done at the next start. "Skip" starts at once and compiles pipelines while you play (slow at first in new scenes).
 - **Slow first start, stutter in every new scene.** That is shader translation and pipeline compiling, once per
@@ -184,10 +210,10 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 
 | Switch | Launcher | What |
 |---|---|---|
-| `VICTORY_DLSS`, `VICTORY_DLSS_MODE` | `quality` | DLSS Super Resolution through the program's FidelityFX dispatch |
+| `VICTORY_DLSS`, `VICTORY_DLSS_MODE` | `balanced` | DLSS Super Resolution in place of the program's own upscaler (`off`, `dlaa`, `quality`, `balanced`, `performance`, `ultraperformance`) |
 | `VICTORY_FRAMEGEN` | off (`-FrameGen`) | DLSS Frame Generation, with the picture before the HUD tagged |
-| `VICTORY_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (image patched) |
-| `VICTORY_NATIVE_ULTRAWIDE` | off (launcher: Resolution 3440) | Series X renders and outputs 3440x1440 (image patched; same 1440p-tall profile, wider) |
+| `VICTORY_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (a title profile's patch group; without a profile, the program's own output) |
+| `VICTORY_NATIVE_ULTRAWIDE` | off (launcher: Resolution 3440) | Series X renders and outputs 3440x1440 (same 1440p-tall output, wider; a title profile's patch group; without a profile, the program's own output) |
 | `VICTORY_SOFT_VIEWS` | `copies` | the program's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
 | `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
 | `VICTORY_GPU_RO_SKIP`, `_CHECK` | off (`1` turns each on) | shader writes leave out memory the program asked for with a read-only GPU protection (`PAGE_GRAPHICS_*`); `_CHECK=1` keeps whole ranges and warns if the compare finds such memory changed |
@@ -252,6 +278,20 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_BVH_BUILDER` | off (launcher: "Ray tracing", Software) | experimental: the program's own ray tracing, run as translated shaders on any card; costs frame rate, and moving objects can show wrong shadows or light for a moment (a translation change) |
 | `VICTORY_FACE_SHAPES_FIRST_USE` | on | the pipelines of the title profile's `face_shapes` programs are made at their first use, waited for whole; `=0` within the frame's wait budget, as other pipelines |
 | `VICTORY_LDS_UNBOUNDED` | on | the title profile's `lds_unbounded` programs translate without the shared-memory bound; `=0` bounded as every other (a translation change) |
+| `VICTORY_FSR_UPSCALE` | launcher: "FSR upscaling" | AMD's FidelityFX upscaler in place of the program's own, any card, when DLSS is off |
+| `VICTORY_FSR_FRAMEGEN` | launcher: "Frame Generation" FSR | FSR frame generation; needs DLSS (not DLAA) or FSR upscaling |
+| `VICTORY_FIDELITYFX_DIR` | launcher: "FidelityFX folder" | the folder with AMD's FidelityFX DLLs |
+| `VICTORY_FIT_BARS`, `VICTORY_FIT_AS` | on, not set | black bars keep the picture's shape on screens of another shape (`VICTORY_FIT_BARS=0`: no bars; `VICTORY_FIT_AS=<width>x<height>`: the monitor size to assume, its shape sets the bars) |
+| `VICTORY_THIN_SEEN_FIRST`, `_LOOKUPS`, `_VIEWS`, `_QUIET_WRITES` | on (in the code) | less waiting between the threads that translate command lists (`0` turns each off) |
+| `VICTORY_VIEWS_SPLIT` | on (in the code) | the descriptor shapes under their own lock (`0`: one lock, as before) |
+| `VICTORY_ATOMIC_SUB_LOOP` | on for NVIDIA (in the code) | atomic subtractions on group memory written as loops, which NVIDIA's compiler needs (`0`/`1` overrides; a translation change) |
+| `VICTORY_LOCK_TRIM` | on (in the code) | a streamed write into memory with nothing guarded takes no lock of the write watch (`0`: the lock every time, as before) |
+| `VICTORY_WINDOWS_TILED`, `VICTORY_TILED_PROBE` | off | experimental: the layer's copies of the program's memory take memory only for pages used; run the probe once first |
+| `VICTORY_SHAPE_CACHE`, `VICTORY_MAP_ONCE`, `VICTORY_CARD_STEPS_ASIDE` | off | experimental speed-ups, off until measured |
+| `VICTORY_DSTORAGE_SAME` | off | experimental fallback for streamed reads the program asks for again |
+| `VICTORY_RESIDENCY_PRIORITY` | off | memory the card uses every frame marked high priority, on PCs of 24 GB and more |
+| `VICTORY_TITLE_PROFILE_DIR`, `VICTORY_BCPACK_TABLES` | not set | developers: a title profile folder; a BCPack table file |
+| `VICTORY_D3D12_CHECK` | on | `0`: no Windows 10 Direct3D 12 question (see *Troubleshooting*, Linux) |
 
 ## Building from source
 
@@ -281,7 +321,7 @@ You need about 30 minutes and 10 GB of free disk space.
    holds: start `Foxhound.exe` in it.
 
 Without the launcher: `cargo build --release --locked -p victory`, then
-`.\scripts\play-foxhound.ps1 -Exe <the program's folder or .exe>` (`-Dlss off|dlaa|balanced|performance`,
+`.\scripts\play-foxhound.ps1 -Exe <the program's folder or .exe>` (`-Dlss off|dlaa|quality|balanced|performance|ultraperformance`,
 `-FrameGen`, `-SeriesS`, `-Build diag`, `-More @{VICTORY_X='1'}`, `-PrepareOnly`, `-NoPrepare`). The diagnostics
 build (frame timelines, captures, GPU timing): `cargo build --locked --profile diag -p victory --features diagnostics`.
 Check DLSS without a program: `target\release\victory.exe upscaler-check --device` (`--present` for frame generation).
@@ -328,12 +368,13 @@ before it is in the projects named here, whose authors wrote most of this code.
 ## What is and is not here
 
 - **No part of any game is in this repository or its releases**: no files, code, shaders, textures, audio,
-  screenshots or footage, and no links to any of them. The places the image patches change are checked against
-  the length and BLAKE3 hash of the stock bytes, not against copies of them; shader identifiers in the code are
-  hashes and short names the layer looks for in the program's files at run time.
+  screenshots or footage, and no links to any of them. The patches the layer can apply, and the roles of a program's
+  shaders, are not in this repository: they come from a title profile you install (see *Title profiles*), and every
+  patch is checked against the length and BLAKE3 hash of the bytes it replaces before it is applied. The code
+  holds no identifiers of any program's shaders; they come from the title profile.
 - foxhound is a compatibility layer: it reads the files you point it at, translates their graphics commands and
   shaders on your PC while they run, and keeps the translations in a cache folder on your PC. Nothing it makes
-  from them is uploaded or shared; neither program goes online.
+  from them is uploaded or shared; apart from that optional Windows 10 runtime download, neither program goes online.
 - It is meant only for software that you own and may run. It contains no game files, keys or
   decryption, and no tools or instructions to obtain, decrypt or extract a copy. Requests for game files, or posts
   that link to them, are deleted.
@@ -346,5 +387,5 @@ before it is in the projects named here, whose authors wrote most of this code.
 
 ## License
 
-GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file that is not covered is named in
-[docs/asset-policy.md](docs/asset-policy.md).
+GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE). The repository holds no file outside that licence
+([docs/asset-policy.md](docs/asset-policy.md)).
