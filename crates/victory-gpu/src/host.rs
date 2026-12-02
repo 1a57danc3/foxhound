@@ -1523,6 +1523,9 @@ fn create() -> windows::core::Result<Host> {
                 .map_or(0, |()| options.RaytracingTier.0 as u32);
             // (Shader model 6.6 was required just above: 6.5 is there.)
             crate::hwrt::start(crate::hwrt::CardCaps { tier, shader_model: 0x66 }, card.filter(|_| !software));
+            // Programs lift their ray queries to the card only where the route runs (the shader
+            // cache keys on it).
+            victory_shader::emit::set_host_hw_rt(crate::hwrt::enabled());
         }
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
@@ -2890,6 +2893,10 @@ fn list_number(name: &str) -> Option<u32> {
     let digits = rest.split(' ').next()?;
     (rest.len() == digits.len() || rest[digits.len()..].starts_with(" (")).then(|| digits.parse().ok()).flatten()
 }
+
+/// Mesh records that held a Y or Z of 0 and ran as (X, 1, 1) since the last frame line
+/// (`VICTORY_MESH_ONE_DIM`; from the lists' budget buffers, a run late).
+static MESH_ONE_DIM_RESCUED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Indirect mesh dispatches since the last frame line: the largest group
 /// count a record asked for, and the groups asked in all (from the lists'
@@ -9689,7 +9696,8 @@ impl HostList {
                 let (refused, biggest) = (words.add(3).read_volatile(), words.add(4).read_volatile());
                 BUDGET_NOTES[0].fetch_add(u64::from(refused), Ordering::Relaxed);
                 BUDGET_NOTES[1].fetch_max(u64::from(biggest), Ordering::Relaxed);
-                for k in 0..5 {
+                MESH_ONE_DIM_RESCUED.fetch_add(u64::from(words.add(5).read_volatile()), Ordering::Relaxed);
+                for k in 0..6 {
                     words.add(k).write_volatile(0);
                 }
             });
@@ -9724,7 +9732,7 @@ impl HostList {
         };
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
-        let zeros = [0u64, 4, 8, 12, 16].map(|offset| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
+        let zeros = [0u64, 4, 8, 12, 16, 20].map(|offset| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
             Dest: at + offset,
             Value: 0,
         });
@@ -9765,7 +9773,7 @@ impl HostList {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
-            self.list.CopyBufferRegion(mapped, 4, card, 4, 16);
+            self.list.CopyBufferRegion(mapped, 4, card, 4, 20);
             self.list.ResourceBarrier(&[transition(
                 card,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -12111,8 +12119,9 @@ impl Meter {
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
         let refused = BUDGET_NOTES[0].swap(0, Ordering::Relaxed) as f64 / frames;
         let biggest = BUDGET_NOTES[1].swap(0, Ordering::Relaxed);
+        let one_dim = MESH_ONE_DIM_RESCUED.swap(0, Ordering::Relaxed) as f64 / frames;
         tracing::info!(
-            "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22)"
+            "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22); {one_dim:.1} records a frame with a Y or Z of 0 run as (X, 1, 1) (VICTORY_MESH_ONE_DIM=0: they run nothing)"
         );
         crate::indirect::merge::line(frames);
         crate::shadow::exact_line(frames);

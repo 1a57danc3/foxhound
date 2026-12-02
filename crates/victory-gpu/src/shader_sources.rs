@@ -688,6 +688,8 @@ groupshared uint costs[64];
 groupshared uint fits[64];
 groupshared uint largest_asked;
 groupshared uint all_asked;
+// Mesh records of (n, 0, 0) or with another 0 that run as (n, 1, 1) (`ONE_DIM`), for the log.
+groupshared uint one_dim_rescued;
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
@@ -708,6 +710,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (gi == 0) {
         largest_asked = 0;
         all_asked = 0;
+        one_dim_rescued = 0;
     }
     if (active && kind <= 1) {
         // Draws: vertex or index count, then instances.
@@ -739,12 +742,17 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     } else if (active) {
 #if ONE_DIM
         // Mesh dispatches: the console supplies only X.
-        uint x = src_args.Load(src_at);
+        uint3 r = src_args.Load3(src_at);
+        uint x = r.x;
         // An unfilled slot has X above 65,535: leave it empty and uncharged.
         if (x <= 65535u) {
             asked = x;
             cost = x * 128u;
             groups = uint3(x, 1u, 1u);
+            if (x > 0 && (r.y == 0 || r.z == 0)) {
+                uint was_rescued;
+                InterlockedAdd(one_dim_rescued, 1u, was_rescued);
+            }
         }
 #else
         // As before (`VICTORY_MESH_ONE_DIM=0`): Y and Z as the record gives them, at most 1,
@@ -825,6 +833,9 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint was;
         budget.InterlockedMax(4, largest_asked, was);
         budget.InterlockedAdd(8, all_asked, was);
+        if (one_dim_rescued > 0) {
+            budget.InterlockedAdd(20, one_dim_rescued, was);
+        }
     }
     if (!active) {
         return;
@@ -869,6 +880,8 @@ groupshared uint costs[64];
 groupshared uint fits[64];
 groupshared uint largest_asked;
 groupshared uint all_asked;
+// Mesh records of (n, 0, 0) or with another 0 that run as (n, 1, 1) (`ONE_DIM`), for the log.
+groupshared uint one_dim_rescued;
 uint load(uint source, uint at) {
     if (source == 0) return src0.Load(at);
     if (source == 1) return src1.Load(at);
@@ -889,6 +902,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (gi == 0) {
         largest_asked = 0;
         all_asked = 0;
+        one_dim_rescued = 0;
     }
     // As the clamp of one execution (`super::SOURCE`) bounds them.
     if (active) {
@@ -923,6 +937,10 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                 record[1] = 0;
                 record[2] = 0;
             } else {
+                if (record[0] > 0 && (record[1] == 0 || record[2] == 0)) {
+                    uint was_rescued;
+                    InterlockedAdd(one_dim_rescued, 1u, was_rescued);
+                }
                 record[1] = 1;
                 record[2] = 1;
             }
@@ -999,6 +1017,9 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint was;
         budget.InterlockedMax(4, largest_asked, was);
         budget.InterlockedAdd(8, all_asked, was);
+        if (one_dim_rescued > 0) {
+            budget.InterlockedAdd(20, one_dim_rescued, was);
+        }
     }
     if (!active) {
         return;

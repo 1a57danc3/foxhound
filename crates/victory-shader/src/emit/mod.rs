@@ -121,7 +121,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 pub use bitcode::census;
 pub use container::MESH_OUTPUT_LIMIT;
 pub use sampler::StaticSampler;
-pub use lower::{host_settings, lane_width_reasons, set_host_max_wave, set_host_nvidia, set_host_rdna, with_lds_unbounded};
+pub use lower::{host_settings, lane_width_reasons, set_host_hw_rt, set_host_max_wave, set_host_nvidia, set_host_rdna, with_lds_unbounded};
 pub use rect::rect_list_gs;
 pub use shader::{
     FAULTS_CUT_LANES, FAULTS_DWORDS, kind_site, KIND_SITES, KIND_SITES_BASE, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS,
@@ -508,6 +508,49 @@ pub fn translation_fingerprint() -> Vec<u8> {
     out
 }
 
+/// What the last translation on this thread did that the host says in its log ([`take_notes`]):
+/// forms and limits that 0.8.3 made default with little testing, each with its switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Notes {
+    /// A wave64 program the title profile names as refused on 32-lane hosts, translated in the
+    /// wave-wide form (`VICTORY_WAVE_WIDE_REFUSED=0`: refused).
+    pub widened_refused: bool,
+    /// Loops that run their own fixed trip count past the stage's cap (`VICTORY_LOOP_TRIPS=0`: cut
+    /// at the cap), and the largest such count.
+    pub loops_raised: u32,
+    pub most_trips: u32,
+    /// Full-width typed buffer stores at a scalar or built offset, stored where it is 0
+    /// (`VICTORY_TYPED_STORE_BASE=0`: refused).
+    pub typed_stores_at_base: u32,
+}
+
+thread_local! {
+    static NOTES: std::cell::Cell<Notes> = const {
+        std::cell::Cell::new(Notes { widened_refused: false, loops_raised: 0, most_trips: 0, typed_stores_at_base: 0 })
+    };
+}
+
+/// What the last [`translate`] or [`translate_linked`] on this thread did that the host logs
+/// ([`Notes`]); default afterwards. (Every form a translation tries adds to them.)
+pub fn take_notes() -> Notes {
+    NOTES.with(std::cell::Cell::take)
+}
+
+/// Adds to this thread's [`Notes`].
+pub(crate) fn note(f: impl FnOnce(&mut Notes)) {
+    NOTES.with(|n| {
+        let mut notes = n.get();
+        f(&mut notes);
+        n.set(notes);
+    });
+}
+
+/// Every `VICTORY_*` switch this crate's source names (`build.rs`): what a shader cache that keys
+/// on its own list of switches adds, so that no switch the translator reads is left out of it.
+pub fn switch_names() -> impl Iterator<Item = &'static str> {
+    env!("VICTORY_SHADER_SWITCHES").split(',').filter(|n| !n.is_empty())
+}
+
 /// `VICTORY_SHADER_OPT`'s value; every pass when it is unset or
 /// unreadable. Pure, for testing.
 fn parse_shader_opt(value: Option<&str>) -> u32 {
@@ -598,6 +641,8 @@ pub struct UserData {
 /// already translated came out changed (an extra evaluation in each), for
 /// the sake of 9 that did not translate.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    // (what this translation does for the host's log, from nothing: `take_notes`)
+    NOTES.with(|n| n.set(Notes::default()));
     // (whether its rays are shadow rays: occluded while the structures are not built)
     let _noted = noted(container);
     match translate_plain(container) {
@@ -766,6 +811,7 @@ pub fn translate_linked(
     mesh: &[u8],
     pixel: Option<&[u8]>,
 ) -> Result<(HostShader, Option<HostShader>), ShaderError> {
+    NOTES.with(|n| n.set(Notes::default()));
     let mp = prepare(mesh)?;
     let ms_in = EmitInput {
         c: &mp.c,
@@ -1044,6 +1090,9 @@ pub fn emit(
                         };
                         report("wave-wide branches", &again);
                         if done(&again) {
+                            if widened_from_refused() && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE_REFUSED) {
+                                note(|n| n.widened_refused = true);
+                            }
                             return again.map(|(shader, _)| shader);
                         }
                     }

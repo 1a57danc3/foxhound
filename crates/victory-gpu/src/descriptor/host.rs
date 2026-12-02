@@ -3336,6 +3336,16 @@ impl HostHeap {
                 } else {
                     u64::from(SLOT_STRIDES_COUNT) * 4
                 };
+                if addresses {
+                    // What the address table adds to the strides alone (0.8.3 made it default with
+                    // no switch in the notes), in memory the CPU maps.
+                    let extra = bytes - u64::from(SLOT_STRIDES_COUNT) * 4;
+                    tracing::info!(
+                        "the view heap's table of title addresses by slot: {:.1} MiB of shared memory beside the strides' {:.1} MiB (VICTORY_HEAP_VIEW_ADDRESSES=0 keeps the strides alone)",
+                        extra as f64 / f64::from(1u32 << 20),
+                        (u64::from(SLOT_STRIDES_COUNT) * 4) as f64 / f64::from(1u32 << 20)
+                    );
+                }
                 let (buffer, data) = host.upload_buffer(bytes)?;
                 if addresses && !data.cast::<AtomicU64>().is_aligned() {
                     return None;
