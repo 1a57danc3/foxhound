@@ -95,8 +95,8 @@ pub const FAULTS_CUT_LANES: u32 = MEMORY_FAULTS;
 pub const KIND_SITES_BASE: u32 = FAULTS_CUT_LANES + 1;
 /// Slots of the node-kind table.
 pub const KIND_SITES: u32 = 8192;
-/// Dwords the host makes the [`SLOT_FAULTS`] buffer with: the notes, the count and the node-kind
-/// table.
+/// Dwords of the [`SLOT_FAULTS`] buffer with the node-kind table: the host makes it this long only
+/// with the census on (whose translations write the table), else [`KIND_SITES_BASE`] long.
 pub const FAULTS_DWORDS: u32 = KIND_SITES_BASE + KIND_SITES * 4;
 
 /// The node-kind table's slot of the node test at instruction `inst` of block `block` of the

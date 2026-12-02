@@ -227,10 +227,12 @@ impl Memory {
         let entries = crate::upload::reserve(bytes as usize)?;
         let directory = crate::shadow::by_address(entries as u64, bytes)?;
         crate::host::name(&directory.buffer, || "title memory by address: directory".into());
-        let (faults, data) = host.shared_buffer(u64::from(FAULTS_DWORDS) * 4)?;
+        // The census's node-kind table only with the census (whose translations write it).
+        let dwords = if kind_census_on() { FAULTS_DWORDS } else { KIND_SITES_BASE };
+        let (faults, data) = host.shared_buffer(u64::from(dwords) * 4)?;
         crate::host::name(&faults, || "title memory by address: faults".into());
         // SAFETY: a fresh mapping of at least that many bytes.
-        unsafe { std::ptr::write_bytes(data, 0, FAULTS_DWORDS as usize * 4) };
+        unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
         // SAFETY: a live buffer.
         let gpu = unsafe { faults.GetGPUVirtualAddress() };
         tracing::info!("title memory by address: a shader reads or writes through raw addresses");
@@ -1322,12 +1324,18 @@ mod dump {
     }
 }
 
+/// Whether the census is on (`VICTORY_HW_RT_CENSUS=1`, the translator's own switch): the faults
+/// buffer then holds the node-kind table its translations add to.
+fn kind_census_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT_CENSUS").is_some_and(|v| v == "1"))
+}
+
 /// The ray-tracing census's node-kind table in the faults buffer at `faults` (only with
 /// `VICTORY_HW_RT_CENSUS=1`, whose programs add to it): every 5 s, one line with each slot that
 /// changed since the last, as slot:boxes/triangles/other (totals since the start).
 fn kind_census(faults: *mut u32) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT_CENSUS").is_some_and(|v| v == "1")) {
+    if !kind_census_on() {
         return;
     }
     static LAST: Mutex<(Option<std::time::Instant>, Vec<[u32; 3]>)> = Mutex::new((None, Vec::new()));
