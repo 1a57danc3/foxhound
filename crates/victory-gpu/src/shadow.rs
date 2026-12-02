@@ -853,6 +853,14 @@ static TILED: [[AtomicU64; 3]; 2] = [const { [const { AtomicU64::new(0) }; 3] };
 /// write that could not have one, so their writes were dropped.
 static TILED_PAGES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
+/// Since the last frame-rate line, the refreshes of title buffers' copies by
+/// the way they went: [0] the write watch or the guards named what changed
+/// (`take_all`), [1] the copy's two sides compared for what changed (memory
+/// that is not watched), [2] copied whole; each the refreshes, the bytes
+/// looked at, the bytes copied and the microseconds of all threads. Log
+/// only: what the frame line's "copies" are made of.
+pub(crate) static REFRESH_PATHS: [[AtomicU64; 4]; 3] = [const { [const { AtomicU64::new(0) }; 4] }; 3];
+
 /// With [`windows_tiled`]: a buffer for a window of `size` bytes in card
 /// memory the CPU maps, reserved (its pages get tiles of
 /// `crate::tilepool::Kind::Mapped` as they are filled), if it is to be
@@ -5795,6 +5803,16 @@ impl Shadow {
     /// [`Shadow::update`] of `[from, to)` (inside the buffer) where no
     /// shader writes.
     fn update_free(&self, from: usize, to: usize) -> usize {
+        let began = std::time::Instant::now();
+        // (Which way the range was refreshed, for [`REFRESH_PATHS`].)
+        let tally = |path: usize, copied: usize| {
+            let p = &REFRESH_PATHS[path];
+            p[0].fetch_add(1, Ordering::Relaxed);
+            p[1].fetch_add((to - from) as u64, Ordering::Relaxed);
+            p[2].fetch_add(copied as u64, Ordering::Relaxed);
+            p[3].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+            copied
+        };
         thread_local! {
             static WRITTEN: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
         }
@@ -5815,12 +5833,12 @@ impl Shadow {
                     add(C::Checked, (to - from) as u64);
                     add(C::Unchanged, (to - from).saturating_sub(copied) as u64);
                 }
-                return copied;
+                return tally(0, copied);
             }
             self.watched.store(NOT_WATCHED, Ordering::Relaxed);
         }
         if let Some(copied) = self.refresh_unwatched_diff(from, to) {
-            return copied;
+            return tally(1, copied);
         }
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::WholeBytes, (to - from) as u64);
@@ -5829,7 +5847,7 @@ impl Shadow {
         self.copy(from, to);
         #[cfg(feature = "diagnostics")]
         crate::copystat::whole(from, to - from, started.elapsed().as_micros() as u64);
-        to - from
+        tally(2, to - from)
     }
 
     /// Diagnostic (`VICTORY_REFRESH_CHECK=1`; off by default): after a

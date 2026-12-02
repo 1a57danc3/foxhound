@@ -12000,6 +12000,18 @@ impl Meter {
                      dynamic slots spared"
                 );
             }
+            let paths = crate::shadow::REFRESH_PATHS.each_ref().map(|p| p.each_ref().map(|a| a.swap(0, Ordering::Relaxed) as f64 / frames));
+            if paths.iter().any(|p| p[0] > 0.0) {
+                let mb = |b: f64| b / (1 << 20) as f64;
+                tracing::info!(
+                    "title buffer copies refreshed per frame (all threads): by the write watch or the guards {:.0} refreshes, {:.1} MB \
+                     looked at, {:.1} MB copied, {:.2} ms; by comparing both sides {:.0}, {:.1} MB, {:.1} MB, {:.2} ms; whole {:.0}, \
+                     {:.1} MB, {:.1} MB, {:.2} ms",
+                    paths[0][0], mb(paths[0][1]), mb(paths[0][2]), paths[0][3] / 1000.0,
+                    paths[1][0], mb(paths[1][1]), mb(paths[1][2]), paths[1][3] / 1000.0,
+                    paths[2][0], mb(paths[2][1]), mb(paths[2][2]), paths[2][3] / 1000.0,
+                );
+            }
             let past = crate::descriptor::host::PAST_SHARE[0].swap(0, Ordering::Relaxed);
             if past > 0 {
                 tracing::info!(
