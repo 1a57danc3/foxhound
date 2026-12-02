@@ -119,7 +119,8 @@ void mean() {
     uint zn = 0;
     for (uint y = 0; y < 9; y++) for (uint x = 0; x < 16; x++) {
         float z = seen(int2((float2(x, y) + 0.5) * size / float2(16, 9)), size).z;
-        if (z > 0.0 && z < 1e4) { zsum += min(z, 50.0); zn++; }
+        // (The sky and anything past 50 m count as 50 m: far.)
+        if (z > 0.0) { zsum += min(z, 50.0); zn++; }
     }
     float dist = zn > 0 ? zsum / zn : 50.0;
     // The room as seen from three metres or more: the floor follows the slow mean, down as well

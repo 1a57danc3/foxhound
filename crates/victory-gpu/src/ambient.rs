@@ -324,8 +324,9 @@ struct Pass {
     cells: ID3D12Resource,
     points: ID3D12Resource,
     depths: ID3D12Resource,
-    /// The floor's counts, in memory the host reads ([`floor_line`]): the buffer and its mapping.
-    stats: Option<(ID3D12Resource, usize)>,
+    /// The floor's counts: the buffer bound for them, and its mapping if the host can read it
+    /// ([`floor_line`]; without one the floor is off and a buffer of the card's own is bound).
+    stats: Option<(ID3D12Resource, Option<usize>)>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Pass {}
@@ -382,12 +383,16 @@ fn pass() -> Option<&'static Pass> {
         let mut pass = make(&host.device, |bytes| host.uav_buffer(bytes))
             .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for the indirect light"))
             .ok()?;
-        // (Bound always, a small buffer of ours; written only with the floor on.)
-        pass.stats = host.shared_buffer(STATS_BYTES).map(|(buffer, data)| {
-            // SAFETY: a fresh mapping of at least that many bytes.
-            unsafe { std::ptr::write_bytes(data, 0, STATS_BYTES as usize) };
-            (buffer, data as usize)
-        });
+        // (Bound always, a small buffer of ours; written only with the floor on. One the host
+        // reads if it can be made, else one of the card's own, and the floor stays off.)
+        pass.stats = host
+            .shared_buffer(STATS_BYTES)
+            .map(|(buffer, data)| {
+                // SAFETY: a fresh mapping of at least that many bytes.
+                unsafe { std::ptr::write_bytes(data, 0, STATS_BYTES as usize) };
+                (buffer, Some(data as usize))
+            })
+            .or_else(|| host.uav_buffer(STATS_BYTES).map(|buffer| (buffer, None)));
         pass.stats.is_some().then_some(pass)
     })
     .as_ref()
@@ -692,7 +697,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[12] = u32::from(kept);
     words[13] = garbage();
     words[14] = 0.5f32.powf(1.0 / FLOOR_HALF_FRAMES).to_bits();
-    words[15] = floor_share().to_bits();
+    // (Off without memory the host reads its counts from.)
+    let floor = if matches!(pass.stats, Some((_, Some(_)))) { floor_share() } else { 0.0 };
+    words[15] = floor.to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -719,8 +726,8 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 run(&pass.keep, 8, 9, 1);
                 run(&pass.mean, 1, 1, 1);
                 KEPT.store(true, Ordering::Relaxed);
-                if floor_share() > 0.0
-                    && let Some((_, data)) = pass.stats
+                if floor > 0.0
+                    && let Some((_, Some(data))) = pass.stats
                 {
                     floor_line(data);
                 }
