@@ -204,9 +204,9 @@ fn placed_read_on_cpu(does: &[Does], written: &[(usize, usize)]) -> bool {
         let to = (dst, dst + len);
         does[p + 1..].iter().any(|r| match *r {
             Does::Read { from, to: end, .. } => meet((from, end), to),
-            // (A copy or fill that flights stop on the CPU is the card's, done in the list's order
-            // after the copy: the plan takes it or refuses; `plan`'s own rule for copies at their
-            // place covers it there.)
+            // (A copy or fill that flights stop on the CPU is taken by `plan`, which does it in
+            // front of all the lists; `plan`'s rule for copies at their place refuses it if it
+            // reads this destination behind the copy.)
             Does::Copy { src, len: n, asked: false } | Does::Fill { src, len: n, asked: false, .. } => meet((src, src + n), to),
             Does::Placed { src, len: n, .. } => meet((src, src + n), to),
             _ => false,
@@ -2143,7 +2143,8 @@ mod placed_wait_tests {
             Does::Fill { src: 0x1080, len: 0x40, asked: false, to: false },
         ];
         assert!(placed_read_on_cpu(&does, &written), "the fill behind reads the copy's destination");
-        // A fill the card does (flights stop it on the CPU) is in the list's order: not this rule's.
+        // A fill flights stop on the CPU is taken by `plan`, whose own rule for copies at their
+        // place refuses it there: not this rule's.
         let on_card = vec![does[0], Does::Fill { src: 0x1080, len: 0x40, asked: true, to: true }];
         assert!(!placed_read_on_cpu(&on_card, &written));
         // Ahead of the copy it reads what was there before, as it should: not refused.
