@@ -247,7 +247,8 @@ fn roles_of(report: &victory_profile::Report) -> (usize, usize) {
 
 /// The one-line answer for the launcher (it takes the line that starts with
 /// `PROFILE `):
-/// - `PROFILE loaded <folder> | groups=<a,b> | tables=ok|missing:<name,..> | roles=<n>/<N> | bcpack=ok|missing`,
+/// - `PROFILE loaded <folder> | groups=<a,b> | tables=ok|missing:<name,..> | roles=<n>/<N> | bcpack=ok|missing | file=<profile file>`
+///   (the launcher stamps its shader stage with the file's contents),
 ///   then ` | exe=differs` for a profile of another copy of the executable
 ///   (its patch groups are not used) and ` | others=<files>` for copies not used;
 /// - `PROFILE not-loaded | searched=<folder>;<folder>;.. | bcpack=ok|missing`;
@@ -266,10 +267,11 @@ pub(crate) fn status_line(exe: &Path, hash: &[u8; 32]) -> String {
             let profile_bcpack = r.tables.iter().any(|t| t == "bcpack") && !r.missing_tables.iter().any(|(t, _)| t == "bcpack");
             let (n, of) = roles_of(&r);
             let mut line = format!(
-                "PROFILE loaded {} | groups={} | tables={tables} | roles={n}/{of} | bcpack={}",
+                "PROFILE loaded {} | groups={} | tables={tables} | roles={n}/{of} | bcpack={} | file={}",
                 field(&folder),
                 r.groups.join(","),
-                bcpack_found(profile_bcpack)
+                bcpack_found(profile_bcpack),
+                field(&r.file.display().to_string())
             );
             if r.exe_differs {
                 line.push_str(" | exe=differs");
@@ -422,7 +424,12 @@ mod tests {
         )
         .unwrap();
         let loaded = status_line(&exe, &hash);
-        let want = format!("PROFILE loaded {} | groups= | tables=ok | roles=1/{} | bcpack=missing", dir.path().display(), victory_profile::ROLES.len());
+        let want = format!(
+            "PROFILE loaded {} | groups= | tables=ok | roles=1/{} | bcpack=missing | file={}",
+            dir.path().display(),
+            victory_profile::ROLES.len(),
+            dir.path().join(victory_profile::FILE).display()
+        );
         assert_eq!(loaded, want);
         std::fs::remove_file(dir.path().join("t.bin")).unwrap();
         assert!(status_line(&exe, &hash).contains(" | tables=missing:extra | "));

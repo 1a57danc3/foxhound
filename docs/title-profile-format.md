@@ -27,7 +27,7 @@ A profile names the executable it is for by the hash of its file. A profile for 
 
 `victory title-profile status <executable>` prints one line that starts with `PROFILE `:
 
-- `PROFILE loaded <folder> | groups=<a,b> | tables=ok|missing:<name,..> | roles=<n>/<N> | bcpack=ok|missing`, then ` | exe=differs` for a profile of another copy and ` | others=<files>` for profiles found and not used;
+- `PROFILE loaded <folder> | groups=<a,b> | tables=ok|missing:<name,..> | roles=<n>/<N> | bcpack=ok|missing | file=<profile file>`, then ` | exe=differs` for a profile of another copy and ` | others=<files>` for profiles found and not used;
 - `PROFILE not-loaded | searched=<folder>;<folder>;.. | bcpack=ok|missing`;
 - `PROFILE refused <why> | <file>`.
 

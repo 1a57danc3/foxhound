@@ -3908,9 +3908,14 @@ impl State {
         // records the frame, and making and staging 192 MB of textures took
         // 1.6-2.2 s of each of the world's first twenty frames (run 20).
         // The rest waits for the next frames, as it does past the bytes.
+        // `VICTORY_TEXTURE_STAGE_MS`, 16 by default: the value the launcher
+        // and the play script set in 0.8.2 (0.8.3's launcher set 24); the
+        // engine holds it now, so every start gets it.
         static SPAN_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
         let span = std::time::Duration::from_millis(*SPAN_MS.get_or_init(|| {
-            std::env::var("VICTORY_TEXTURE_STAGE_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(250)
+            let ms = std::env::var("VICTORY_TEXTURE_STAGE_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(16);
+            tracing::info!("texture passes stop after {ms} ms a frame (VICTORY_TEXTURE_STAGE_MS; 0.8.2's 16 by default)");
+            ms
         }));
         // A backlog (a scene's first minutes: 22,000 slots due, 2-3 minutes of black
         // surfaces at 192 MB a frame) gets three times the bytes and the time until it

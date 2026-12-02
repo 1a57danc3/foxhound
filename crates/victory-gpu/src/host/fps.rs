@@ -192,9 +192,10 @@ pub(super) struct Overlay {
 /// than the presents that can be in flight.
 const RETIRE_AFTER: u64 = 16;
 
-/// The counter is shown with the launcher's "Statistics on screen" row only
-/// (`VICTORY_FPS_OVERLAY=1`, or `VICTORY_PANEL=1`, which that row sets); off
-/// by default, so nothing is drawn over the picture unasked.
+/// The counter is shown with the launcher's "Frame-rate counter" row
+/// (`VICTORY_FPS_OVERLAY=1`) or its "Statistics on screen" row
+/// (`VICTORY_PANEL=1`); off by default, so nothing is drawn over the picture
+/// unasked.
 fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::switch::on("VICTORY_FPS_OVERLAY") || crate::switch::on("VICTORY_PANEL"))
