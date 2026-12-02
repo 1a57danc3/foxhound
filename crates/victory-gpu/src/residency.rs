@@ -472,16 +472,25 @@ pub(crate) fn refresh() {
         next_pressure(was, physical, commit)
     };
     let pressure = next || was && status.ullAvailPageFile < 768 * MIB;
-    // Seconds under pressure, said once a minute (this runs once a second).
+    // Time under pressure, by the clock (calls come at most once a second, and
+    // further apart in stalls), said about once a minute: [window start ms,
+    // last call ms, ms under pressure in the window].
     {
-        static SECONDS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-        let seen = SECONDS[0].fetch_add(1, Ordering::Relaxed) + 1;
-        if pressure {
-            SECONDS[1].fetch_add(1, Ordering::Relaxed);
+        static WINDOW: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+        let now = crate::host::coarse_ms();
+        if WINDOW[0].load(Ordering::Relaxed) == 0 {
+            WINDOW[0].store(now, Ordering::Relaxed);
+            WINDOW[1].store(now, Ordering::Relaxed);
         }
-        if seen >= 60 {
-            let under = SECONDS[1].swap(0, Ordering::Relaxed);
-            SECONDS[0].store(0, Ordering::Relaxed);
+        let since_last = now.saturating_sub(WINDOW[1].swap(now, Ordering::Relaxed));
+        if was {
+            WINDOW[2].fetch_add(since_last, Ordering::Relaxed);
+        }
+        let seen = now.saturating_sub(WINDOW[0].load(Ordering::Relaxed));
+        if seen >= 60_000 {
+            let under = WINDOW[2].swap(0, Ordering::Relaxed);
+            WINDOW[0].store(now, Ordering::Relaxed);
+            let (seen, under) = (seen / 1000, under / 1000);
             tracing::info!(
                 "host memory pressure in the last {seen} s: {under} s (physical free {} MB of {} MB, commit left {} MB of {} MB; \
                  VICTORY_PRESSURE_RELATIVE={})",
