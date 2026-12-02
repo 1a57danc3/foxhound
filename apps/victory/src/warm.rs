@@ -137,7 +137,8 @@ pub fn run(
     };
     let bad_one = |n: usize, why: &str| {
         println!("pipeline {n} {}: {why}", keys[n]);
-        let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
+        // The fingerprint last: a run leaves the pipeline out only under the same one (`library::bad`).
+        let _ = writeln!(lock(&bad_out), "{} {why} fingerprint={fingerprint}", keys[n]);
         lock(&state).2 += 1;
     };
     std::thread::scope(|s| {

@@ -961,6 +961,64 @@ pub(crate) fn slow(key: &str) -> bool {
     slow_ones().as_ref().is_some_and(|s| s.contains_key(key))
 }
 
+/// Pipelines that hung or ended `victory warm`'s worker process (`warm-bad.txt`).
+const BAD_FILE: &str = "warm-bad.txt";
+
+/// Whether the pipeline `key` is named in [`BAD_FILE`] under this translator and driver
+/// (`known::fingerprint`, which `victory warm` writes at the end of each line): such a pipeline
+/// is left out of live compilation too, which has no watchdog, so a compiler that hung on it would
+/// hold its worker for good. Lines of another translator or driver, or without a fingerprint,
+/// leave the pipeline to be tried again. Said once with the count; deleting the file tries them
+/// all again. `VICTORY_WARM_BAD_SKIP=0`: none left out. After pull request 412 by kwaadrat.
+pub(crate) fn bad(key: &str) -> bool {
+    static BAD: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    BAD.get_or_init(|| {
+        if std::env::var_os("VICTORY_WARM_BAD_SKIP").is_some_and(|v| v == "0") {
+            return Default::default();
+        }
+        let listed = DIR.get().and_then(|d| std::fs::read_to_string(d.join(BAD_FILE)).ok()).unwrap_or_default();
+        let set = bad_under(&listed, &super::known::fingerprint());
+        if !set.is_empty() {
+            tracing::info!(
+                "{} pipelines named in {BAD_FILE} under this translator and driver are left out (they hung or ended the warm pass's worker); delete the file to try them again (VICTORY_WARM_BAD_SKIP=0: none left out)",
+                set.len()
+            );
+        }
+        set
+    })
+    .contains(key)
+}
+
+/// The keys of `listed` ([`BAD_FILE`]'s lines: key, reason, `fingerprint=<f>` last) written under
+/// `fingerprint`.
+fn bad_under(listed: &str, fingerprint: &str) -> std::collections::HashSet<String> {
+    let mark = format!("fingerprint={fingerprint}");
+    listed
+        .lines()
+        .filter(|l| l.split_whitespace().last() == Some(mark.as_str()))
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod bad_tests {
+    /// Only lines of this fingerprint count; older lines and lines without one leave the pipeline
+    /// to be tried again.
+    #[test]
+    fn only_this_fingerprints_lines_leave_a_pipeline_out() {
+        let listed = "aa11 hung for 120 s fingerprint=f00d
+bb22 ended the worker fingerprint=beef
+cc33 hung
+
+";
+        let set = super::bad_under(listed, "f00d");
+        assert!(set.contains("aa11"));
+        assert!(!set.contains("bb22") && !set.contains("cc33"));
+        assert_eq!(set.len(), 1);
+    }
+}
+
 /// The title pipeline with `key` took `ms` to make.
 pub(crate) fn note_time(key: &str, ms: u64) {
     if ms < SLOW_MS {
