@@ -96,7 +96,7 @@ program's own 4K output with no upscaler and no frame generation (see *Title pro
 | 8 GB | 16 GB | Series S (1080p class) | DLSS Performance / FSR Performance | Auto | Off | No | Laptop cards: **under 30 fps** at any mode. Desktop cards: borderline, the low to mid 20s in busy scenes. Page file of at least 40 GB on an SSD |
 | 8 GB | 32 GB | Series S (1080p class) | DLSS Performance / FSR Performance | Auto | Off | No | As above, without the page-file note |
 | 12 GB | 16 GB | Series S: under 20 GB of RAM the button picks Series S whatever the card | DLSS Balanced / FSR Balanced | Auto | Off | No | Paging and stutter likely: the program holds 22 to 25 GB even as Series S. Page file of at least 40 GB on an SSD |
-| 12 GB | 32 GB | **Series X, 2560x1440** | **DLSS Balanced** / FSR Balanced | Auto | Off unless 30 fps are rendered steadily without it | **Yes**, with the title profile | Short drives: about 20 fps median, the slowest tenth of seconds about 17; indoors about 30. A steady 30 is not reached in busy outdoor scenes |
+| 12 GB | 32 GB | **Series X, 2560x1440** | **DLSS Balanced** / FSR Balanced | Auto | Off unless 30 fps are rendered steadily without it | **Yes**, with the title profile | Short drives on a 0.8.3 test build with these defaults: about 20 fps median, the slowest tenth of seconds about 17. A steady 30 is not reached in busy outdoor scenes |
 | 16 GB | 16 GB | Series S | DLSS Balanced / FSR Balanced | Auto | Off | No | As 12 GB with 16 GB of RAM |
 | 16 GB | 32 GB | Series X, 2560x1440; 4K output on a 4K monitor | DLSS Balanced (4K: Performance) / FSR the same | Auto | Off unless 30 fps are rendered steadily without it | No | At least the 12 GB figures; 4K is untested |
 | 20 GB and more | 32 GB | as 16 GB | DLSS Quality (4K: Balanced) / FSR the same | Auto | as 16 GB | No | As 16 GB |
@@ -150,7 +150,7 @@ start*, step 5). The same profile and memory rules apply. No AMD card has been t
 | `AMBIENT_FILTER=1` | `AMBIENT_FILTER=2` | the light estimate's probe filter (`2` also drops neon green) |
 
 0.8.3's notes said the first four took short drives from about 20 to 25 fps median. Those runs had different numbers
-of draws: at the same load the difference was 0 to 1.5 fps. Two 0.8.3 defaults that were measured stay on, with
+of draws: compared at the same number of draws, they showed no clear gain. Two 0.8.3 defaults that were measured stay on, with
 their guards fixed: `GPU_RO_SKIP` and `PLACED_WAIT=narrow`. More in [docs/commands.md](docs/commands.md).
 
 ## Upscaling and frame generation
