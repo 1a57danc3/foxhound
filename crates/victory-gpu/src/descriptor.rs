@@ -1048,7 +1048,7 @@ pub(crate) fn with_view_heap<T>(f: impl FnOnce(&host::HostHeap) -> T) -> Option<
         .map(|&(_, _, at)| unsafe { &*(at as *const Heap) })
         .filter(|heap| !heap.samplers())
         .filter_map(|heap| heap.host.get()?.as_ref())
-        .max_by_key(|host| host.count())?;
+        .max_by_key(|host| host.share())?;
     Some(f(host))
 }
 

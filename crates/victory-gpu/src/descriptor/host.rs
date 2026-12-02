@@ -2870,7 +2870,7 @@ impl Split {
         let mut taken = 0;
         for i in floor..new_floor.min(slots.len) {
             if slots.taken(i) {
-                if !self.deferred[i].swap(true, Relaxed) {
+                if !self.deferred[i].swap(true, std::sync::atomic::Ordering::AcqRel) {
                     self.outstanding.fetch_add(1, Relaxed);
                 }
             } else {
@@ -2879,6 +2879,28 @@ impl Split {
             }
         }
         taken
+    }
+
+    /// A title view at title slot `index` (dynamic slot `i`): under the
+    /// handles' lock, whether its host slot is held back for the title while
+    /// a table holds it; if so its record `handle` is kept, to be mirrored
+    /// when the slot comes free. The flag is read with the lock held, and
+    /// the slot's giving back clears it before it takes the lock
+    /// ([`Split::take_handles`]): a kept handle is always found.
+    fn defer(&self, i: usize, index: u32, handle: u64) -> bool {
+        let mut held = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        if self.deferred.get(i).is_some_and(|d| d.load(std::sync::atomic::Ordering::Acquire)) {
+            held.insert(index, handle);
+            return true;
+        }
+        false
+    }
+
+    /// The kept records of the title slots `base + i` for the dynamic slots
+    /// `released` (just kept for the title by [`Split::keep_released`]).
+    fn take_handles(&self, base: u32, released: &[usize]) -> Vec<(u32, u64)> {
+        let mut held = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        released.iter().filter_map(|&i| held.remove(&(base + i as u32)).map(|h| (base + i as u32, h))).collect()
     }
 
     /// Of the dynamic slots `[start, end)` just given back to `slots`, those
@@ -2891,7 +2913,7 @@ impl Split {
         }
         let mut kept = 0;
         for i in start..end.min(self.deferred.len()) {
-            if self.deferred[i].swap(false, Relaxed) {
+            if self.deferred[i].swap(false, std::sync::atomic::Ordering::AcqRel) {
                 self.outstanding.fetch_sub(1, Relaxed);
                 slots.take_range(i, 1);
                 out.push(i);
@@ -3512,6 +3534,12 @@ impl HostHeap {
         self.mirrored()
     }
 
+    /// The title slots the heap was made with a host counterpart for: fixed
+    /// for the heap's life (the adaptive line may give it more, [`HostHeap::count`]).
+    pub(crate) fn share(&self) -> u32 {
+        self.count
+    }
+
     /// The title slots with a host counterpart now ([`HostHeap::mirrored`]).
     fn mirrored(&self) -> u32 {
         self.mirrored.load(std::sync::atomic::Ordering::Acquire)
@@ -3528,14 +3556,17 @@ impl HostHeap {
         let Some(split) = &self.split else {
             return;
         };
-        if slot < self.count || slot <= split.high.load(Relaxed) {
+        // (Against the line itself: one that covers the slot was stored after
+        // its held-back slots were marked, so an Acquire load that sees it
+        // sees them. The high mark is kept for the line's own rises.)
+        if slot < self.mirrored() {
             return;
         }
         let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        if slot <= split.high.load(Relaxed) {
+        if slot < self.mirrored() {
             return;
         }
-        split.high.store(slot, Relaxed);
+        split.high.fetch_max(slot, Relaxed);
         let floor = (self.mirrored() - self.count) as usize;
         let new_floor = ((slot - self.count) as usize + 1 + view_split_margin() as usize).min(self.dynamic as usize);
         if new_floor <= floor {
@@ -4916,11 +4947,7 @@ impl HostHeap {
             && !for_title.is_empty()
         {
             SPLIT_STATS[2].fetch_add(for_title.len() as u64, std::sync::atomic::Ordering::Relaxed);
-            let handles: Vec<(u32, u64)> = {
-                let mut held = split.handles.lock().unwrap_or_else(|e| e.into_inner());
-                for_title.iter().filter_map(|&i| held.remove(&(self.count + i as u32)).map(|h| (self.count + i as u32, h))).collect()
-            };
-            for (index, handle) in handles {
+            for (index, handle) in split.take_handles(self.count, &for_title) {
                 SPLIT_STATS[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.mirror(index, handle, false);
             }
@@ -5567,10 +5594,9 @@ impl HostHeap {
         // host slot a table still holds is mirrored when it comes free.)
         if self.split.is_some() && index >= self.count {
             self.title_reaches(index);
-            if self.deferred(index) {
-                if let Some(split) = &self.split {
-                    split.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(index, handle);
-                }
+            if let Some(split) = &self.split
+                && split.defer((index - self.count) as usize, index, handle)
+            {
                 SPLIT_STATS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return None;
             }
@@ -9612,6 +9638,52 @@ mod zero_alloc_tests {
         // The line only rises: title_reaches asks from the old line on, never under it.
         assert_eq!(split.hold_back(&mut slots, 16, 16), 0);
         assert_eq!(split.outstanding.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    /// A title view deferred while a table gives its slot back at the same moment is never lost:
+    /// either the view saw the flag clear (and is mirrored directly), or the giving back found
+    /// its kept record. Run many times under a barrier.
+    #[test]
+    fn a_view_deferred_while_its_slot_comes_free_is_never_lost() {
+        use std::sync::{Arc, Barrier, Mutex};
+        for round in 0..2000u64 {
+            let slots = Arc::new(Mutex::new(DynamicSlots::new(64)));
+            let split = Arc::new(Split::new(64));
+            {
+                let mut s = slots.lock().unwrap();
+                s.take_range(0, 1); // a table holds slot 0
+                split.hold_back(&mut s, 0, 1); // the line rises over it: held back
+            }
+            let barrier = Arc::new(Barrier::new(2));
+            let (base, handle) = (1000u32, 0x5000 + round);
+            let viewer = {
+                let (split, barrier) = (split.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    split.defer(0, base, handle)
+                })
+            };
+            let releaser = {
+                let (split, slots, barrier) = (split.clone(), slots.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let mut out = Vec::new();
+                    {
+                        let mut s = slots.lock().unwrap();
+                        s.release_range(0, 1);
+                        split.keep_released(&mut s, 0, 1, &mut out);
+                    }
+                    split.take_handles(base, &out)
+                })
+            };
+            let deferred = viewer.join().unwrap();
+            let found = releaser.join().unwrap();
+            if deferred {
+                assert_eq!(found, [(base, handle)], "round {round}: a deferred view's record was not found when its slot came free");
+            }
+            assert!(split.handles.lock().unwrap().is_empty(), "round {round}: a record was left behind");
+            assert!(slots.lock().unwrap().taken(0), "round {round}: the title's slot went back to the tables");
+        }
     }
 
     #[test]
