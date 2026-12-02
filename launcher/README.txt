@@ -155,8 +155,9 @@ Light and water
   Water               With its light (dark patches can show) / no dark
                       patches (darker water, faster). Needs the title profile.
   Ray tracing         Off / software (experimental; up to 4 GB more video
-                      memory: asked first on cards under 12 GB) / hardware
-                      (experimental).
+                      memory: asked first on cards under 12 GB). Hardware
+                      ray tracing for shadows is only in Further switches,
+                      for testers: HW_RT=1 and HW_RT_LIFT=shadows.
 Performance
   Frame rate          30 fps (the game's own) / 40 / 60 / no limit. Other
                       than 30 needs the title profile.
