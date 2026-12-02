@@ -183,5 +183,5 @@ such switch, so changing one translates again (a few minutes, once).
 | `VICTORY_PATCH_CLWB` | on | CLWB instructions are replaced in place where they can be; the others, and all with `0`, are run by the crash handler, a whole write-back loop at once |
 | `VICTORY_BCPACK_REQUIRE_TABLES` | off | tests only: the BCPack tests fail when `VICTORY_BCPACK_TABLES` names no table file |
 
-Every build appends crashes and host GPU failures to `crashes.log` in the program's data folder. Captures and
-dumps are made from your own files: keep them on your PC and never attach them to an issue.
+Every build appends crashes and host GPU failures to `crashes.log` in the program's data folder. Captures and the
+files these switches write hold data from the game's files: keep them on your PC and never attach them to an issue.

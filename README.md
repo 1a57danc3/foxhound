@@ -62,8 +62,9 @@ No tools and no build: about 10 minutes.
    `fidelityfx` beside `victory.exe`, or name their folder in `VICTORY_FIDELITYFX_DIR`.
 6. **Load the title profile** (see *Title profiles*). It is two files, `profile.toml` and `bcpack-tables.bin`: keep
    them together. Press **Load title profile…** and choose `profile.toml`, or put both files beside `Foxhound.exe`
-   or the program's `.exe`, where they are found as they are. The profile row then says **Loaded**. Without it the 1440p output,
-   DLSS, FSR and frame generation are off, and packed textures are flat colour.
+   or the program's `.exe`, where they are found as they are. The profile row then says **Loaded**. Without it the
+   1440p output, DLSS, FSR and frame generation are off, and packed textures are flat colour. A copy installed with
+   the button wins over files placed beside the programs: after an update, load the new profile with the button.
 7. **Choose your settings** (see *Recommended settings* and *Upscaling and frame generation*) and press **Play**.
    The **Ray tracing** row is Off by default; *Software* is experimental, costs frame rate, and re-prepares shaders
    once when changed.
@@ -150,8 +151,8 @@ start*, step 5). The same profile and memory rules apply. No AMD card has been t
 | `AMBIENT_FILTER=1` | `AMBIENT_FILTER=2` | the light estimate's probe filter (`2` also drops neon green) |
 
 0.8.3's notes said the first four took short drives from about 20 to 25 fps median. Those runs had different numbers
-of draws: compared at the same number of draws, they showed no clear gain. Two 0.8.3 defaults that were measured stay on, with
-their guards fixed: `GPU_RO_SKIP` and `PLACED_WAIT=narrow`. More in [docs/commands.md](docs/commands.md).
+of draws: compared at the same number of draws, they showed no clear gain. Two 0.8.3 defaults that were measured
+stay on, with their guards fixed: `GPU_RO_SKIP` and `PLACED_WAIT=narrow`. More in [docs/commands.md](docs/commands.md).
 
 ## Upscaling and frame generation
 
@@ -195,9 +196,9 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
   against your program's executable and installs it, with its table file, under `%LOCALAPPDATA%\foxhound\profiles`.
   Or put both files beside `Foxhound.exe`, `victory.exe` or the program's `.exe` (or one folder below one of them):
   they are found there and used as they are. A profile left in Downloads or on the desktop is offered for install.
-  The profile row then says **Loaded** and the folder it came from. It also says when the table file is missing, when another copy was found and not used, and when the
-  profile was made for another copy of the program's executable (then its shader fixes are used and its patches are
-  not).
+  The profile row then says **Loaded** and the folder it came from. It also says when the table file is missing,
+  when another copy was found and not used, and when the profile was made for another copy of the program's
+  executable (then its shader fixes are used and its patches are not).
 - **The profile handed out with 0.8.4** adds the interface canvas: at 1440p the HUD and menus keep the console's size.
   The 0.8.3 profile still works, with the HUD and menus drawn larger at 1440p; the profile row says so.
 - **Without one** the layer runs, with less, and the launcher greys what needs a profile and names it at Play:
@@ -255,8 +256,9 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
   before the program starts, and named in the log. A mod runs with full access: only use ones you trust, and remove
   them before reporting a problem. See [docs/multi-frame-generation.md](docs/multi-frame-generation.md).
 - **Very wide monitors.** In fullscreen the picture keeps its shape with black bars when the monitor's shape differs
-  (with FSR frame generation it is stretched instead). 3440x1440 has its own setting that fills the screen. If the picture stays black at a very wide resolution, try
-  "borderless window", or `VICTORY_FIT_BARS=0` (no bars), and report it with the log.
+  (with FSR frame generation it is stretched instead). 3440x1440 has its own setting that fills the screen. If the
+  picture stays black at a very wide resolution, try "borderless window", or `VICTORY_FIT_BARS=0` (no bars), and
+  report it with the log.
 - **10 to 15 fps on a 12 GB card or better.** Judge the second start; start through the launcher (it sets the
   switches that make this fork fast); under 32 GB of RAM or 12 GB of video memory choose the Series S profile.
 - **Everything runs in slow motion.** A program that advances its world by a fixed step per frame runs slower than
@@ -274,7 +276,7 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
    switches).
 3. Say what happened, after how long, and whether it happens again on the next start. Remove mods and unlockers
    first, and say whether it also happens without them.
-4. Open an [issue](https://github.com/readmet3xt-lab/foxhound/issues). Never attach game files, shader dumps or data
+4. Open an [issue](https://github.com/readmet3xt-lab/foxhound/issues). Never attach game files, saved shaders or data
    extracted from a game.
 
 ## Reference
@@ -417,7 +419,7 @@ Check DLSS without a program: `target\release\victory.exe upscaler-check --devic
 
 ## Contributing
 
-Issues and pull requests are welcome. Never attach or commit anything from a game: files, shader dumps or
+Issues and pull requests are welcome. Never attach or commit anything from a game: files, saved shaders or
 extracted data. Describe faults technically. `cargo xtask policy` (also the pre-commit hook in `.githooks/`)
 checks the asset policy.
 
