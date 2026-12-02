@@ -187,8 +187,12 @@ pub fn run(
     let with_groups = |groups: &[&str]| profile.filter(|p| groups.iter().all(|g| p.has_group(g)));
     let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
     let ultrawide = std::env::var("VICTORY_NATIVE_ULTRAWIDE").as_deref() == Ok("1");
-    let native_asked =
-        render_1080p || ultrawide || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
+    // Another output size the console profile's budget holds (16:10 1920x1200).
+    let named = std::env::var("VICTORY_NATIVE_OUTPUT").ok().and_then(|v| display::named_output(&v)).filter(|_| !ultrawide);
+    let native_asked = render_1080p
+        || ultrawide
+        || named.is_some()
+        || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
     let native = native_asked && with_groups(&["native_output", "scene_scale"]).is_some();
     if native_asked && !native {
         println!("display        a 1440p-tall output needs a title profile with it (docs/title-profile-format.md): the program's own output");
@@ -210,15 +214,20 @@ pub fn run(
     let no_route = "the upscaler route needs a title profile with it (docs/title-profile-format.md)";
     let images = if let (true, Some(p)) = (native, profile) {
         anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
-        let width = if ultrawide { display::ULTRAWIDE_WIDTH } else { display::WIDTH };
-        if upscaler.is_some() && render_1080p && !ultrawide {
+        let (width, height) = match named {
+            Some(size) => size,
+            None if ultrawide => (display::ULTRAWIDE_WIDTH, display::HEIGHT),
+            None => (display::WIDTH, display::HEIGHT),
+        };
+        let wide_or_named = ultrawide || named.is_some();
+        if upscaler.is_some() && render_1080p && !wide_or_named {
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
         }
-        let (w, h, render_scale) = display::scene_for(width, render_1080p && upscaler.is_none() && !ultrawide);
+        let (w, h, render_scale) = display::scene_for(width, height, render_1080p && upscaler.is_none() && !wide_or_named);
         let output = victory_profile::Values::default()
             .u32("output_width", width)
-            .u32("output_height", display::HEIGHT)
-            .u32("scanout_bytes", display::scanout_bytes(width)?);
+            .u32("output_height", height)
+            .u32("scanout_bytes", display::scanout_bytes(width, height)?);
         // With the upscaler route, all three groups at the mode's scale; if
         // that cannot be, the output alone at its scene's scale.
         let with_route = upscaler.map(|mode| {
@@ -235,13 +244,13 @@ pub fn run(
         let images = match with_route {
             Some((mode, Ok(runs))) => {
                 victory_loader::patch_groups::write_prepared(&runs, &mut prepared);
-                let [rw, rh] = mode.render_size([width, display::HEIGHT]);
-                println!(
-                    "display        {width}x{} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
-                    display::HEIGHT,
-                    mode.name()
-                );
-                let profile = if ultrawide { "ultrawide" } else { "1440p" };
+                let [rw, rh] = mode.render_size([width, height]);
+                println!("display        {width}x{height} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})", mode.name());
+                let profile = match named {
+                    Some((nw, nh)) => format!("{nw}x{nh}"),
+                    None if ultrawide => "ultrawide".to_string(),
+                    None => "1440p".to_string(),
+                };
                 Some(cfg.cache_subdir(&format!("images/native-{profile}-upscaler-{}-sdr", mode.name()))?)
             }
             other => {
@@ -251,14 +260,14 @@ pub fn run(
                 let scale = scale_values(render_scale);
                 match victory_loader::patch_groups::apply_prepared(p, &[("native_output", &output), ("scene_scale", &scale)], &mut prepared) {
                     Ok(_) => {
-                        println!("display        {width}x{} SDR, scene {w}x{h}", display::HEIGHT);
-                        Some(cfg.cache_subdir(if ultrawide {
-                            "images/native-ultrawide-sdr"
-                        } else if render_1080p {
-                            "images/1080p-to-1440p-sdr"
-                        } else {
-                            "images/native-1440p-sdr"
-                        })?)
+                        println!("display        {width}x{height} SDR, scene {w}x{h}");
+                        let sub = match named {
+                            Some((nw, nh)) => format!("images/native-{nw}x{nh}-sdr"),
+                            None if ultrawide => "images/native-ultrawide-sdr".to_string(),
+                            None if render_1080p => "images/1080p-to-1440p-sdr".to_string(),
+                            None => "images/native-1440p-sdr".to_string(),
+                        };
+                        Some(cfg.cache_subdir(&sub)?)
                     }
                     Err(e) => {
                         println!("display        the 1440p-tall output was not patched in, the program's own output instead: {:#}", refused(e));
@@ -272,8 +281,8 @@ pub fn run(
                 // SAFETY: nothing else runs yet; the title and the display
                 // mode list read these later.
                 unsafe {
-                    std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{}", display::HEIGHT));
-                    std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{}", display::HEIGHT));
+                    std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{height}"));
+                    std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{height}"));
                     std::env::set_var("VICTORY_NATIVE_1440P", "1");
                 }
                 images

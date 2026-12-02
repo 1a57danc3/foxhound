@@ -36,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Settings and start for the foxhound layer")]
 [assembly: AssemblyCompany("readmet3xt-lab")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
-[assembly: AssemblyVersion("0.8.3.1")]
-[assembly: AssemblyFileVersion("0.8.3.1")]
+[assembly: AssemblyVersion("0.8.3.2")]
+[assembly: AssemblyFileVersion("0.8.3.2")]
 
 namespace Foxhound
 {
@@ -532,8 +532,8 @@ namespace Foxhound
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
             return new Opt[] {
                 new Opt("resolution", "Resolution", false, "1440",
-                    new string[] { "1080", "1440", "3440", "4k" },
-                    new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "3440x1440 ultrawide: Series X profile (one display)", "4K: Series X profile" },
+                    new string[] { "1080", "1440", "1200", "3440", "4k" },
+                    new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "1920x1200 (16:10): Series X profile (new, untested)", "3440x1440 ultrawide: Series X profile (one display)", "4K: Series X profile" },
                     "The console profile the program is told it runs on, and its output size. Series S: the program's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 3440x1440 ultrawide is the same Series X profile at a wider output, run on one 3440x1440 display with DLSS on. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
                 new Opt("dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance", "ultraperformance" },
@@ -756,6 +756,7 @@ namespace Foxhound
             foreach (string kv in Base) { int eq = kv.IndexOf('='); env[kv.Substring(0, eq)] = kv.Substring(eq + 1); }
             string res = s.Get("resolution", "1440");
             if (res == "3440" && ProfileLoaded) env["VICTORY_NATIVE_ULTRAWIDE"] = "1";
+            else if (res == "1200" && ProfileLoaded) env["VICTORY_NATIVE_OUTPUT"] = "1920x1200";
             else if (res == "1440" && ProfileLoaded) env["VICTORY_NATIVE_1440P"] = "1";
             string dlss = ProfileLoaded ? s.Get("dlss", "balanced") : "off";
             // Frame generation held off under 30 fps only when the player asks for it.
@@ -1268,7 +1269,7 @@ namespace Foxhound
             options = Settings.Options(card);
             BackColor = Theme.Back;
             Width = width;
-            int y = 0, labelWidth = 130, tagWidth = menu ? 96 : 0;
+            int y = 0, labelWidth = menu ? 130 : 196, tagWidth = menu ? 96 : 0;
             foreach (Opt o in options)
             {
                 Label l = Theme.Label(o.Label, Theme.Body, Theme.Text);
@@ -1895,20 +1896,47 @@ namespace Foxhound
             if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
             if (!invalidStreamline && !store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
             if (Settings.FidelityFxDir(store).Length == 0) FindFidelityFx();
-            panel = new OptionsPanel(store, card, false, w);
-            panel.Location = new Point(x, y);
-            y += panel.Height + 4;
+            // Landscape: the settings lists in a column of their own on the right, so the window fits a
+            // 1366x768 screen whole; the folders, further switches, the help text and Play stay on the left.
+            // Responsive: two columns when the screen's working area (at its scaling) is wide and tall enough
+            // for them, otherwise one column under the folders, which scrolls on a short screen (Scaling.Fit).
+            const int optW = 560, gap = 32;
+            Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
+            float k = Scaling.Dpi / 96f;
+            bool landscape = work.Width >= (int)((x + w + gap + optW + x + 16) * k) && work.Height >= (int)(700 * k);
+            int optX = landscape ? x + w + gap : x;
+            panel = new OptionsPanel(store, card, false, landscape ? optW : w);
+            int rightBottom = 0;
+            if (landscape)
+            {
+                panel.Location = new Point(optX, 22);
+                // The help text under the lists moves to the left column, where there is room for it.
+                panel.Controls.Remove(panel.Hint);
+                panel.Height -= 72;
+                rightBottom = 22 + panel.Height;
+            }
+            else
+            {
+                panel.Location = new Point(x, y);
+                y += panel.Height + 4;
+            }
             Label extraLabel = Theme.Label("Further switches", Theme.Body, Theme.Text);
             extraLabel.Location = new Point(x, y + 4);
             extraBox = new TextBox();
             extraBox.Multiline = true; extraBox.ScrollBars = ScrollBars.Vertical;
             extraBox.BackColor = Theme.Panel; extraBox.ForeColor = Theme.Text; extraBox.BorderStyle = BorderStyle.FixedSingle;
             extraBox.Font = Scaling.Font("Consolas", 9f);
-            extraBox.Location = new Point(x + 130, y); extraBox.Size = new Size(w - 130, 50);
+            extraBox.Location = new Point(x + 130, y); extraBox.Size = new Size(w - 130, landscape ? 110 : 50);
             extraBox.Text = store.Get("extra", "").Replace("\n", "\r\n");
             extraBox.Enter += delegate { panel.Hint.Text = "One NAME=value a line, for example AMBIENT=0.6 (VICTORY_ is put in front). The switches are described in the README and in the code where each is read. They override the lists above."; };
             extraBox.Leave += delegate { store.Set("extra", extraBox.Text.Replace("\r", "")); store.Save(); };
-            y += 60;
+            if (landscape)
+            {
+                y += 118;
+                panel.Hint.Location = new Point(x, y); panel.Hint.Size = new Size(w, 96);
+                y += 100;
+            }
+            else y += 60;
             status = new Label();
             status.Font = Theme.Small; status.ForeColor = Theme.Accent;
             status.Location = new Point(x, y); status.Size = new Size(w, 34);
@@ -1937,7 +1965,8 @@ namespace Foxhound
                 if (Recommended.Ask(this, store, card, false)) { panel.Fill(); status.Text = "The recommended settings are set."; }
             };
             Controls.AddRange(new Control[] { head, sub, recommend, panel, extraLabel, extraBox, status, play, keys, shortcut, logs, quit });
-            ClientSize = new Size(w + 2 * x, y + 62);
+            if (landscape) Controls.Add(panel.Hint);
+            ClientSize = landscape ? new Size(optX + optW + x, Math.Max(y + 62, rightBottom + 22)) : new Size(w + 2 * x, y + 62);
             AcceptButton = play;
             watch.Interval = 40;
             watch.Tick += delegate { Watch(); };
