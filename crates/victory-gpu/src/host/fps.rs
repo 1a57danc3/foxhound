@@ -11,7 +11,9 @@ const EVERY: Duration = Duration::from_millis(500);
 const GLYPH: (u32, u32) = (5, 7);
 const CELL: (u32, u32) = (6, 9);
 const COLUMNS: u32 = 14;
-const LINES: u32 = 2;
+/// The frame rate, the frame rate with generated frames, and the pipelines
+/// being made.
+const LINES: u32 = 3;
 const RIM: u32 = 3;
 const UPLOADS: usize = 4;
 
@@ -33,7 +35,10 @@ const fn glyph(c: u8) -> [u8; 7] {
         b'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
         b'G' => [0b01111, 0b10000, 0b10000, 0b10011, 0b10001, 0b10001, 0b01111],
         b'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        b'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        b'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
         b'N' => [0b10001, 0b11001, 0b11001, 0b10101, 0b10011, 0b10011, 0b10001],
+        b'.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
         b'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
         b'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
         b'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
@@ -41,6 +46,21 @@ const fn glyph(c: u8) -> [u8; 7] {
         b' ' => [0; 7],
         _ => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
     }
+}
+
+/// A frame rate in three columns: one decimal below 1 (`0.3`, not a `0`
+/// that reads as a stopped picture), else whole.
+fn rate(fps: f64) -> String {
+    if fps < 0.95 {
+        format!("{:.1}", fps.max(0.0))
+    } else {
+        format!("{:>3}", fps.round().clamp(0.0, 999.0) as u32)
+    }
+}
+
+/// The pipelines being made, within the line's columns.
+fn making_line(making: u64) -> String {
+    format!("MAKING {:>7}", making.min(9_999_999))
 }
 
 fn size(scale: u32) -> (u32, u32) {
@@ -217,16 +237,17 @@ impl Overlay {
             })
         });
         self.lines.clear();
-        self.lines.push(format!(
-            "NATIVE {:>3} FPS",
-            native_fps.round().clamp(0.0, 999.0) as u32
-        ));
+        self.lines.push(format!("NATIVE {} FPS", rate(native_fps)));
         if let Some(generated_fps) = generated_fps {
-            let shown_fps = native_fps + generated_fps;
-            self.lines.push(format!(
-                "FG {:>3} FPS",
-                shown_fps.round().clamp(0.0, 999.0) as u32
-            ));
+            self.lines.push(format!("FG {} FPS", rate(native_fps + generated_fps)));
+        }
+        // While pipelines are made, a frame rate near 0 says why.
+        #[cfg(windows)]
+        let making = crate::pipeline::making();
+        #[cfg(not(windows))]
+        let making = 0;
+        if making > 0 {
+            self.lines.push(making_line(making));
         }
         self.changed = true;
         self.frames = 0;
@@ -330,8 +351,15 @@ mod tests {
 
     #[test]
     fn fps_overlay_text_fits_its_box_and_uses_supported_glyphs() {
-        for line in ["NATIVE 999 FPS", "FG 999 FPS"] {
-            assert!(line.len() <= COLUMNS as usize);
+        assert_eq!(rate(0.34), "0.3");
+        assert_eq!(rate(0.0), "0.0");
+        assert_eq!(rate(1.2), "  1");
+        assert_eq!(rate(60.4), " 60");
+        assert_eq!(rate(5000.0), "999");
+        let low = format!("NATIVE {} FPS", rate(0.4));
+        let making = making_line(123_456_789);
+        for line in ["NATIVE 999 FPS", "FG 999 FPS", low.as_str(), making.as_str()] {
+            assert!(line.len() <= COLUMNS as usize, "{line}");
             assert!(
                 line.bytes()
                     .all(|c| c == b' ' || !glyph(c).iter().all(|row| *row == 0))

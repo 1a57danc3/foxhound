@@ -49,6 +49,12 @@ fn processes_and_threads(jobs: usize, others: usize, asked: Option<usize>) -> (u
     (processes, jobs.div_ceil(processes))
 }
 
+/// The keys of `early-pipelines.txt`: each line's first field (the runs
+/// write "key run"; older ones the key alone).
+fn early_keys(listed: &str) -> HashSet<&str> {
+    listed.lines().filter_map(|l| l.split_whitespace().next()).collect()
+}
+
 fn folder() -> Result<PathBuf> {
     let cfg = victory_core::Config::load()?;
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
@@ -86,7 +92,7 @@ pub fn run(
     let bad = std::fs::read_to_string(&bad_file).unwrap_or_default();
     let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
-    let early: HashSet<&str> = early.lines().collect();
+    let early = early_keys(&early);
     // Those earlier runs drew with first, the others in no order (by key).
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
@@ -141,19 +147,30 @@ pub fn run(
         let _ = writeln!(lock(&bad_out), "{} {why} fingerprint={fingerprint}", keys[n]);
         lock(&state).2 += 1;
     };
+    // A process that ends before it begins any pipeline (it cannot start: a
+    // DLL, memory) says nothing of the pipelines: tried once more, then the
+    // warm stops rather than blame pipeline after pipeline.
+    let cannot_start = AtomicBool::new(false);
     std::thread::scope(|s| {
         for _ in 0..processes.min(chunks.len()) {
             s.spawn(|| {
                 while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut rest: Vec<usize> = chunk.to_vec();
-                    while !rest.is_empty() {
+                    let mut ended_early = 0;
+                    while !rest.is_empty() && !cannot_start.load(Ordering::Relaxed) {
                         let (made, begun, ended) = child(&rest, threads, each);
                         let Some(why) = ended else { break };
                         rest.retain(|n| !made.contains(n));
+                        if begun.is_empty() && made.is_empty() {
+                            ended_early += 1;
+                            if ended_early >= 2 && !cannot_start.swap(true, Ordering::Relaxed) {
+                                println!("warm processes end before they begin a pipeline ({why}): the warm stops; no pipeline is counted bad");
+                            }
+                            continue;
+                        }
+                        ended_early = 0;
                         if begun.is_empty() {
-                            // (Ended before it began one: the first left, as before.)
-                            let n = rest.remove(0);
-                            bad_one(n, &why);
+                            // Ended between pipelines: none is to blame; the rest again.
                             continue;
                         }
                         // Those it was making: each made again alone, so that only
@@ -310,7 +327,15 @@ fn make(dir: &Path, these: &str, threads: usize) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::processes_and_threads;
+    use super::{early_keys, processes_and_threads};
+
+    /// Lines of "key run" and of a key alone both give the key.
+    #[test]
+    fn early_pipelines_are_keyed_by_the_first_field() {
+        let keys = early_keys("aa11 7\nbb22\n\ncc33 12  \n");
+        assert_eq!(keys.len(), 3);
+        assert!(keys.contains("aa11") && keys.contains("bb22") && keys.contains("cc33"));
+    }
 
     /// At most eight processes, fewer while others of this program run, as many
     /// at once as asked; `VICTORY_WARM_PROCESSES` wins.

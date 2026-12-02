@@ -800,11 +800,13 @@ pub(crate) fn note_drop(this: This) {
     #[cfg(not(feature = "diagnostics"))]
     if !drops_each() {
         let frame = crate::frame::current();
+        // `Some(true)`: a new frame, this drop not counted yet; `Some(false)`:
+        // 256 counted, this one among them; `None`: counted, no flush.
         let flush = LOCAL_DROPS.with(|local| {
             let mut local = local.borrow_mut();
             if local.frame != frame {
                 local.frame = frame;
-                return true;
+                return Some(true);
             }
             match local.counts.iter_mut().find(|(p, _, _)| *p == this as usize) {
                 Some((_, _, n)) => *n += 1,
@@ -814,13 +816,20 @@ pub(crate) fn note_drop(this: This) {
                 }
             }
             local.calls += 1;
-            local.calls >= 256
+            (local.calls >= 256).then_some(false)
         });
-        if flush {
+        if let Some(new_frame) = flush {
             flush_local_drops();
-            // The first drop of a new frame, counted after the flush.
-            let why = drop_reason(this);
-            LOCAL_DROPS.with(|local| local.borrow_mut().counts.push((this as usize, why, 1)));
+            if new_frame {
+                // The first drop of a new frame, counted after the flush
+                // (a flush at 256 has counted this one already).
+                let why = drop_reason(this);
+                LOCAL_DROPS.with(|local| {
+                    let mut local = local.borrow_mut();
+                    local.counts.push((this as usize, why, 1));
+                    local.calls += 1;
+                });
+            }
         }
         return;
     }

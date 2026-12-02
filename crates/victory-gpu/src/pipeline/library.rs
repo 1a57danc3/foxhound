@@ -965,11 +965,14 @@ pub(crate) fn slow(key: &str) -> bool {
 const BAD_FILE: &str = "warm-bad.txt";
 
 /// Whether the pipeline `key` is named in [`BAD_FILE`] under this translator and driver
-/// (`known::fingerprint`, which `victory warm` writes at the end of each line): such a pipeline
-/// is left out of live compilation too, which has no watchdog, so a compiler that hung on it would
-/// hold its worker for good. Lines of another translator or driver, or without a fingerprint,
-/// leave the pipeline to be tried again. Said once with the count; deleting the file tries them
-/// all again. `VICTORY_WARM_BAD_SKIP=0`: none left out. After pull request 412 by kwaadrat.
+/// (`known::fingerprint`, which `victory warm` writes at the end of each line) as one the
+/// compiler hung on, or as ending the warm worker twice: such a pipeline is left out of live
+/// compilation too, which has no watchdog, so a compiler that hung on it would hold its worker
+/// for good. One other failure (a worker ended once, for whatever reason) only makes warm-up skip
+/// it; in play it is made as any other. Lines of another translator or driver, or without a
+/// fingerprint, leave the pipeline to be tried again. Said once with the count; deleting the file
+/// tries them all again. `VICTORY_WARM_BAD_SKIP=0`: none left out. After pull request 412 by
+/// kwaadrat.
 pub(crate) fn bad(key: &str) -> bool {
     static BAD: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
     BAD.get_or_init(|| {
@@ -990,15 +993,19 @@ pub(crate) fn bad(key: &str) -> bool {
 }
 
 /// The keys of `listed` ([`BAD_FILE`]'s lines: key, reason, `fingerprint=<f>` last) written under
-/// `fingerprint`.
+/// `fingerprint` that a compiler hung on (the reason starts `hung`), or that are named twice.
 fn bad_under(listed: &str, fingerprint: &str) -> std::collections::HashSet<String> {
     let mark = format!("fingerprint={fingerprint}");
-    listed
-        .lines()
-        .filter(|l| l.split_whitespace().last() == Some(mark.as_str()))
-        .filter_map(|l| l.split_whitespace().next())
-        .map(str::to_owned)
-        .collect()
+    let mut seen: std::collections::HashMap<&str, (bool, u32)> = std::collections::HashMap::new();
+    for line in listed.lines().filter(|l| l.split_whitespace().last() == Some(mark.as_str())) {
+        let mut words = line.split_whitespace();
+        let Some(key) = words.next() else { continue };
+        let hung = words.next() == Some("hung");
+        let entry = seen.entry(key).or_default();
+        entry.0 |= hung;
+        entry.1 += 1;
+    }
+    seen.into_iter().filter(|(_, (hung, n))| *hung || *n >= 2).map(|(key, _)| key.to_owned()).collect()
 }
 
 #[cfg(test)]
@@ -1016,6 +1023,15 @@ cc33 hung
         assert!(set.contains("aa11"));
         assert!(!set.contains("bb22") && !set.contains("cc33"));
         assert_eq!(set.len(), 1);
+    }
+
+    /// A worker that ended once on a pipeline leaves it to be made in play; twice, it is left out.
+    #[test]
+    fn one_other_failure_does_not_leave_a_pipeline_out() {
+        let once = "dd44 exit code: 0xc0000005 fingerprint=f00d\n";
+        assert!(super::bad_under(once, "f00d").is_empty());
+        let twice = format!("{once}{once}");
+        assert!(super::bad_under(&twice, "f00d").contains("dd44"));
     }
 }
 

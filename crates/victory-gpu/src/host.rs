@@ -12707,7 +12707,12 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | VIctory {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        // One decimal below 1 fps (a 0 reads as a stopped picture), and the
+        // pipelines being made while there are some.
+        let fps_text = if fps < 0.95 { format!("{fps:.1}") } else { format!("{fps:.0}") };
+        let making = crate::pipeline::making();
+        let making = if making > 0 { format!(", making {making} pipelines") } else { String::new() };
+        let text = format!(" | VIctory {fps_text} fps {ms:.1} ms/frame {draws:.0} draws/frame{making}");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
