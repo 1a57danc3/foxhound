@@ -2857,6 +2857,21 @@ fn view_split_margin() -> u32 {
     *MARGIN.get_or_init(|| std::env::var("VICTORY_VIEW_SPLIT_MARGIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1 << 14))
 }
 
+/// `VICTORY_DYNAMIC_WAIT_COUNT=1` (off): how long the recording threads wait
+/// for the dynamic slots' lock ([`HostHeap::dynamic`], one take a table), as
+/// a release-build line: before the slots are handed out in runs per thread
+/// (VIctory-SandBar d0132b24's `VICTORY_DYNAMIC_CHUNK`: 21-26 ms of waits a
+/// frame there with the camera turning), whether we wait there at all. A free
+/// lock is taken without a clock read. Read once.
+fn dynamic_wait_count() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DYNAMIC_WAIT_COUNT").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame-rate line ([`dynamic_wait_count`]): tables asked for,
+/// those that waited for the lock, and the nanoseconds waited.
+pub(crate) static DYNAMIC_WAITS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
 /// Since the start: rises of the line, dynamic slots given to the title (at
 /// once, and when a table gave them back), title views not mirrored while a
 /// table held their slot, and those mirrored when it came free
@@ -3517,7 +3532,7 @@ impl HostHeap {
         let started = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
-        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = if dynamic_wait_count() { self.next_counted() } else { self.next.lock().unwrap_or_else(|e| e.into_inner()) };
         let (next, taken) = &mut *guard;
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
@@ -3630,6 +3645,22 @@ impl HostHeap {
     /// for the heap's life (the adaptive line may give it more, [`HostHeap::count`]).
     pub(crate) fn share(&self) -> u32 {
         self.count
+    }
+
+    /// [`HostHeap::dynamic`]'s lock with [`dynamic_wait_count`]: taken at once
+    /// if free (counted as a table, no clock read), else timed while waited
+    /// for ([`DYNAMIC_WAITS`]).
+    fn next_counted(&self) -> std::sync::MutexGuard<'_, (u32, DynamicSlots)> {
+        use std::sync::atomic::Ordering::Relaxed;
+        DYNAMIC_WAITS[0].fetch_add(1, Relaxed);
+        if let Ok(guard) = self.next.try_lock() {
+            return guard;
+        }
+        let began = std::time::Instant::now();
+        let guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        DYNAMIC_WAITS[1].fetch_add(1, Relaxed);
+        DYNAMIC_WAITS[2].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
+        guard
     }
 
     /// The title slots with a host counterpart now ([`HostHeap::mirrored`]).

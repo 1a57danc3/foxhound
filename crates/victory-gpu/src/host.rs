@@ -12060,6 +12060,15 @@ impl Meter {
                     p[9],
                 );
             }
+            let [tables, waited, ns] =
+                crate::descriptor::host::DYNAMIC_WAITS.each_ref().map(|a| a.swap(0, Ordering::Relaxed) as f64 / frames);
+            if tables > 0.0 {
+                tracing::info!(
+                    "dynamic descriptor slots per frame (VICTORY_DYNAMIC_WAIT_COUNT): {tables:.0} tables asked for, {waited:.0} of them \
+                     waited for the slots' lock, {:.2} ms waited (all recording threads)",
+                    ns / 1e6
+                );
+            }
             let split = crate::descriptor::host::SPLIT_STATS.each_ref().map(|a| a.load(Ordering::Relaxed));
             if split[0] > 0 {
                 tracing::info!(
