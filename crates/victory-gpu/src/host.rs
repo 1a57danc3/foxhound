@@ -12487,7 +12487,8 @@ impl Meter {
                 tracing::info!(
                     "the card's memory by what holds it: {} MB in use of a budget of {} MB; host textures {} MB \
                      ({} MB the title fills, {} MB render targets and twins); free space in texture blocks {} MB; \
-                     tiles {} MB; copies of title buffers and windows {} MB, their before-twins {} MB; \
+                     tiles {} MB; copies of title buffers and windows {} MB (of them tiles of windows the CPU maps {} MB), \
+                     their before-twins {} MB; \
                      {} pipelines made; not counted by the layer {} MB",
                     mb(used),
                     mb(budget),
@@ -12497,6 +12498,7 @@ impl Meter {
                     mb(free_blocks),
                     mb(tiles),
                     mb(card[0]),
+                    mb(crate::shadow::mapped_window_tiles()),
                     mb(card[1]),
                     crate::pipeline::made(),
                     mb(used.saturating_sub(ours))

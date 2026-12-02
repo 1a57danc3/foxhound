@@ -621,6 +621,63 @@ fn window_mapped_most() -> u64 {
     })
 }
 
+/// `VICTORY_WINDOWS_BAR_FROM_BUDGET=1` (off): the room for windows in card
+/// memory the CPU maps is sized from the card's budget as well as from
+/// `VICTORY_WINDOWS_BAR_MB`: at most a quarter of the budget, and at most
+/// what is left of four fifths of it beside everything else of ours in use
+/// on the card. Without it the room is `VICTORY_WINDOWS_BAR_MB` alone and
+/// the budget is weighed only by the window's own length when it is
+/// admitted: tiled windows admitted while the card is still empty take
+/// their tiles later, past the budget (a 6 GB budget at 7.2 GB in use with
+/// 1.5 GB of such tiles). Read once.
+fn bar_from_budget() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_WINDOWS_BAR_FROM_BUDGET").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                "the room for windows in card memory the CPU maps is sized from the card's budget too \
+                 (VICTORY_WINDOWS_BAR_FROM_BUDGET=1): a quarter of it at most, and what is left of four fifths of it"
+            );
+        }
+        on
+    })
+}
+
+/// Since the start: windows in card memory the CPU maps refused because the
+/// room from the budget ([`bar_from_budget`]) was smaller than
+/// `VICTORY_WINDOWS_BAR_MB`'s; the room at the last look (bytes).
+static BAR_BUDGET: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// The room for windows in card memory the CPU maps now: `most`
+/// (`VICTORY_WINDOWS_BAR_MB`), and with [`bar_from_budget`] no more than
+/// [`bar_room_of`] gives for the card's `budget` and what is `used` of it.
+fn window_mapped_room(most: u64, video: Option<[u64; 4]>) -> u64 {
+    if !bar_from_budget() {
+        return most;
+    }
+    let Some([budget, used, ..]) = video else {
+        return most;
+    };
+    let room = bar_room_of(most, budget, used, WINDOW_MAPPED_BYTES.load(Ordering::Relaxed));
+    BAR_BUDGET[1].store(room, Ordering::Relaxed);
+    room
+}
+
+/// [`bar_from_budget`]'s room: `most`, a quarter of `budget`, and four
+/// fifths of `budget` less what is `used` of it by other than such windows
+/// (`windows`: theirs, inside `used`), the least of the three.
+fn bar_room_of(most: u64, budget: u64, used: u64, windows: u64) -> u64 {
+    let others = used.saturating_sub(windows);
+    most.min(budget / 4).min((budget / 10 * 8).saturating_sub(others))
+}
+
+/// The bytes of tiles held by tiled windows in card memory the CPU maps
+/// (inside the card copies of title buffers and windows: for the memory line).
+pub(crate) fn mapped_window_tiles() -> u64 {
+    TILED[1][2].load(Ordering::Relaxed)
+}
+
 /// Bytes alive of windows in card memory the CPU maps: the whole length of
 /// a window made in one piece, and of a tiled one ([`windows_tiled`]) the
 /// tiles it holds, never its length nor the room kept for it
@@ -644,8 +701,13 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     // With tiled windows, the room kept for young ones counts too (none
     // is ever kept without them).
     let kept = if windows_tiled() { MAPPED_RESERVED.load(Ordering::Relaxed) } else { 0 };
-    if WINDOW_MAPPED_BYTES.fetch_add(size, Ordering::Relaxed) + size + kept > most {
+    let room = window_mapped_room(most, host.video_memory());
+    let alive = WINDOW_MAPPED_BYTES.fetch_add(size, Ordering::Relaxed) + size + kept;
+    if alive > room {
         WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
+        if alive <= most {
+            BAR_BUDGET[0].fetch_add(1, Ordering::Relaxed);
+        }
         return None;
     }
     let made = host.mapped_card_buffer(size, true);
@@ -915,10 +977,15 @@ fn window_mapped_tiled(size: u64) -> Result<(ID3D12Resource, Arc<Reserve>), bool
         return Err(false);
     }
     let share = reserve_share(size);
+    let room = window_mapped_room(most, host.video_memory());
     let kept = MAPPED_RESERVED.fetch_add(share, Ordering::Relaxed) + share;
-    if WINDOW_MAPPED_BYTES.load(Ordering::Relaxed) + kept > most {
+    let alive = WINDOW_MAPPED_BYTES.load(Ordering::Relaxed) + kept;
+    if alive > room {
         MAPPED_RESERVED.fetch_sub(share, Ordering::Relaxed);
         RESERVE_STATS[2].fetch_add(1, Ordering::Relaxed);
+        if alive <= most {
+            BAR_BUDGET[0].fetch_add(1, Ordering::Relaxed);
+        }
         return Err(false);
     }
     let Some(buffer) = crate::tilepool::reserved_buffer(size) else {
@@ -962,7 +1029,8 @@ pub(crate) fn tiled_line() -> Option<String> {
     Some(format!(
         "{}; tiled windows: plain {}, mapped {}; room for mapped windows: {} MB of tiles held, {} MB kept for windows younger \
          than {} s, of {} MB (VICTORY_WINDOWS_BAR_MB); kept room given back: {} ({} MB); mapped windows refused: {}; pages whose \
-         tile could not be had: {}; pages given tiles for shader writes: {}; shader-written pages without a tile (writes dropped): {}",
+         tile could not be had: {}; pages given tiles for shader writes: {}; shader-written pages without a tile (writes dropped): {}; \
+         room from the card's budget (VICTORY_WINDOWS_BAR_FROM_BUDGET): {} MB at the last look, windows refused for it {}",
         crate::tilepool::line(),
         kind(0),
         kind(1),
@@ -976,6 +1044,8 @@ pub(crate) fn tiled_line() -> Option<String> {
         get(&TILED_PAGES[0]),
         get(&TILED_PAGES[1]),
         get(&TILED_PAGES[2]),
+        if bar_from_budget() { get(&BAR_BUDGET[1]) >> 20 } else { window_mapped_most() >> 20 },
+        get(&BAR_BUDGET[0]),
     ))
 }
 
@@ -1433,6 +1503,29 @@ fn card_piece_runs_of(start: usize, len: usize, ranges: &[(usize, usize)]) -> Ve
         emit(&mut out, s, total_pieces);
     }
     out
+}
+
+#[cfg(test)]
+mod bar_room_tests {
+    use super::bar_room_of;
+
+    /// The room from the budget: the least of the asked room, a quarter of the budget, and what is
+    /// left of four fifths of it beside the others in use (the windows' own bytes not counted
+    /// twice).
+    #[test]
+    fn bar_room_goes_by_the_budget() {
+        const MB: u64 = 1 << 20;
+        // A 6 GB budget, 4 GB in use of which 1 GB the windows': 4.8 - 3 = 1.8 GB left, a quarter 1.5 GB.
+        assert_eq!(bar_room_of(2048 * MB, 6144 * MB, 4096 * MB, 1024 * MB), 1536 * MB);
+        // The same card fuller: 4.8 GB - 4.5 GB others = 0.3 GB.
+        assert_eq!(bar_room_of(2048 * MB, 6144 * MB, 5632 * MB, 1024 * MB), 6144 * MB / 10 * 8 - 4608 * MB);
+        // Others past four fifths: no room.
+        assert_eq!(bar_room_of(2048 * MB, 6144 * MB, 6000 * MB, 0), 0);
+        // A 12 GB card with room: the asked 3 GB is held to a quarter of 11,229 MB.
+        assert_eq!(bar_room_of(3072 * MB, 11229 * MB, 4000 * MB, 0), 11229 * MB / 4);
+        // Asked less than all: the asked.
+        assert_eq!(bar_room_of(1024 * MB, 11229 * MB, 4000 * MB, 0), 1024 * MB);
+    }
 }
 
 #[cfg(test)]
