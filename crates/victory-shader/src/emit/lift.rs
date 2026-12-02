@@ -10,7 +10,7 @@
 //! ([`super::rayquery_candidates`]) is for. The loads after the loop that read what it wrote are
 //! counted: each must be classified as a committed-hit field before the loop is lifted.
 //!
-//! The order the census set (w5, 64 programs, 397 loops): first B opaque with no such reads
+//! The order the census set: first B opaque with no such reads
 //! ([`Verdict::first_take`]), then B opaque with a few classified reads, then B with candidates,
 //! A last. Whether B's two tests are one for boxes and one for triangles, or two walks, is not in
 //! the structure (the node pointer decides each call's kind); the census's node-kind counts tell,
