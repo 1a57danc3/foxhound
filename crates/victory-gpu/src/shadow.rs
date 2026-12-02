@@ -652,11 +652,11 @@ static BAR_BUDGET: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// The room for windows in card memory the CPU maps now: `most`
 /// (`VICTORY_WINDOWS_BAR_MB`), and with [`bar_from_budget`] no more than
 /// [`bar_room_of`] gives for the card's `budget` and what is `used` of it.
-fn window_mapped_room(most: u64, video: Option<[u64; 4]>) -> u64 {
+fn window_mapped_room(most: u64, video: impl FnOnce() -> Option<[u64; 4]>) -> u64 {
     if !bar_from_budget() {
         return most;
     }
-    let Some([budget, used, ..]) = video else {
+    let Some([budget, used, ..]) = video() else {
         return most;
     };
     let room = bar_room_of(most, budget, used, WINDOW_MAPPED_BYTES.load(Ordering::Relaxed));
@@ -701,7 +701,7 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     // With tiled windows, the room kept for young ones counts too (none
     // is ever kept without them).
     let kept = if windows_tiled() { MAPPED_RESERVED.load(Ordering::Relaxed) } else { 0 };
-    let room = window_mapped_room(most, host.video_memory());
+    let room = window_mapped_room(most, || host.video_memory());
     let alive = WINDOW_MAPPED_BYTES.fetch_add(size, Ordering::Relaxed) + size + kept;
     if alive > room {
         WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
@@ -977,7 +977,7 @@ fn window_mapped_tiled(size: u64) -> Result<(ID3D12Resource, Arc<Reserve>), bool
         return Err(false);
     }
     let share = reserve_share(size);
-    let room = window_mapped_room(most, host.video_memory());
+    let room = window_mapped_room(most, || host.video_memory());
     let kept = MAPPED_RESERVED.fetch_add(share, Ordering::Relaxed) + share;
     let alive = WINDOW_MAPPED_BYTES.load(Ordering::Relaxed) + kept;
     if alive > room {
