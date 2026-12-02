@@ -632,6 +632,14 @@ pub(crate) fn sync_heaps() {
                 // slots are our per-draw tables there: not mirrored, cut
                 // above without a word): counted for VICTORY_TEXTURE_AGES.
                 let first_slot = (from - start as usize) as u64 / step;
+                // Any written record past the share, pages that straddle it
+                // too: counted always (they read our per-draw tables or the
+                // null slot, not the title's view).
+                let end_slot = ((to - start as usize) as u64).div_ceil(step);
+                let past_from = first_slot.max(u64::from(mirrored_count));
+                if end_slot > past_from {
+                    host::title_slots_past_share(end_slot - past_from, end_slot - 1, mirrored_count);
+                }
                 if first_slot >= u64::from(mirrored_count) {
                     let past = ((to - start as usize) as u64).div_ceil(step) - first_slot;
                     host::texture_slots_past_share(past, ((to - start as usize) as u64).div_ceil(step).saturating_sub(1));

@@ -6917,6 +6917,34 @@ mod ages {
     }
 }
 
+/// Since the last frame-rate line: title view slots in written pages past
+/// the host heap's share; since the start: the highest of them, and the
+/// share. Always counted ([`title_slots_past_share`]).
+pub(crate) static PAST_SHARE: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// The heap sync found `n` written title view slots (records in written
+/// pages, so at most this many changed) at or past the host heap's share
+/// `share`, the highest `highest`. A shader that reads one reads what the
+/// host heap holds there: our per-draw tables (`dynamic_slots`) up to the
+/// heap's end, the null slot past it, not the title's view: wrong or empty
+/// textures. Counted for the memory line and said once with the first
+/// slot. Log only.
+pub(crate) fn title_slots_past_share(n: u64, highest: u64, share: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    PAST_SHARE[0].fetch_add(n, Relaxed);
+    PAST_SHARE[1].fetch_max(highest, Relaxed);
+    PAST_SHARE[2].store(u64::from(share), Relaxed);
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::warn!(
+            highest,
+            share,
+            "the title wrote view slots past the host heap's share: shaders that read them get our per-draw tables or the null slot \
+             (VICTORY_DYNAMIC_SLOTS sets how many slots our tables take)"
+        )
+    });
+}
+
 /// `n` title view slots written wholly past the host heap's share, the
 /// highest `highest` ([`ages`]).
 pub(crate) fn texture_slots_past_share(n: u64, highest: u64) {

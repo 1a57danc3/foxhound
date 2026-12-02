@@ -11986,6 +11986,16 @@ impl Meter {
                     p[9],
                 );
             }
+            let past = crate::descriptor::host::PAST_SHARE[0].swap(0, Ordering::Relaxed);
+            if past > 0 {
+                tracing::info!(
+                    "title view slots in written pages past the host heap's share per frame: {:.0}; the highest since the start {} \
+                     of a share of {} (they read our per-draw tables or the null slot)",
+                    past as f64 / frames,
+                    crate::descriptor::host::PAST_SHARE[1].load(Ordering::Relaxed),
+                    crate::descriptor::host::PAST_SHARE[2].load(Ordering::Relaxed),
+                );
+            }
             let [through, left, filled, short] =
                 [0, 1, 2, 3].map(|i| crate::texture::UNLOCKED[i].swap(0, Ordering::Relaxed) as f64 / frames);
             if through + left + filled > 0.0 {
