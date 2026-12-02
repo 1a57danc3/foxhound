@@ -574,14 +574,18 @@ fn twin_texture(
             crate::host::name(&texture, || {
                 format!("depth plane twin {}x{} f{}", d.width, d.height, d.format)
             });
-            std::sync::Arc::new(HostTexture::new(texture, UNORDERED_ACCESS))
+            let plane = HostTexture::new(texture, UNORDERED_ACCESS);
+            plane.counted_as(3);
+            std::sync::Arc::new(plane)
         })
     } else {
         None
     };
     TWINS[0].fetch_add(1, Relaxed);
+    let colour = HostTexture::new(texture, UNORDERED_ACCESS);
+    colour.counted_as(3);
     Some(std::sync::Arc::new(Twin {
-        colour: std::sync::Arc::new(HostTexture::new(texture, UNORDERED_ACCESS)),
+        colour: std::sync::Arc::new(colour),
         behind: std::sync::atomic::AtomicU32::new(0),
         through,
         plane,
@@ -1361,6 +1365,8 @@ pub(crate) struct HostTexture {
     /// The texture's flags (asked once: the runtime takes 100 ns to say, and
     /// every texture of every draw is asked about).
     flags: u32,
+    /// Its kind in [`CENSUS`] plus one (0: not counted there).
+    census: std::sync::atomic::AtomicU8,
 }
 
 /// What a host copy was filled with last: the first level of it and the
@@ -2325,6 +2331,9 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             HELD[3].fetch_add(footprint(&r.desc).map_or(0, |f| f.size), Relaxed);
         }
         host.filled = fills(&r.desc);
+        if !host.filled {
+            host.counted_as(census_kind(host.flags));
+        }
         if host.filled {
             KINDS[0].fetch_add(1, Relaxed);
             KINDS[1].fetch_add(host.bytes, Relaxed);
@@ -3540,6 +3549,53 @@ pub(crate) fn census() -> [u64; 10] {
     count
 }
 
+/// The host textures the title does not fill (the memory line's "render
+/// targets and twins"), alive, for the memory line once a minute: by kind
+/// (render targets, depth, unordered access, our colour and depth-plane
+/// twins, other) and by size (under 4 MB, 4 to 16, 16 to 64, 64 MB and
+/// more), each a count and bytes. Log only: says what of that share could go.
+#[cfg(windows)]
+pub(crate) static CENSUS: [[std::sync::atomic::AtomicU64; 2]; 9] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 2] }; 9];
+
+/// [`CENSUS`]' kinds.
+#[cfg(windows)]
+pub(crate) const CENSUS_KINDS: [&str; 5] = ["render targets", "depth", "unordered access", "twins", "other"];
+
+/// The kind of a host texture the title does not fill, by its flags.
+#[cfg(windows)]
+fn census_kind(flags: u32) -> u8 {
+    if flags & 2 != 0 {
+        1
+    } else if flags & 1 != 0 {
+        0
+    } else if flags & 4 != 0 {
+        2
+    } else {
+        4
+    }
+}
+
+/// Adds (or takes off) a texture of `bytes` of kind `kind` to [`CENSUS`].
+#[cfg(windows)]
+fn census(kind: u8, bytes: u64, add: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let size = match bytes >> 20 {
+        0..4 => 5,
+        4..16 => 6,
+        16..64 => 7,
+        _ => 8,
+    };
+    for row in [kind as usize, size] {
+        if add {
+            CENSUS[row][0].fetch_add(1, Relaxed);
+            CENSUS[row][1].fetch_add(bytes, Relaxed);
+        } else {
+            CENSUS[row][0].fetch_sub(1, Relaxed);
+            CENSUS[row][1].fetch_sub(bytes, Relaxed);
+        }
+    }
+}
+
 /// Host textures alive (the title's and the twins) and the bytes the host
 /// gives them, for the memory line.
 #[cfg(windows)]
@@ -3561,6 +3617,13 @@ fn host_bytes(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) ->
 
 #[cfg(windows)]
 impl HostTexture {
+    /// Counted in [`CENSUS`] as kind `kind` (once).
+    fn counted_as(&self, kind: u8) {
+        if self.census.compare_exchange(0, kind + 1, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
+            census(kind, self.bytes, true);
+        }
+    }
+
     pub(crate) fn flags(&self) -> u32 {
         self.flags
     }
@@ -3584,6 +3647,7 @@ impl HostTexture {
             holds: Default::default(),
             ahead: crate::texture::ahead::fresh(),
             flags,
+            census: Default::default(),
         }
     }
 
@@ -3609,6 +3673,7 @@ impl HostTexture {
             holds: Default::default(),
             ahead: crate::texture::ahead::fresh(),
             flags,
+            census: Default::default(),
         }
     }
 }
@@ -3619,6 +3684,10 @@ impl Drop for HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         HOST_TEXTURES[0].fetch_sub(1, Relaxed);
         HOST_TEXTURES[1].fetch_sub(self.bytes, Relaxed);
+        let kind = self.census.load(Relaxed);
+        if kind != 0 {
+            census(kind - 1, self.bytes, false);
+        }
         if self.filled {
             KINDS[0].fetch_sub(1, Relaxed);
             KINDS[1].fetch_sub(self.bytes, Relaxed);

@@ -12432,6 +12432,20 @@ impl Meter {
                     crate::pipeline::made(),
                     mb(used.saturating_sub(ours))
                 );
+                // What the "render targets and twins" share holds, by kind and size (log only).
+                {
+                    let c = crate::resource::CENSUS.each_ref().map(|r| [r[0].load(Ordering::Relaxed), r[1].load(Ordering::Relaxed)]);
+                    let kinds: Vec<String> = crate::resource::CENSUS_KINDS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| format!("{name} {} ({} MB)", c[i][0], mb(c[i][1])))
+                        .collect();
+                    tracing::info!(
+                        "host textures the title does not fill, by kind: {}; by size: under 4 MB {} ({} MB), 4 to 16 MB {} ({} MB),                          16 to 64 MB {} ({} MB), 64 MB and more {} ({} MB)",
+                        kinds.join(", "),
+                        c[5][0], mb(c[5][1]), c[6][0], mb(c[6][1]), c[7][0], mb(c[7][1]), c[8][0], mb(c[8][1]),
+                    );
+                }
                 // The PC's memory beside it: PCs of 32 GB sat at their limit (#222, #159, #111)
                 // and no release line said what of the process's memory is the layer's.
                 // What is left over is the title's own memory, the driver's and the
