@@ -2,6 +2,7 @@
 //! picture (`%LOCALAPPDATA%\foxhound\marks\mark-<n>-f<frame>.png`, half size) and the log says
 //! "MARK <n>" at that moment, so the lines around it tell what was happening. For test drives:
 //! the player presses it at anything that looks wrong. F3 stays the statistics panel.
+//! `VICTORY_MARK_KEY=0` turns the key off (for a keyboard mapping that wants F8).
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -17,6 +18,10 @@ static MARKS: AtomicU64 = AtomicU64::new(0);
 
 /// F8 went down since the last call, with one of our windows in front.
 pub(super) fn pressed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_MARK_KEY").is_none_or(|v| v != "0")) {
+        return false;
+    }
     static DOWN: AtomicBool = AtomicBool::new(false);
     // SAFETY: a plain query.
     let down = unsafe { GetAsyncKeyState(i32::from(VK_F8)) } < 0;
@@ -156,9 +161,7 @@ fn save(path: &std::path::Path, buffer: &ID3D12Resource, footprint: &D3D12_PLACE
 
 /// A PNG of rows of 8-bit RGB, each behind its filter byte.
 fn png(w: u32, h: u32, raw: &[u8]) -> Vec<u8> {
-    let mut png = b"PNG
-
-".to_vec();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut header = Vec::new();
     header.extend(w.to_be_bytes());
     header.extend(h.to_be_bytes());
@@ -192,9 +195,7 @@ mod tests {
     #[test]
     fn a_tiny_png_is_well_formed() {
         let png = super::png(1, 1, &[0, 10, 20, 30]);
-        assert_eq!(&png[..8], b"PNG
-
-");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&png[8..16], &[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
         assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
     }
