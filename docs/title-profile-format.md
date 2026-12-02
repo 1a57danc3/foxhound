@@ -98,13 +98,19 @@ A patch's `replace` is a template. Each value is written little-endian, and only
 |---|---|---|
 | `rate` | u32 | the frame rate the program is given (`VICTORY_FRAME_INTERVAL_MS`, `VICTORY_TITLE_FPS`); 0 for no limit |
 | `sim_rate` | u32 | the rate its shortest timer step is made of: `rate`, or 1000 for no limit |
-| `output_width`, `output_height` | u32 | the display mode of a native output |
-| `scanout_bytes` | u32 | the scanout reservation for that mode (two tiled RGBA8 surfaces, rounded to 2 MiB) |
+| `output_width`, `output_height` | u32 | the display mode of a native output; in `interface_canvas`, the output's size |
+| `scanout_bytes` | u32 | the scanout reservation for that mode (two tiled RGBA8 surfaces, rounded to 2 MiB); with `interface_canvas`, two of the output and two of the 3840x2160 canvas |
 | `scene_scale` | f32 | the scene's scale of the output |
 | `upscaler_mode` | u8 | the FidelityFX quality mode (0 native AA to 4 ultra performance) |
 | `upscaler_scale` | f32 | that mode's scale |
 
-The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`VICTORY_NATIVE_1440P`, `VICTORY_NATIVE_ULTRAWIDE`, `VICTORY_RENDER_1080P`), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `VICTORY_FSR_PATH`), and `frame_rate` for a frame rate. A group is applied all or nothing. Every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group, not the profile. A width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once.
+The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`VICTORY_NATIVE_1440P`, `VICTORY_NATIVE_ULTRAWIDE`, `VICTORY_RENDER_1080P`), with `interface_canvas` beside them for a 16:9 output smaller than 3840x2160 (see below), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `VICTORY_FSR_PATH`), and `frame_rate` for a frame rate. A group is applied all or nothing. Every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group, not the profile. A width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once.
+
+### The interface canvas
+
+A program made for the console lays its interface out on the console's 3840x2160 display mode. Given a smaller output as its display mode, it lays the interface out at that size, so the interface is larger than on the console, and menus can run past the screen. The `interface_canvas` group keeps the canvas: its sites have the program lay the interface out on 3840x2160 and scale it to the output, whose size the group's `output_width` and `output_height` give. With it, `native_output` is written with the canvas as the display mode, and its `scanout_bytes` holds the canvas's surfaces beside the output's. The display mode reported to the program is then the canvas too.
+
+The engine uses the group for a 16:9 output smaller than the canvas (2560x1440), when the profile has it and its stock bytes are there. Without the group, the interface is laid out at the output's size, as before, and the run says so once. `VICTORY_INTERFACE_CANVAS=0` asks for that layout with a profile that has the group. Wider outputs (3440x1440, 1920x1200) keep their own layout. An engine that does not know the group leaves it unused, so a profile with it still serves such an engine.
 
 A group writes every one of its sites each time it is applied, whatever the values. For some values a site's result can equal what the program already holds there, or a site can redirect a load to a literal holding the same value the stock constant holds. The engine does not skip such sites, because a rule that skips sites for particular values would be logic about one program. The program behaves the same, but its image is not byte for byte what code that skipped those writes made. Where this applies, profiles are checked against such code by behaviour, not by bytes alone.
 

@@ -609,6 +609,8 @@ namespace Foxhound
         public bool Output { get { return Has("native_output") && Has("scene_scale"); } }
         public bool Upscaler { get { return Has("upscaler_path") && Has("scene_scale"); } }
         public bool FrameRate { get { return Has("frame_rate"); } }
+        // At 1440p the game's HUD and menus keep the console's 4K layout, scaled to the picture (newer profiles).
+        public bool Canvas { get { return Has("interface_canvas"); } }
 
         public static ProfileStatus Parse(string answer)
         {
@@ -691,7 +693,7 @@ namespace Foxhound
                 new Opt("Picture", "resolution", "Resolution", false, "1440",
                     new string[] { "1080", "1440", "3440", "4k" },
                     new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "3440x1440 ultrawide: Series X profile", "4K: Series X profile (the game's own output)" },
-                    "The console the game is told it runs on, and the size of its picture. Series S: the game's own low-resolution scene, the lightest on the card's memory; for cards under 12 GB. 1440p on the Series X profile is the tested choice. 1440p and 3440x1440 need the title profile: without it the Series X profile runs at the game's own 4K output, with no upscaling, which is heavier. 3440x1440 is for one 3440x1440 display, with DLSS on. 4K is the Series X profile's own output (its scene stays 1440p unless DLSS or FSR sets it)."),
+                    "The console the game is told it runs on, and the size of its picture. Series S: the game's own low-resolution scene, the lightest on the card's memory; for cards under 12 GB. 1440p on the Series X profile is the tested choice. 1440p and 3440x1440 need the title profile: without it the Series X profile runs at the game's own 4K output, with no upscaling, which is heavier. At 1440p the HUD and menus keep their console size (also on a 1080p monitor, where the picture is scaled down) with the profile handed out with this version; an older profile draws them larger. 3440x1440 is for one 3440x1440 display, with DLSS on. 4K is the Series X profile's own output (its scene stays 1440p unless DLSS or FSR sets it)."),
                 new Opt("Picture", "display", "Display", false, "fullscreen",
                     new string[] { "fullscreen", "borderless", "windowed" },
                     new string[] { "Fullscreen (black bars as needed)", "Borderless window", "Window with a title bar (shows fps)" },
@@ -840,7 +842,7 @@ namespace Foxhound
             "VICTORY_MESH_ONE_DIM",
             "VICTORY_HID_PADS", "VICTORY_FRAMEGEN_RESERVE_MB", "VICTORY_PANEL", "VICTORY_MEMORY_MAP", "VICTORY_DLSS_SHED",
             "VICTORY_SPARE_WARM_MB", "VICTORY_LOW_SPARE_MB", "VICTORY_TITLE_SPARE_MB",
-            "VICTORY_NEUTRAL_PENDING",
+            "VICTORY_NEUTRAL_PENDING", "VICTORY_FPS_SCALE", "VICTORY_INTERFACE_CANVAS",
             "VICTORY_AMBIENT_FILTER",
             "VICTORY_FSR_UPSCALE", "VICTORY_FSR_SHARPNESS", "VICTORY_FSR_VERSION", "VICTORY_FSR_FRAMEGEN_VERSION", "VICTORY_FRAMEGEN_MIN_FPS",
             "VICTORY_DSTORAGE_LOG", "VICTORY_DSTORAGE_LOG_MEM_KB", "VICTORY_DSTORAGE_TRACE", "VICTORY_DSTORAGE_WORKERS", "VICTORY_DSTORAGE_PRIORITY",
@@ -2902,6 +2904,8 @@ namespace Foxhound
                 if (p.ExeDiffers) notes.Add("Made for another copy of the game's .exe: its 1440p, DLSS/FSR and frame-rate patches are off; its shader fixes are used.");
                 if (p.Tables.StartsWith("missing:")) notes.Add("Its table file " + p.Tables.Substring(8) + " is missing: put it beside the profile.");
                 if (p.Bcpack == "missing") notes.Add("No bcpack-tables.bin: BCPack textures show flat grey. Put it beside the profile.");
+                if (p.Output && !p.Canvas && store.Get("resolution", "1440") == "1440")
+                    notes.Add("An older profile: at 1440p it draws the HUD and menus larger than the console does. The profile handed out with this version keeps their size.");
                 if (p.Others.Length > 0) notes.Add(p.Others.Length + " other cop" + (p.Others.Length == 1 ? "y was" : "ies were") + " found and not used: " + string.Join("; ", p.Others) + ".");
                 bool trouble = notes.Count > 0;
                 notes.Add("From " + p.Folder + ".");

@@ -70,8 +70,25 @@ fn size(scale: u32) -> (u32, u32) {
     )
 }
 
+/// The overlay's scale for a back buffer `height` tall: `VICTORY_FPS_SCALE`
+/// (1 to 4) when set, else [`scale_for`].
 fn scale(height: u32) -> u32 {
-    (height / 540).max(1)
+    static ASKED: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    ASKED
+        .get_or_init(|| scale_asked(std::env::var("VICTORY_FPS_SCALE").ok().as_deref()))
+        .unwrap_or_else(|| scale_for(height))
+}
+
+/// One up to 1440p, two from 2160p: at two, the two stacked lines at 1080p
+/// and 1440p covered the game's own status bar in the same corner (issue
+/// #493; the change as PR #512 proposed it, by kwaadrat).
+fn scale_for(height: u32) -> u32 {
+    (height / 1080).max(1)
+}
+
+/// `VICTORY_FPS_SCALE`'s value, 1 to 4 (a number outside is brought in).
+fn scale_asked(value: Option<&str>) -> Option<u32> {
+    value?.trim().parse::<u32>().ok().map(|s| s.clamp(1, 4))
 }
 
 fn colours(format: DXGI_FORMAT) -> Option<[&'static [u8]; 2]> {
@@ -368,6 +385,13 @@ mod tests {
         }
         let lines = ["NATIVE 999 FPS".to_owned(), "FG 999 FPS".to_owned()];
         let (width, height) = size(1);
+        // Small beside the game's own corner up to 1440p.
+        assert_eq!([720, 1080, 1440, 2160, 4320].map(scale_for), [1, 1, 1, 2, 4]);
+        assert_eq!(scale_asked(Some(" 3 ")), Some(3));
+        assert_eq!(scale_asked(Some("0")), Some(1));
+        assert_eq!(scale_asked(Some("9")), Some(4));
+        assert_eq!(scale_asked(Some("big")), None);
+        assert_eq!(scale_asked(None), None);
         assert_eq!(
             painted(
                 &lines,

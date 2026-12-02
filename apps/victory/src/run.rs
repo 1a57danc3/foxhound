@@ -102,6 +102,12 @@ pub(crate) fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
     }
 }
 
+/// Groups with their values, as the patch-group calls take them.
+#[cfg(windows)]
+fn group_refs<'a>(all: &'a [(&'static str, victory_profile::Values)]) -> Vec<(&'static str, &'a victory_profile::Values)> {
+    all.iter().map(|(g, v)| (*g, v)).collect()
+}
+
 #[cfg(windows)]
 pub fn run(
     exe: &Path,
@@ -261,16 +267,53 @@ pub fn run(
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
         }
         let (w, h, render_scale) = display::scene_for(width, height, render_1080p && upscaler.is_none() && !wide_or_named);
+        // A 16:9 output smaller than the console's 4K mode keeps the interface's 4K canvas
+        // when the profile has the `interface_canvas` group: the display mode stays the
+        // canvas (`native_output` written with its size), the scanout reservation holds the
+        // canvas's surfaces beside the output's, and the program scales its interface to the
+        // output. Without it the interface is laid out at the output's size, larger than on
+        // the console (players' reports of a HUD too large at 1440p, and on 1080p monitors
+        // showing the 1440p output). `VICTORY_INTERFACE_CANVAS=0` asks for that layout.
+        let interface = victory_profile::Values::default().u32("output_width", width).u32("output_height", height);
+        let canvas = display::keeps_canvas(width, height)
+            && match std::env::var("VICTORY_INTERFACE_CANVAS").as_deref() {
+                Ok("0") => {
+                    println!("interface      laid out at the output's size (VICTORY_INTERFACE_CANVAS=0)");
+                    false
+                }
+                _ if !p.has_group("interface_canvas") => {
+                    println!("interface      laid out at the output's size, larger than on the console: the title profile has no interface_canvas group (a newer profile keeps the 4K canvas)");
+                    false
+                }
+                _ => match victory_loader::patch_groups::plan_prepared(p, &[("interface_canvas", &interface)], &prepared) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        println!("interface      laid out at the output's size: the 4K canvas was not patched in: {:#}", refused(e));
+                        false
+                    }
+                },
+            };
+        let (mode_width, mode_height) = if canvas { display::CANVAS } else { (width, height) };
         let output = victory_profile::Values::default()
-            .u32("output_width", width)
-            .u32("output_height", height)
-            .u32("scanout_bytes", display::scanout_bytes(width, height)?);
-        // With the upscaler route, all three groups at the mode's scale; if
+            .u32("output_width", mode_width)
+            .u32("output_height", mode_height)
+            .u32("scanout_bytes", if canvas { display::canvas_scanout_bytes(width, height)? } else { display::scanout_bytes(width, height)? });
+        // The output's groups, then `rest`.
+        let groups = |rest: &[(&'static str, &victory_profile::Values)]| -> Vec<(&'static str, victory_profile::Values)> {
+            let mut all = vec![("native_output", output.clone())];
+            if canvas {
+                all.push(("interface_canvas", interface.clone()));
+            }
+            all.extend(rest.iter().map(|&(g, v)| (g, v.clone())));
+            all
+        };
+        let canvas_tag = if canvas { "-canvas" } else { "" };
+        // With the upscaler route, all its groups at the mode's scale; if
         // that cannot be, the output alone at its scene's scale.
         let with_route = upscaler.map(|mode| {
             let (up, scale) = (upscaler_values(mode), scale_values(mode.scale()));
             let planned = match upscaler_route {
-                Some(_) => victory_loader::patch_groups::plan_prepared(p, &[("native_output", &output), ("upscaler_path", &up), ("scene_scale", &scale)], &prepared)
+                Some(_) => victory_loader::patch_groups::plan_prepared(p, &group_refs(&groups(&[("upscaler_path", &up), ("scene_scale", &scale)])), &prepared)
                     .map_err(|e| e.to_string()),
                 None => Err(no_route.to_string()),
             };
@@ -288,21 +331,21 @@ pub fn run(
                     None if ultrawide => "ultrawide".to_string(),
                     None => "1440p".to_string(),
                 };
-                Some(cfg.cache_subdir(&format!("images/native-{profile}-upscaler-{}-sdr", mode.name()))?)
+                Some(cfg.cache_subdir(&format!("images/native-{profile}{canvas_tag}-upscaler-{}-sdr", mode.name()))?)
             }
             other => {
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e}");
                 }
                 let scale = scale_values(render_scale);
-                match victory_loader::patch_groups::apply_prepared(p, &[("native_output", &output), ("scene_scale", &scale)], &mut prepared) {
+                match victory_loader::patch_groups::apply_prepared(p, &group_refs(&groups(&[("scene_scale", &scale)])), &mut prepared) {
                     Ok(_) => {
                         println!("display        {width}x{height} SDR, scene {w}x{h}");
                         let sub = match named {
                             Some((nw, nh)) => format!("images/native-{nw}x{nh}-sdr"),
                             None if ultrawide => "images/native-ultrawide-sdr".to_string(),
-                            None if render_1080p => "images/1080p-to-1440p-sdr".to_string(),
-                            None => "images/native-1440p-sdr".to_string(),
+                            None if render_1080p => format!("images/1080p-to-1440p{canvas_tag}-sdr"),
+                            None => format!("images/native-1440p{canvas_tag}-sdr"),
                         };
                         Some(cfg.cache_subdir(&sub)?)
                     }
@@ -315,12 +358,21 @@ pub fn run(
         };
         match images {
             Some(images) => {
+                if canvas {
+                    println!("interface      on the console's {}x{} canvas, scaled by the program to the {width}x{height} output", display::CANVAS.0, display::CANVAS.1);
+                }
                 // SAFETY: nothing else runs yet; the title and the display
-                // mode list read these later.
+                // mode list read these later. The mode reported is the one
+                // written: the canvas's when the interface keeps it.
                 unsafe {
-                    std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{height}"));
+                    std::env::set_var("VICTORY_DISPLAY_MODE", format!("{mode_width}x{mode_height}"));
                     std::env::set_var("VICTORY_OUTPUT_SIZE", format!("{width}x{height}"));
                     std::env::set_var("VICTORY_NATIVE_1440P", "1");
+                    if canvas {
+                        std::env::set_var("VICTORY_INTERFACE_CANVAS", "1");
+                    } else if std::env::var("VICTORY_INTERFACE_CANVAS").as_deref() == Ok("1") {
+                        std::env::remove_var("VICTORY_INTERFACE_CANVAS");
+                    }
                 }
                 images
             }

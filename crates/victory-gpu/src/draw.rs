@@ -6027,10 +6027,16 @@ impl State {
     /// 3840x2160 canvas; for that draw the viewport is the canvas, so that
     /// the projection lands on the output target. The scissor and target
     /// stay at the output size. From DexNom's fork
-    /// (`State::native_frontend_viewport`, GPL-3.0-or-later).
+    /// (`State::native_frontend_viewport`, GPL-3.0-or-later). Not while the
+    /// interface keeps its 4K canvas (`VICTORY_INTERFACE_CANVAS=1`, set by the
+    /// runner when it patches the image for it): the program then lays its
+    /// interface out on the canvas and scales it to the output itself, and a
+    /// 4K viewport here would draw the composite past the output's scissor.
     fn native_frontend_viewport(&self) -> Option<D3D12_VIEWPORT> {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ENABLED.get_or_init(|| std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1"))
+        if !*ENABLED.get_or_init(|| {
+            std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1") && std::env::var("VICTORY_INTERFACE_CANVAS").as_deref() != Ok("1")
+        })
             || self.depth != 0
         {
             return None;
