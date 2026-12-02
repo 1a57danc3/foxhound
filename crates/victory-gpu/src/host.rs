@@ -812,9 +812,10 @@ fn submitting(phase: u64, lists: usize) {
 }
 
 /// Since the last frame-rate line: lists of sends up to copies in the
-/// card's memory recorded, the copies they served, and the microseconds of
-/// recording them and handing them to the queue (log only).
-static SEND_RECORDING: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// card's memory recorded, the copies they served, the microseconds of all
+/// of it (reset, recording, close, handing to the queue), and of those the
+/// microseconds from the list's close on (log only).
+static SEND_RECORDING: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 #[cfg(debug_assertions)]
 thread_local! {
@@ -6122,9 +6123,11 @@ impl Host {
                             }
                         }
                     }
+                    let closing = std::time::Instant::now();
                     prof::own_end(list);
                     list.Close()?;
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+                    SEND_RECORDING[3].fetch_add(closing.elapsed().as_micros() as u64, Ordering::Relaxed);
                     Ok(())
                 })()
             };
@@ -12023,12 +12026,14 @@ impl Meter {
                     paths[2][0], mb(paths[2][1]), mb(paths[2][2]), paths[2][3] / 1000.0,
                 );
             }
-            let [lists, copies, us] = SEND_RECORDING.each_ref().map(|a| a.swap(0, Ordering::Relaxed) as f64 / frames);
+            let [lists, copies, us, closing] = SEND_RECORDING.each_ref().map(|a| a.swap(0, Ordering::Relaxed) as f64 / frames);
             if lists > 0.0 {
                 tracing::info!(
                     "lists of sends up to copies in the card's memory per frame: {lists:.1}, for {copies:.0} copies, {:.2} ms of the \
-                     submitting thread recording and handing them to the queue",
-                    us / 1000.0
+                     submitting thread: {:.2} ms recording, {:.2} ms closing and handing them to the queue",
+                    us / 1000.0,
+                    (us - closing).max(0.0) / 1000.0,
+                    closing / 1000.0
                 );
             }
             let past = crate::descriptor::host::PAST_SHARE[0].swap(0, Ordering::Relaxed);
