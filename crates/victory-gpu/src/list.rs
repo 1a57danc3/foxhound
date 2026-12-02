@@ -1639,7 +1639,13 @@ pub(super) extern "system" fn query_begin(this: This, heap: This, kind: u32, ind
         && crate::query::occlusion::enabled()
         && let Some(list) = host_list(this)
     {
-        list.queries.lock().unwrap_or_else(|e| e.into_inner()).begin(&list.list, heap, kind, index);
+        // (A title list is a direct host list, which occlusion queries need.)
+        // SAFETY: a type query on an open list.
+        debug_assert!(unsafe { list.list.GetType() } == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT);
+        let native = list.queries.lock().unwrap_or_else(|e| e.into_inner()).begin(&list.list, heap, kind, index);
+        if let Some(native) = native {
+            list.keep(&native);
+        }
     }
     #[cfg(not(windows))]
     let _ = (this, heap, index);

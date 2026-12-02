@@ -30,9 +30,6 @@ pub(crate) struct Desc {
 struct Heap {
     object: Object,
     desc: Desc,
-    /// The host heap its occlusion queries run in, made at the first one (`VICTORY_QUERIES=1`).
-    #[cfg(windows)]
-    native: std::sync::OnceLock<Option<windows::Win32::Graphics::Direct3D12::ID3D12QueryHeap>>,
 }
 
 /// Device method.
@@ -50,10 +47,16 @@ pub(crate) extern "system" fn create(
     let heap = Box::new(Heap {
         object: Object::new(&FUNCTIONS),
         desc,
-        #[cfg(windows)]
-        native: std::sync::OnceLock::new(),
     });
-    object::hand_out(QUERY_HEAP, heap, iid, &HEAP_IIDS, out)
+    let made = object::hand_out(QUERY_HEAP, heap, iid, &HEAP_IIDS, out);
+    // Its description by address, for occlusion queries recorded now and translated later
+    // (thin lists): they never look into the title's object then.
+    #[cfg(windows)]
+    if made == object::S_OK && desc.kind == 0 {
+        // SAFETY: `out` was just written with the heap.
+        occlusion::made(unsafe { *out }, desc.count);
+    }
+    made
 }
 
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
@@ -65,7 +68,12 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
     )
 }
 extern "system" fn release(this: This) -> u32 {
-    object::release_boxed::<Heap>(this)
+    let left = object::release_boxed::<Heap>(this);
+    #[cfg(windows)]
+    if left == 0 {
+        occlusion::gone(this);
+    }
+    left
 }
 
 /// IUnknown 3, object 4, device child 1.
@@ -87,7 +95,6 @@ static FUNCTIONS: Table<24> = {
 /// never a value left from an earlier frame (nothing is kept between lists).
 #[cfg(windows)]
 pub(crate) mod occlusion {
-    use super::Heap;
     use crate::object::This;
     use std::collections::HashMap;
     use std::sync::OnceLock;
@@ -190,24 +197,42 @@ pub(crate) mod occlusion {
         );
     }
 
-    /// The title heap behind `heap` if it is an occlusion heap holding `index`, and its host heap.
+    /// The title's occlusion heaps by address: their query count and, from their first query, the
+    /// host heap. A query is recorded with the title heap's address only and translated later
+    /// (thin lists), when the title may have let the heap go: nothing then looks into the title's
+    /// object. An address used again for a new heap names the new one; begin, end and resolve of
+    /// one list name the same, so an answer is still that list's own measurement. The lists that
+    /// used a host heap keep it alive ([`crate::host::HostList::keep`]).
+    static HEAPS: std::sync::Mutex<Option<HashMap<usize, (u32, Option<ID3D12QueryHeap>)>>> = std::sync::Mutex::new(None);
+
+    /// A title occlusion heap of `count` queries was made at `heap`.
+    pub(crate) fn made(heap: This, count: u32) {
+        HEAPS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(heap as usize, (count, None));
+    }
+
+    /// The title heap at `heap` was let go.
+    pub(crate) fn gone(heap: This) {
+        if let Some(map) = HEAPS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            map.remove(&(heap as usize));
+        }
+    }
+
+    /// The host heap for the title occlusion heap at `heap`, if it holds `index`.
     fn native(heap: This, index: u32) -> Option<ID3D12QueryHeap> {
-        // SAFETY: the title passes one of its query heaps, alive for the call (and, for the
-        // recording, until the list has run, as for every object a list names).
-        let heap = unsafe { heap.cast::<Heap>().as_ref() }?;
-        if heap.desc.kind != 0 || index >= heap.desc.count {
+        let mut heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+        let (count, native) = heaps.as_mut()?.get_mut(&(heap as usize))?;
+        if index >= *count {
             return None;
         }
-        heap.native
-            .get_or_init(|| {
-                let host = crate::host::host()?;
-                let desc = D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_OCCLUSION, Count: heap.desc.count, NodeMask: 0 };
-                let mut made = None;
-                // SAFETY: an occlusion heap description for our device.
-                unsafe { host.device.CreateQueryHeap(&desc, &mut made) }.ok()?;
-                made
-            })
-            .clone()
+        if native.is_none() {
+            let host = crate::host::host()?;
+            let desc = D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_OCCLUSION, Count: *count, NodeMask: 0 };
+            let mut made = None;
+            // SAFETY: an occlusion heap description for our device.
+            unsafe { host.device.CreateQueryHeap(&desc, &mut made) }.ok()?;
+            *native = made;
+        }
+        native.clone()
     }
 
     struct Open {
@@ -236,18 +261,19 @@ pub(crate) mod occlusion {
 
     impl Recording {
         /// `BeginQuery(heap, kind, index)` at this place of `list`.
-        pub(crate) fn begin(&mut self, list: &ID3D12GraphicsCommandList, heap: This, kind: u32, index: u32) {
-            let Some(native) = native(heap, index) else { return };
+        pub(crate) fn begin(&mut self, list: &ID3D12GraphicsCommandList, heap: This, kind: u32, index: u32) -> Option<ID3D12QueryHeap> {
+            let native = native(heap, index)?;
             let key = (heap as usize, index);
             self.ended.remove(&key);
             if let Some(open) = self.open.get_mut(&key) {
                 open.mismatch = true;
-                return;
+                return None;
             }
             BEGUN.fetch_add(1, Relaxed);
             // SAFETY: an open direct list; an index inside the heap (checked by `native`).
             unsafe { list.BeginQuery(&native, D3D12_QUERY_TYPE(kind as i32), index) };
-            self.open.insert(key, Open { heap: native, kind, mismatch: false, dropped: false });
+            self.open.insert(key, Open { heap: native.clone(), kind, mismatch: false, dropped: false });
+            Some(native)
         }
 
         /// `EndQuery(heap, kind, index)` at this place of `list`: the result resolved into the
@@ -367,6 +393,19 @@ pub(crate) mod occlusion {
             // A reset forgets every answer: nothing is kept for a later list.
             r.reset();
             assert_eq!(r.answer(h, 0, 1), Err(Late::NotHere));
+        }
+
+        #[test]
+        fn a_heap_is_known_by_its_address_until_it_goes() {
+            let h = 0x7000_1230 as This;
+            made(h, 4);
+            let known = |h: This| HEAPS.lock().unwrap().as_ref().and_then(|m| m.get(&(h as usize)).map(|e| e.0));
+            assert_eq!(known(h), Some(4));
+            // Past its count: no host heap, the answer stays visible.
+            assert!(native(h, 4).is_none());
+            gone(h);
+            assert_eq!(known(h), None);
+            assert!(native(h, 0).is_none(), "a heap let go is never looked into");
         }
 
         #[test]
