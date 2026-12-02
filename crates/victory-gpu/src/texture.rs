@@ -2039,8 +2039,9 @@ impl Staging {
     /// [`partial_check`]: the whole detile of the memory as it is now,
     /// compared with the staging buffer subresource by subresource.
     fn check_partial(&self, size: usize) {
-        // SAFETY: committed memory of the texture's layout size, held still by the caller.
-        let tiled = unsafe { std::slice::from_raw_parts(self.memory, size) };
+        // Through the copy, which stands unmapped pages, as the refreshes read.
+        let mut tiled = vec![0u8; size];
+        crate::host::copy_mapped(tiled.as_mut_ptr(), self.memory, size, false);
         let held = if self.on_demand { self.detiled.load(std::sync::atomic::Ordering::Relaxed) } else { u32::MAX };
         for (i, (footprint, &rows)) in self.footprints.iter().zip(&self.rows).enumerate() {
             let (mip, slice) = self.part(i);
@@ -2054,7 +2055,7 @@ impl Staging {
             // SAFETY: the subresource's part of the mapped staging buffer.
             let staged = unsafe { std::slice::from_raw_parts(self.data.add(footprint.Offset as usize), len) };
             scratch.copy_from_slice(staged);
-            if self.layout.detile(tiled, mip, slice, &mut scratch, pitch, pitch * rows as usize).is_err() {
+            if self.layout.detile(&tiled, mip, slice, &mut scratch, pitch, pitch * rows as usize).is_err() {
                 continue;
             }
             if let Some(at) = scratch.iter().zip(staged).position(|(a, b)| a != b) {
