@@ -88,8 +88,8 @@ others follow the button's rules and testers' reports (see [docs/status.md](docs
 | 12 GB | Series S profile (too little RAM for Series X) | **Series X profile at 1440p, DLSS Balanced** | **measured here** (a 12 GB RTX card, 32 GB RAM) |
 | 16 GB and more | Series S profile | Series X profile at 1440p, DLSS Balanced; 4K on a 4K monitor (16 GB: Performance); 20 GB and more: DLSS Quality | rules |
 
-- **Frame rate:** 30 fps, the program's own. The 40 and 60 fps settings are experimental: they ask the program to
-  run faster, which the layer reaches only in light scenes.
+- **Frame rate:** 30 fps, the program's own. The 40 fps, 60 fps and No limit settings are experimental: they ask the
+  program to run faster, which the layer reaches only in light scenes.
 - **Frame generation** is left off by the button. Frame generation is best from a steady 30 fps; the choice is yours.
 - **VRAM limit:** "Auto" uses what Windows reports for your card. Lower it if you see "out of memory" (see
   *Troubleshooting*).
