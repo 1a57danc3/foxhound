@@ -55,12 +55,13 @@ thread_local! {
 
 /// A shadow-ray program's node-test answer ([`Lower::lift_query`]'s rule, for the tests and as
 /// what the emitted code computes): for a box (`is_box`) one child, the synthetic triangle
-/// ([`OCCLUDER`]), or none where the hardware query missed; for a triangle the query's hit (its
-/// distance `query_t` as float bits, then 1, 0.25, 0.25: the documented numerator form with
-/// denominator 1) or a miss; where the query could not be asked (`asked` false: no structure
-/// bound, or not the walk's), the stand-in's answer (`stand_in_t`: a hit just short of the ray's
-/// end). Instances and procedural nodes miss.
-pub(in crate::emit) fn lift_answer(is_box: bool, is_triangle: bool, asked: bool, hit: bool, query_t: u32, stand_in_t: u32) -> [u32; 4] {
+/// ([`OCCLUDER`]), or none where the hardware query missed (the walk then ends with no hit); for
+/// the synthetic triangle, reached only where the box's query hit or could not be asked, the
+/// stand-in's hit (`stand_in_t`, just short of the ray's end: any hit is the occlusion answer).
+/// The query runs at boxes only, once a walk. Where it could not be asked (`asked` false: no
+/// structure bound, or not the walk's) the box answers as the stand-in. Instances and procedural
+/// nodes miss.
+pub(in crate::emit) fn lift_answer(is_box: bool, is_triangle: bool, asked: bool, hit: bool, stand_in_t: u32) -> [u32; 4] {
     let miss = bvh::MISS.map(f32::to_bits);
     let none = bvh::NONE;
     let found = [1.0f32, 0.25, 0.25].map(f32::to_bits);
@@ -71,11 +72,8 @@ pub(in crate::emit) fn lift_answer(is_box: bool, is_triangle: bool, asked: bool,
     if !is_triangle {
         return miss;
     }
-    match (asked, hit) {
-        (false, _) => [stand_in_t, found[0], found[1], found[2]],
-        (true, true) => [query_t, found[0], found[1], found[2]],
-        (true, false) => miss,
-    }
+    let _ = (asked, hit);
+    [stand_in_t, found[0], found[1], found[2]]
 }
 
 #[cfg(test)]
@@ -277,22 +275,19 @@ impl<'a> Lower<'a> {
             let none = self.s.m.i32(bvh::NONE);
             let occluder = self.s.m.i32(OCCLUDER);
             let mut boxes = [occluder, none, none, none];
-            let mut triangle = [t, hit[0], hit[1], hit[2]];
+            let triangle = [t, hit[0], hit[1], hit[2]];
             let miss: [V; 4] = std::array::from_fn(|k| self.s.m.i32(bvh::MISS[k].to_bits()));
             // With the hardware query (`lift_shadows`): its answer where it could be asked, the
             // stand-in's where not (`lift_answer`).
             if matches!(nodes, BvhNodes::Memory { .. })
                 && lift_shadows()
-                && let Some((asked, found, query_t)) = self.lift_query(inst, rsrc, &ray, guard)?
+                && let Some((asked, found)) = self.lift_query(inst, rsrc, &ray, is_box, guard)?
             {
+                // (The synthetic triangle keeps the stand-in's hit: it is reached only where the
+                // box's query hit or could not be asked.)
                 let c = self.cur;
                 let child = self.s.m.select(c, found, occluder, none);
                 boxes[0] = self.s.m.select(c, asked, child, occluder);
-                let query_hit = [query_t, hit[0], hit[1], hit[2]];
-                for k in 0..4 {
-                    let answered = self.s.m.select(c, found, query_hit[k], miss[k]);
-                    triangle[k] = self.s.m.select(c, asked, answered, triangle[k]);
-                }
             }
             let c = self.cur;
             for k in 0..4 {
@@ -432,11 +427,12 @@ impl<'a> Lower<'a> {
     /// ray of the test's own operands, traced against the top level the host bound at
     /// [`crate::emit::SLOT_RT_STRUCTURE`], but only where that top level is the one the walk names
     /// (its console address, the host value `USER_RT_TOP`, not 0 and equal to the base address in
-    /// the test's descriptor) and for the lanes that run. Its answer: whether it was asked,
-    /// whether it hit (an `i1` each), and the hit's distance as `i32` bits. Starts in the current
-    /// block and leaves `self.cur` at the block after it. `None`: the descriptor is not in SGPRs
-    /// (the stand-in answers alone).
-    fn lift_query(&mut self, inst: &Inst, rsrc: &Operand, ray: &Ray, guard: Option<V>) -> Result<Option<(V, V, V)>, Why> {
+    /// the test's descriptor), for the lanes that run, and at box nodes only (`is_box`: once a
+    /// walk; the synthetic triangle after it needs no query). Its answer: whether it could be
+    /// asked, and whether it hit (an `i1` each). Starts in the current block and leaves
+    /// `self.cur` at the block after it. `None`: the descriptor is not in SGPRs (the stand-in
+    /// answers alone).
+    fn lift_query(&mut self, inst: &Inst, rsrc: &Operand, ray: &Ray, is_box: V, guard: Option<V>) -> Result<Option<(V, V)>, Why> {
         use crate::emit::rayquery;
         let Operand::Scalar { code, .. } = *rsrc else {
             return Ok(None);
@@ -464,9 +460,10 @@ impl<'a> Lower<'a> {
         let same = self.s.m.bin(c, Bin::And, same_lo, same_hi);
         // (f6's guard: never a trace without a structure bound for this walk.)
         let asked = self.s.m.bin(c, Bin::And, bound, same);
+        let at_box = self.s.m.bin(c, Bin::And, asked, is_box);
         let run = match guard {
-            Some(g) => self.s.m.bin(c, Bin::And, asked, g),
-            None => asked,
+            Some(g) => self.s.m.bin(c, Bin::And, at_box, g),
+            None => at_box,
         };
         let at = self.begin_guarded(Some(run));
         let structure = rayquery::structure(&mut self.s);
@@ -474,15 +471,12 @@ impl<'a> Lower<'a> {
         let query_ray = rayquery::Ray { origin: ray.origin, t_min, direction: ray.direction, t_max: ray.extent, flags, mask };
         let q = rayquery::emit(&mut self.s, self.cur, structure, &query_ray);
         self.cur = q.exit;
-        let t_bits = self.as_int(q.t);
         let none = self.s.m.i32(rayquery::COMMITTED_NOTHING);
-        let [status, query_t] = self.end_guarded(at, &[(q.status, none), (t_bits, zero)])[..] else {
-            unreachable!("two values in, two out")
-        };
+        let status = self.end_guarded(at, &[(q.status, none)])[0];
         let c = self.cur;
         let triangle = self.s.m.i32(rayquery::COMMITTED_TRIANGLE);
         let found = self.s.m.cmp(c, pred::EQ, status, triangle);
-        Ok(Some((asked, found, query_t)))
+        Ok(Some((asked, found)))
     }
 
     /// Title memory at `low`/`high` for a node's bytes: the raw view of the

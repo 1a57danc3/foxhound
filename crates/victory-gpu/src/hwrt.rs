@@ -569,9 +569,9 @@ pub(crate) fn bind_latest(list: &crate::host::HostList) -> Option<(u64, u64)> {
     bind_top(list, console).map(|gpu| (console, gpu))
 }
 
-/// Dispatches of programs that trace with the hardware query (their node tests answered by it,
-/// `VICTORY_HW_RT_LIFT=shadows`): with a top level bound, and without one (their walks answer as
-/// the stand-in does). For the five-second line, since the last.
+/// Dispatches of programs with the hardware structure's slot (lifted shadow walks, ray queries):
+/// with a top level bound there, and without one (their walks answer as without the hardware
+/// structure). For the five-second line, since the last.
 static LIFTED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// A dispatch of a program that traces with the hardware query, with a top level bound or not.
@@ -1241,8 +1241,8 @@ pub(crate) fn line() {
         held_mb = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).bytes() >> 20,
         scratch_mb = scratch_mb(),
         budget_mb = budget_bytes() >> 20,
-        traced_dispatches = lifted[0],
-        traced_without_top = lifted[1],
+        dispatches_with_slot_bound = lifted[0],
+        dispatches_with_slot_unbound = lifted[1],
         "hardware ray tracing: the builder library's calls since the last line"
     );
 }

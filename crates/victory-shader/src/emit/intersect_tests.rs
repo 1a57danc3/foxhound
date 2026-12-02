@@ -839,20 +839,20 @@ fn a_structure_that_returns_triangle_ids_is_refused_by_name() {
 #[test]
 fn a_shadow_rays_node_test_answers_from_the_hardware_query_or_as_the_stand_in() {
     use super::lower::intersect::lift_answer;
-    let (stand_in_t, query_t) = (7.5f32.to_bits(), 3.25f32.to_bits());
+    let stand_in_t = 7.5f32.to_bits();
     let found = [1.0f32, 0.25, 0.25].map(f32::to_bits);
     let miss = bvh::MISS.map(f32::to_bits);
     // A box: one child, the synthetic triangle, where the query hit or could not be asked.
-    assert_eq!(lift_answer(true, false, true, true, query_t, stand_in_t)[0], super::lower::intersect::OCCLUDER_FOR_TESTS);
-    assert_eq!(lift_answer(true, false, false, false, query_t, stand_in_t)[0], super::lower::intersect::OCCLUDER_FOR_TESTS);
+    assert_eq!(lift_answer(true, false, true, true, stand_in_t)[0], super::lower::intersect::OCCLUDER_FOR_TESTS);
+    assert_eq!(lift_answer(true, false, false, false, stand_in_t)[0], super::lower::intersect::OCCLUDER_FOR_TESTS);
     // The query missed: no children, so the walk ends with no hit.
-    assert_eq!(lift_answer(true, false, true, false, query_t, stand_in_t), [bvh::NONE; 4]);
-    // The triangle: the query's distance, or a miss; the stand-in's where not asked.
-    assert_eq!(lift_answer(false, true, true, true, query_t, stand_in_t), [query_t, found[0], found[1], found[2]]);
-    assert_eq!(lift_answer(false, true, true, false, query_t, stand_in_t), miss);
-    assert_eq!(lift_answer(false, true, false, false, query_t, stand_in_t), [stand_in_t, found[0], found[1], found[2]]);
+    assert_eq!(lift_answer(true, false, true, false, stand_in_t), [bvh::NONE; 4]);
+    // The synthetic triangle never traces: the stand-in's hit, whatever the box's query found.
+    for (asked, hit) in [(true, true), (true, false), (false, false)] {
+        assert_eq!(lift_answer(false, true, asked, hit, stand_in_t), [stand_in_t, found[0], found[1], found[2]]);
+    }
     // Instances and procedural nodes miss, asked or not.
-    assert_eq!(lift_answer(false, false, true, true, query_t, stand_in_t), miss);
+    assert_eq!(lift_answer(false, false, true, true, stand_in_t), miss);
 }
 
 /// A shadow-ray program over title memory traces with the hardware query when the lift is on (it
