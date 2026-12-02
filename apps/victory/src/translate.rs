@@ -621,6 +621,15 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
                 let structured = match structured {
                     Ok(s) => {
                         tally_structured(&program, &s, t);
+                        // With `--list`, for a vertex or pixel program (whose wave size the host's
+                        // driver picks): what in it takes the console's wave size (#403).
+                        if t.list && graphics {
+                            let why = emit::lane_width_reasons(&program, &s);
+                            if !why.is_empty() {
+                                let wave = if p.wave64 { "wave64" } else { "wave32" };
+                                t.lines.push(format!("{} {:?}  lanes {wave} [{}]", example(), p.stage, why.join(", ")));
+                            }
+                        }
                         Some(s)
                     }
                     Err(e) => {

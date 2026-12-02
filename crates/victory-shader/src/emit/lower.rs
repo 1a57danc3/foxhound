@@ -1672,6 +1672,51 @@ thread_local! {
     pub(super) static TEST_HOST_WAVE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
+/// What in a program takes the console's wave size (32 or 64 lanes), each named once, in order:
+/// code reading other lanes, lane numbers, lane masks read as numbers or held as constant lane
+/// sets, and branches the whole wave takes together. Outside compute the host's driver picks the
+/// wave size (D3D12 binds `WaveSize` for compute only), so a vertex or pixel program with any of
+/// these gives other results where the host's waves are not the console's size: a console
+/// wave32 program on a host running 64 lanes takes its masks' low 32 bits for all of them.
+/// Translation only: `victory translate --list` names them (`lanes` lines).
+pub fn lane_width_reasons(program: &crate::ir::Program, st: &Structured) -> Vec<&'static str> {
+    let mut why: Vec<&'static str> = Vec::new();
+    for i in program.blocks.iter().flat_map(|b| &b.insts) {
+        let n = i.name();
+        let r = if n.starts_with("v_mbcnt") {
+            "v_mbcnt"
+        } else if n == "v_readlane_b32" {
+            "v_readlane"
+        } else if n == "v_writelane_b32" {
+            "v_writelane"
+        } else if n == "v_readfirstlane_b32" {
+            "v_readfirstlane"
+        } else if n.starts_with("ds_permute") || n.starts_with("ds_bpermute") {
+            "ds_(b)permute"
+        } else if n.starts_with("ds_swizzle") {
+            "ds_swizzle"
+        } else if n.starts_with("v_permlane") {
+            "v_permlane"
+        } else if matches!(&i.fields, Fields::Valu(v) if v.dpp.is_some()) {
+            "dpp"
+        } else if reads_mask_as_data(st, i) {
+            "mask as data"
+        } else {
+            continue;
+        };
+        if !why.contains(&r) {
+            why.push(r);
+        }
+    }
+    if lane_constant_masks(st) {
+        why.push("lane-constant mask");
+    }
+    if !st.wide.is_empty() {
+        why.push("wave-wide branch");
+    }
+    why
+}
+
 pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
     // A scalar select uses the condition of the whole guest wave, even
     // when the preceding mask operation has no scalar-dword consumers.

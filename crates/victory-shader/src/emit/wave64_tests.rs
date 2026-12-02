@@ -1220,3 +1220,31 @@ fn a_lane_mask_kept_in_vgpr_lanes_comes_back_whole_in_both_halves() {
     }
     eprintln!("ran on the hardware device: the kept mask, both halves");
 }
+
+/// What takes the console's wave size, as `victory translate --list` names it for vertex and
+/// pixel programs (whose wave size the host's driver picks): a lane number here; nothing in a
+/// program that reads no other lane.
+#[test]
+fn the_report_names_what_takes_the_console_wave_size() {
+    let reasons = |body: &[u32], wave64: bool| {
+        let native = native_of(body, wave64, 64);
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        super::lane_width_reasons(&p, &st)
+    };
+    let lanes = [
+        0xD765_0001,
+        0x0001_00C1, // v_mbcnt_lo_u32_b32 v1, -1, 0
+        0xE070_0000,
+        0x8002_0100, // buffer_store_dword v1, off, s[8:11], 0
+    ];
+    let why = reasons(&lanes, false);
+    assert!(why.contains(&"v_mbcnt"), "{why:?}");
+    let plain = [
+        0x7E04_0200, // v_mov_b32 v2, s0
+        0xE070_0000,
+        0x8002_0200, // buffer_store_dword v2, off, s[8:11], 0
+    ];
+    assert!(reasons(&plain, false).is_empty());
+    assert!(reasons(&plain, true).is_empty());
+}
