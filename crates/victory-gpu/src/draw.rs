@@ -4826,9 +4826,11 @@ impl State {
         // mirrors the bright sky (run fix2, spectacles 75 s into the first scene). `=0`: off.
         let alpha_too = !std::env::var("VICTORY_AMBIENT_SPECULAR_ALPHA").is_ok_and(|v| v.trim() == "0");
         if role == Role::Miss
-            && !(layer == crate::ambient::MISS_OPAQUE || (alpha_too && layer == crate::ambient::MISS_ALPHA))
+            && !(layer == crate::ambient::MISS_OPAQUE
+                || (alpha_too && layer == crate::ambient::MISS_ALPHA)
+                || crate::ambient::follows_layer(layer))
         {
-            crate::ambient::note_miss(MissNote::Water);
+            crate::ambient::note_miss(MissNote::Left(layer));
             return false;
         }
         let Some(heap) = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This).host()).flatten()

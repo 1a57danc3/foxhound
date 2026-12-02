@@ -492,11 +492,12 @@ pub(crate) struct Views {
 /// For the line every ten seconds: what the stand-in for reflections did.
 struct Said {
     /// Dispatches of the miss program it followed, frames they were in,
-    /// and those it left as they were: of water, and before a frame's
-    /// light was kept (or no tables).
+    /// and those it left as they were: of a layer it does not follow
+    /// ([`follows_layer`]; their layer values in [`LEFT_LAYERS`]), and before a
+    /// frame's light was kept (or no tables).
     ran: AtomicU64,
     frames: AtomicU64,
-    water: AtomicU64,
+    left: AtomicU64,
     not_ready: AtomicU64,
     last_frame: AtomicU64,
     /// Bit 0 opaque surfaces, 1 alpha, 2 water, 3 others.
@@ -506,7 +507,7 @@ struct Said {
 static SAID_MISS: Said = Said {
     ran: AtomicU64::new(0),
     frames: AtomicU64::new(0),
-    water: AtomicU64::new(0),
+    left: AtomicU64::new(0),
     not_ready: AtomicU64::new(0),
     last_frame: AtomicU64::new(u64::MAX),
     layers: AtomicU64::new(0),
@@ -516,8 +517,39 @@ static SAID_MISS: Said = Said {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum MissNote {
     Ran(u32),
-    Water,
+    /// Left as the title had it: a dispatch of this layer value (the miss program's first root
+    /// constant; `u32::MAX` if it could not be read), which is not followed.
+    Left(u32),
     NotReady,
+}
+
+/// The layer values of the miss dispatches left as the title had them, with their counts since the
+/// last line: each value is said once when first seen, the counts in the ten-second line.
+static LEFT_LAYERS: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
+
+/// Whether miss dispatches of layer `layer` are followed besides opaque surfaces and the alpha
+/// layer (`VICTORY_AMBIENT_SPECULAR_LAYERS=<values>`, comma-separated, as the reflections' line
+/// names them; none by default). The layers left are those whose depth is not of the surface the
+/// ray leaves (water's is of what lies under it), so the reflected direction the estimate is taken
+/// along would be wrong there; a layer named here is followed as opaque surfaces are, for one whose
+/// misses keep the sky's light where a room's belongs.
+pub(crate) fn follows_layer(layer: u32) -> bool {
+    static LAYERS: OnceLock<Vec<u32>> = OnceLock::new();
+    LAYERS.get_or_init(|| parse_layers(std::env::var("VICTORY_AMBIENT_SPECULAR_LAYERS").ok().as_deref())).contains(&layer)
+}
+
+/// [`follows_layer`]'s values from the switch (decimal or `0x` hex; anything else is ignored).
+fn parse_layers(v: Option<&str>) -> Vec<u32> {
+    v.unwrap_or("")
+        .split(',')
+        .filter_map(|s| {
+            let s = s.trim();
+            match s.strip_prefix("0x") {
+                Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                None => s.parse().ok(),
+            }
+        })
+        .collect()
 }
 
 /// Counts what came of a dispatch of the miss program; every ten seconds an
@@ -537,8 +569,20 @@ pub(crate) fn note_miss(note: MissNote) {
                 s.frames.fetch_add(1, Relaxed);
             }
         }
-        MissNote::Water => {
-            s.water.fetch_add(1, Relaxed);
+        MissNote::Left(layer) => {
+            s.left.fetch_add(1, Relaxed);
+            let mut left = LEFT_LAYERS.lock().unwrap_or_else(|e| e.into_inner());
+            match left.iter_mut().find(|(l, _)| *l == layer) {
+                Some(entry) => entry.1 += 1,
+                None => {
+                    tracing::info!(
+                        layer = format_args!("{layer:#x}"),
+                        "a miss dispatch of a layer the reflections' stand-in does not follow: left with the title's own \
+                         light (the sky's where its rays find nothing; VICTORY_AMBIENT_SPECULAR_LAYERS follows it)"
+                    );
+                    left.push((layer, 1));
+                }
+            }
         }
         MissNote::NotReady => {
             s.not_ready.fetch_add(1, Relaxed);
@@ -562,16 +606,25 @@ pub(crate) fn note_miss(note: MissNote) {
         .map(|(_, name)| *name)
         .collect();
     let Specular { share, sky } = specular().unwrap_or(Specular { share: 0.0, sky: 0.0 });
+    let by_layer: Vec<String> = {
+        let mut left = LEFT_LAYERS.lock().unwrap_or_else(|e| e.into_inner());
+        let said = left.iter().filter(|(_, n)| *n > 0).map(|(l, n)| format!("{n} of layer {l:#x}")).collect();
+        for entry in left.iter_mut() {
+            entry.1 = 0;
+        }
+        said
+    };
     tracing::info!(
         "a stand-in for reflections (VICTORY_AMBIENT_SPECULAR={share},{sky}) in the last {:.0} s: \
          {} frames, {} dispatches of the miss program followed (surfaces: {}), each by an estimate along \
-         the reflected direction put in right after it (before the screen-space resolve); {} of water or the alpha layer \
-         and {} before a frame's light was kept left as the title had them",
+         the reflected direction put in right after it (before the screen-space resolve); {} of layers it does not \
+         follow ({}) and {} before a frame's light was kept left as the title had them",
         now.duration_since(since).as_secs_f32(),
         s.frames.swap(0, Relaxed),
         s.ran.swap(0, Relaxed),
         if named.is_empty() { "none".to_owned() } else { named.join(", ") },
-        s.water.swap(0, Relaxed),
+        s.left.swap(0, Relaxed),
+        if by_layer.is_empty() { "-".to_owned() } else { by_layer.join(", ") },
         s.not_ready.swap(0, Relaxed),
     );
 }
@@ -811,6 +864,13 @@ mod tests {
         // The fall a frame halves the floor in FLOOR_HALF_FRAMES frames.
         let d = 0.5f32.powf(1.0 / FLOOR_HALF_FRAMES);
         assert!((d.powf(FLOOR_HALF_FRAMES) - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_layers_switch_names_values() {
+        assert!(parse_layers(None).is_empty());
+        assert_eq!(parse_layers(Some("2")), [2]);
+        assert_eq!(parse_layers(Some(" 2, 0x3 ,x, 7")), [2, 3, 7]);
     }
 
     #[test]
