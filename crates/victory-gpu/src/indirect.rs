@@ -3392,7 +3392,7 @@ mod bare_cost {
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     use windows::core::{Interface, s};
 
-    use crate::host::{compile, transition};
+    use crate::host::{compile_now as compile, transition};
 
     /// Draws in a batch.
     const DRAWS: u32 = 10_000;

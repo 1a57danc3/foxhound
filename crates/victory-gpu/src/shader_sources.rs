@@ -967,6 +967,48 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 }
 "#;
 
+/// Moved unchanged from `host.rs` (used there under its old name).
+pub(crate) const PLANE_CORNERS: &str = r#"
+float4 corner(uint i : SV_VertexID) : SV_Position {
+    return float4(float(i & 1) * 4.0 - 1.0, float(i >> 1) * 4.0 - 1.0, 0.0, 1.0);
+}
+"#;
+
+/// Moved unchanged from `host.rs` (used there under its old name).
+pub(crate) const PLANE_STEPS: &str = r#"
+#define RS "DescriptorTable(SRV(t0), visibility = SHADER_VISIBILITY_PIXEL)"
+Texture2DArray<uint> twin : register(t0);
+[RootSignature(RS)]
+float plane(float4 p : SV_Position) : SV_Depth {
+    return float(twin.Load(int4(int2(p.xy), 0, 0))) * asfloat(0x37800080);
+}
+"#;
+
+/// Moved unchanged from `host.rs` (used there under its old name).
+pub(crate) const PLANE_FLOATS: &str = r#"
+#define RS "DescriptorTable(SRV(t0), visibility = SHADER_VISIBILITY_PIXEL)"
+Texture2DArray<float> twin : register(t0);
+[RootSignature(RS)]
+float plane(float4 p : SV_Position) : SV_Depth {
+    return twin.Load(int4(int2(p.xy), 0, 0));
+}
+"#;
+
+/// Moved unchanged from `host/send.rs` (used there under its old name).
+pub(crate) const SEND_SCATTER: &str = r#"
+#define RS "RootConstants(num32BitConstants=2, b0), SRV(t0), UAV(u0)"
+cbuffer Part : register(b0) { uint at; uint count; };
+ByteAddressBuffer pairs : register(t0);
+RWByteAddressBuffer card : register(u0);
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= count) return;
+    uint2 p = pairs.Load2(at + id.x * 8u);
+    card.Store(p.x, p.y);
+}
+"#;
+
 /// The ambient passes: the `#define` that selects a pass's part of [`AMBIENT`], and its entry.
 #[allow(dead_code)]
 pub(crate) const AMBIENT_PASSES: [(&str, &str); 8] = [
@@ -1011,6 +1053,10 @@ pub(crate) fn forms() -> Vec<(String, &'static str, &'static str)> {
         (UPCOPY_CHECK.to_owned(), "main", "cs_5_1"),
         (CARD_COMPARE.to_owned(), "main", "cs_5_1"),
         (CARD_COMPARE_BATCH.to_owned(), "main", "cs_5_1"),
+        (PLANE_CORNERS.to_owned(), "corner", "vs_5_1"),
+        (PLANE_STEPS.to_owned(), "plane", "ps_5_1"),
+        (PLANE_FLOATS.to_owned(), "plane", "ps_5_1"),
+        (SEND_SCATTER.to_owned(), "main", "cs_5_1"),
     ];
     for (part, entry) in AMBIENT_PASSES {
         out.push((ambient_source(part), entry, "cs_5_1"));

@@ -2233,35 +2233,15 @@ struct TwinUse {
 /// (the stencil plane is copied through a buffer and not touched here).
 ///
 /// A 16-bit twin holds whole steps of 1/65535, and the depth written is
-/// the step times the float nearest 1/65535 (0x37800080). That is how
-/// The title's tiled lighting computes the depth of the
-/// rectangles it then draws with the test "equal", one class of materials
-/// a draw (all six of its vertex shaders multiply the class number by that
-/// constant), so the pass and the draw give the host the same float, and
-/// the host turns the same float into the same 24 bits. The step divided
+/// the step times the float nearest 1/65535 (0x37800080), the constant a
+/// program that draws with the depth test "equal" against such a plane may
+/// multiply a class number by, so the pass and the draw give the host the
+/// same float, and the host turns the same float into the same 24 bits. The step divided
 /// by 65535 is another float for 512 of the 65,536 steps (none under 257),
 /// and lands in another 24-bit step for 127 of them (none under 385).
-const PLANE_CORNERS: &str = r#"
-float4 corner(uint i : SV_VertexID) : SV_Position {
-    return float4(float(i & 1) * 4.0 - 1.0, float(i >> 1) * 4.0 - 1.0, 0.0, 1.0);
-}
-"#;
-const PLANE_STEPS: &str = r#"
-#define RS "DescriptorTable(SRV(t0), visibility = SHADER_VISIBILITY_PIXEL)"
-Texture2DArray<uint> twin : register(t0);
-[RootSignature(RS)]
-float plane(float4 p : SV_Position) : SV_Depth {
-    return float(twin.Load(int4(int2(p.xy), 0, 0))) * asfloat(0x37800080);
-}
-"#;
-const PLANE_FLOATS: &str = r#"
-#define RS "DescriptorTable(SRV(t0), visibility = SHADER_VISIBILITY_PIXEL)"
-Texture2DArray<float> twin : register(t0);
-[RootSignature(RS)]
-float plane(float4 p : SV_Position) : SV_Depth {
-    return twin.Load(int4(int2(p.xy), 0, 0));
-}
-"#;
+const PLANE_CORNERS: &str = crate::shader_sources::PLANE_CORNERS;
+const PLANE_STEPS: &str = crate::shader_sources::PLANE_STEPS;
+const PLANE_FLOATS: &str = crate::shader_sources::PLANE_FLOATS;
 
 /// Views of twins the pass reads, in a heap of ours used as a ring.
 /// shortcut: a view must last until its list has run; with one or two
@@ -2393,6 +2373,12 @@ pub(crate) fn compile(
     if let Some(bytes) = crate::shaders::find(source, &entry_s, &target_s) {
         return Ok(bytes.to_vec());
     }
+    // Every form the crate compiles is in `shader_sources::forms()`: a test that reaches a compile
+    // site with one missing fails here rather than only logging it.
+    debug_assert!(
+        std::env::var_os("VICTORY_SHADERS_AT_RUNTIME").is_some_and(|v| v == "1"),
+        "a shader of ours not among those built with the program: {entry_s} ({target_s})"
+    );
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
