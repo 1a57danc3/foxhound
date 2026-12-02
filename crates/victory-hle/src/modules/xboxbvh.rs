@@ -45,9 +45,160 @@ pub fn census() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT_CENSUS").is_some_and(|v| v == "1"))
 }
 
+/// Whether the library's builds, copies, rehydrations and validations are skipped
+/// (`VICTORY_BVH_STUB=1`; off by default until drives show it; `0` or unset: they run): only while
+/// nothing of ours or the title's uses what they make, so not with the title's structure builder's
+/// programs (`VICTORY_BVH_BUILDER=1`), the census (`VICTORY_HW_RT_CENSUS=1`) or hardware ray
+/// tracing (`VICTORY_HW_RT=1`, whose host structures are built from these calls).
+///
+/// Why (PR #418 by wellisrite): with the builder's programs off, the work the library records is
+/// dropped on the card anyway (some 320-357 dispatches a frame in the city, "a stage of the
+/// ray-tracing structure builder, which is off"), while the library still allocates upload memory
+/// and descriptors on the CPU for it: a report showed "Failed to allocate upload buffer" at load
+/// on Series X and a null write in heavy scenes on Series S, both gone with the calls skipped.
+/// The title's node memory is not built without the builder either way (the census: static
+/// structures stay packed, dynamic ones are not built), and the stand-in walk answers without it.
+///
+/// What may differ: a build asked for post-build information (compacted size) leaves it
+/// unwritten, and a copy of a skipped build copies nothing. The first of each is logged once a
+/// run, so a drive shows whether the title asks for them.
+pub fn stub() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var_os("VICTORY_BVH_STUB").is_some_and(|v| v == "1");
+        let builder = std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1");
+        asked && !builder && !census() && !victory_gpu::hwrt::asked()
+    })
+}
+
+/// The exports skipped with [`stub`], by name: those of [`NAMES`] that make or change a structure
+/// (not the prebuild information, which the title sizes its memory by), and the two validations.
+const STUBBED: [(&str, Stub); 8] = [
+    (NAMES[0], Stub::Build),
+    (NAMES[1], Stub::Batched),
+    (NAMES[2], Stub::Copy),
+    (NAMES[4], Stub::Rehydrate),
+    (NAMES[5], Stub::Rehydrate),
+    (NAMES[6], Stub::Rehydrate),
+    (
+        "?CpuValidateResultX@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList4@@PEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@@Z",
+        Stub::Nothing,
+    ),
+    (
+        "?ValidateRehydrateAccelerationStructureBuildDesc@XboxBvhBuilder@@QEAAJPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@@Z",
+        Stub::Valid,
+    ),
+];
+
+/// What a skipped export does instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stub {
+    /// Nothing; a request for post-build information is noted ([`stub_build`]).
+    Build,
+    /// Nothing.
+    Batched,
+    /// Nothing; noted ([`stub_copy`]).
+    Copy,
+    /// `S_OK`.
+    Rehydrate,
+    /// Nothing.
+    Nothing,
+    /// `S_OK`.
+    Valid,
+}
+
+/// Calls skipped since the start: builds (both kinds), copies, rehydrations, validations.
+static SKIPPED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Calls skipped, for a line: builds, copies, rehydrations, validations.
+pub fn skipped() -> [u64; 4] {
+    SKIPPED.each_ref().map(|n| n.load(Relaxed))
+}
+
+/// Our function for a skipped export, if `name` is one.
+fn stub_for(name: &str) -> Option<usize> {
+    let (_, kind) = STUBBED.iter().find(|(n, _)| *n == name)?;
+    let ours = match kind {
+        Stub::Build => stub_build as *const () as usize,
+        Stub::Batched => stub_batched as *const () as usize,
+        Stub::Copy => stub_copy as *const () as usize,
+        Stub::Rehydrate => stub_rehydrate as *const () as usize,
+        Stub::Nothing => stub_nothing as *const () as usize,
+        Stub::Valid => stub_valid as *const () as usize,
+    };
+    tracing::info!(name, "acceleration-structure builder: skipped (VICTORY_BVH_STUB=1; its structures are not used)");
+    Some(ours)
+}
+
+/// The first call of a kind skipped is logged, then one in every 65,536, with the count.
+fn skip(kind: usize) -> Option<u64> {
+    let n = SKIPPED[kind].fetch_add(1, Relaxed) + 1;
+    (n == 1 || n.is_multiple_of(65536)).then_some(n)
+}
+
+extern "system" fn stub_build(_this: *mut c_void, _list: *mut c_void, desc: *const BuildDesc, posts: u32, post: *const c_void) {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    if posts > 0 {
+        // `D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC`: where, and which.
+        ASKED.call_once(|| {
+            let dest = read::<BuildDesc>(desc as u64).map_or(0, |d| d.dest);
+            tracing::warn!(
+                posts,
+                dest = format_args!("{dest:#x}"),
+                first = %words(post, 4),
+                "acceleration-structure builder: a skipped build asked for post-build information, which is left unwritten (VICTORY_BVH_STUB; once a run)"
+            );
+        });
+    }
+    if let Some(n) = skip(0) {
+        tracing::info!(n, "acceleration-structure builder: builds skipped (VICTORY_BVH_STUB)");
+    }
+}
+
+extern "system" fn stub_batched(_this: *mut c_void, _list: *mut c_void, _count: u32, _descs: *const c_void) {
+    if let Some(n) = skip(0) {
+        tracing::info!(n, "acceleration-structure builder: builds skipped (VICTORY_BVH_STUB)");
+    }
+}
+
+extern "system" fn stub_copy(_this: *mut c_void, _list: *mut c_void, dest: u64, source: u64, mode: u32) {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| {
+        tracing::warn!(
+            dest = format_args!("{dest:#x}"),
+            source = format_args!("{source:#x}"),
+            mode,
+            "acceleration-structure builder: a copy of a skipped build copies nothing (VICTORY_BVH_STUB; once a run)"
+        );
+    });
+    if let Some(n) = skip(1) {
+        tracing::info!(n, "acceleration-structure builder: copies skipped (VICTORY_BVH_STUB)");
+    }
+}
+
+extern "system" fn stub_rehydrate(_this: *mut c_void, _a: *mut c_void, _b: u64, _c: *const c_void, _d: *const c_void) -> i32 {
+    if let Some(n) = skip(2) {
+        tracing::info!(n, "acceleration-structure builder: rehydrations skipped (VICTORY_BVH_STUB)");
+    }
+    0
+}
+
+extern "system" fn stub_nothing(_this: *mut c_void, _list: *mut c_void, _desc: *const c_void) {
+    if let Some(n) = skip(3) {
+        tracing::info!(n, "acceleration-structure builder: validations skipped (VICTORY_BVH_STUB)");
+    }
+}
+
+extern "system" fn stub_valid(_this: *mut c_void, _desc: *const c_void) -> i32 {
+    if let Some(n) = skip(3) {
+        tracing::info!(n, "acceleration-structure builder: validations skipped (VICTORY_BVH_STUB)");
+    }
+    0
+}
+
 /// Binds the title's imports of [`BUILDER_DLL`] to the functions here while the census is on,
-/// keeping what `inner` binds them to (the title's own library) for them to call; otherwise
-/// binds as `inner` does.
+/// keeping what `inner` binds them to (the title's own library) for them to call; with [`stub`]
+/// the builds and their kin to ones that do nothing; otherwise binds as `inner` does.
 pub struct Interpose<'a> {
     pub inner: &'a dyn ImportResolver,
 }
@@ -55,7 +206,18 @@ pub struct Interpose<'a> {
 impl ImportResolver for Interpose<'_> {
     fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution {
         let found = self.inner.resolve(dll, symbol);
-        if !dll.eq_ignore_ascii_case(BUILDER_DLL) || !(census() || victory_gpu::hwrt::asked()) {
+        if !dll.eq_ignore_ascii_case(BUILDER_DLL) {
+            return found;
+        }
+        if stub() {
+            if let (Resolution::Found { .. }, ImportSymbol::Name { name, .. }) = (&found, symbol)
+                && let Some(ours) = stub_for(name)
+            {
+                return Resolution::Found { address: ours, provenance: Provenance::Hle };
+            }
+            return found;
+        }
+        if !(census() || victory_gpu::hwrt::asked()) {
             return found;
         }
         match (&found, symbol) {
@@ -396,6 +558,20 @@ pub fn calls() -> [u64; 7] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The skipped exports: every name once, the prebuild information and the constructor not
+    /// among them (the title sizes its memory by the first), each with its kind.
+    #[test]
+    fn the_skipped_exports_are_the_builds_copies_rehydrations_and_validations() {
+        let names: Vec<&str> = STUBBED.iter().map(|(n, _)| *n).collect();
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len());
+        assert!(!names.contains(&NAMES[3]), "the prebuild information stays the library's");
+        assert_eq!(STUBBED.iter().filter(|(_, k)| *k == Stub::Rehydrate).count(), 3);
+        assert!(STUBBED.iter().any(|(n, k)| *n == NAMES[2] && *k == Stub::Copy));
+    }
 
     #[test]
     fn the_public_types_have_the_dxr_headers_sizes() {
