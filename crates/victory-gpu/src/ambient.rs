@@ -602,9 +602,10 @@ pub(crate) fn note_miss(note: MissNote) {
         MissNote::Left(layer) => {
             s.left.fetch_add(1, Relaxed);
             let mut left = LEFT_LAYERS.lock().unwrap_or_else(|e| e.into_inner());
+            let full = left.len() >= LEFT_LAYERS_MOST;
             match left.iter_mut().find(|(l, _)| *l == layer) {
                 Some(entry) => entry.1 += 1,
-                None if left.len() >= LEFT_LAYERS_MOST => {
+                None if full => {
                     if LEFT_OTHERS.fetch_add(1, Relaxed) == 0 {
                         static SAID: std::sync::Once = std::sync::Once::new();
                         SAID.call_once(|| {
