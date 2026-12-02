@@ -7298,7 +7298,8 @@ pub(crate) static PAST_CHANGED: [std::sync::atomic::AtomicU64; 2] =
     [std::sync::atomic::AtomicU64::new(u64::MAX), std::sync::atomic::AtomicU64::new(0)];
 
 /// Since the last frame-rate line: draws' and dispatches' descriptor tables
-/// of title slots that reach past the share, and their slots (the table is
+/// of title slots that reach past the line (the share, or where the adaptive
+/// line has moved it: what the host heap holds for the title), and their slots (the table is
 /// made in our per-draw slots from title memory all the same; what a shader
 /// picks by index there it does not get).
 pub(crate) static PAST_TABLES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
@@ -9831,10 +9832,6 @@ mod zero_alloc_tests {
         }
     }
 
-    /// The sweep of stale slots never undoes a write the title made in between: a slot seen made
-    /// from a dead record but written again (another record) before its lock was taken is left
-    /// as it is; one still made from the dead record is made null; one whose record is alive is
-    /// not.
     /// The parts of the slots past the share cover them all, the last slot in the last part,
     /// and a record of zeros has the mark of one never seen.
     #[test]
@@ -9853,6 +9850,10 @@ mod zero_alloc_tests {
         assert_ne!(record_mark(&a), record_mark(&b), "the same word in another place is another mark");
     }
 
+    /// The sweep of stale slots never undoes a write the title made in between: a slot seen made
+    /// from a dead record but written again (another record) before its lock was taken is left
+    /// as it is; one still made from the dead record is made null; one whose record is alive is
+    /// not.
     #[test]
     fn a_stale_slot_written_again_keeps_the_new_write() {
         let dead = 7u64 << 32 | 42;

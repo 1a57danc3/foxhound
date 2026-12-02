@@ -12096,8 +12096,8 @@ impl Meter {
                         .join(" ");
                     tracing::info!(
                         "title view slots past the host heap's share, in 16 parts to the heap's end, per frame (pages changed / \
-                         records changed / of them views): {each}; changed slots from {} to {}; tables reaching past the share per \
-                         frame: {:.1}, {:.0} slots",
+                         records changed / of them views): {each}; changed slots from {} to {}; tables reaching past the line per \
+                         frame: {:.1}, {:.0} slots (past the line; the first look and a moved share count every record once)",
                         if high > 0 { low } else { 0 },
                         high,
                         tables as f64 / frames,

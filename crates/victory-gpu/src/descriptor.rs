@@ -1446,7 +1446,12 @@ const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 /// with the marks last seen there ([`host::record_mark`]): counted by part
 /// of the slots past the share ([`host::PAST_BUCKETS`]), with the lowest and
 /// highest changed slot. A page in a part counts once. Marks are kept for
-/// view heaps' slots past the share alone (8 bytes a slot).
+/// view heaps' slots past the share alone (8 bytes a slot: about 5 MB for a
+/// title heap of 1,245,184 slots over a share of 606,783, taken at the first
+/// page written past the share). The first look at a record, at the first
+/// page and again after the share moves (`VICTORY_VIEW_SPLIT_ADAPTIVE`, the
+/// marks start again), counts every record not of zeros as changed: a spike
+/// once, not the title's doing.
 fn past_share_page(from: usize, to: usize, start: u64, step: u64, share: u32, count: u32, samplers: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     if samplers || step == 0 || count <= share {
