@@ -135,8 +135,17 @@ fn mesh_one_dim() -> bool {
 }
 
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
+    make_with(device, source, crate::host::compile)
+}
+
+/// [`make_from`] with `compile` (a test's own source compiles now: `host::compile_now`).
+fn make_with(
+    device: &ID3D12Device,
+    source: &str,
+    compile: fn(&str, windows::core::PCSTR, windows::core::PCSTR) -> windows::core::Result<Vec<u8>>,
+) -> windows::core::Result<Clamp> {
     let source = &crate::shader_sources::indirect_clamp_source(source, widest(amd(device)), rest(), u32::from(mesh_one_dim()));
-    let code = crate::host::compile(source, s!("main"), s!("cs_5_1"))?;
+    let code = compile(source, s!("main"), s!("cs_5_1"))?;
     // SAFETY: the program's own bytes; the root signature is inside the shader.
     unsafe {
         let bytes = &code[..];
@@ -2543,7 +2552,8 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
     fn four_records_of_a_group(rest: bool) -> Option<(u32, Vec<u32>)> {
         let mut warp = WarpHarness::new()?;
         let source = SOURCE.replace("REST ?", if rest { "true ?" } else { "false ?" });
-        let clamp = make_from(&warp.device, &source).expect("the clamp must compile on WARP");
+        // (A source of the test's own: compiled now, not one built with the program.)
+        let clamp = make_with(&warp.device, &source, crate::host::compile_now).expect("the clamp must compile on WARP");
         const KIND_DRAW: u32 = 0;
         const STRIDE: u32 = 16;
         const BUDGET_CAP: u32 = 1 << 27;
