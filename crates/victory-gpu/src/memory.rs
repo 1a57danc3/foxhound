@@ -82,6 +82,23 @@ const COPIES: u32 = (1 << 12) - 1;
 const PAGE: u64 = 1 << 16;
 /// An arena's bytes.
 const ARENA: u64 = 64 << 20;
+
+/// `VICTORY_BY_ADDRESS_UNWATCHED=1` (off): a page shaders touch by address
+/// that is committed but has no answer from the write watch (title memory
+/// reserved at an address of the title's own, neither write-watched nor a
+/// view) is given an arena page anyway, taken whole at every look
+/// ([`Memory::bring`]), instead of being turned down every frame (its reads
+/// then gave 0: the w5f street drive, a page a frame; the software ray
+/// tracing stash, about 300 a frame). Read once.
+fn by_address_unwatched() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BY_ADDRESS_UNWATCHED").is_some_and(|v| v == "1"))
+}
+
+/// Since the start: pages turned down because they are not committed, or
+/// committed with no answer from the write watch; and pages taken although
+/// unwatched ([`by_address_unwatched`]). For the by-address line.
+pub(crate) static TURNED_DOWN: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 /// What is compared at a time.
 const PIECE: usize = 4096;
 /// Pages held, at most (3 GiB).
@@ -289,11 +306,34 @@ impl Memory {
             return false;
         }
         let at = (page * PAGE) as usize;
-        let ours = crate::texture::committed(at as *const u8, PAGE as usize)
-            && crate::watch::writes(at, at + PAGE as usize, true).is_some();
+        let committed = crate::texture::committed(at as *const u8, PAGE as usize);
+        let watched = committed && crate::watch::writes(at, at + PAGE as usize, true).is_some();
+        // `VICTORY_BY_ADDRESS_UNWATCHED`: committed memory the write watch has
+        // no answer for is taken too ([`Memory::bring`] then takes it whole at
+        // every look, as it does any page without an answer).
+        let ours = watched || (committed && by_address_unwatched());
         if !ours {
             self.refused.insert(page);
             self.stats.unknown += 1;
+            let why = usize::from(committed);
+            TURNED_DOWN[why].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // The first pages turned down, each with why: once a page.
+            static SAID: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if said.len() < 32 && !said.contains(&page) {
+                said.push(page);
+                tracing::warn!(
+                    address = format_args!("{:#x}", page * PAGE),
+                    why = if committed {
+                        "committed, but the write watch has no answer for it (neither write-watched nor a view: VICTORY_WATCH_ALL_RESERVES or VICTORY_BY_ADDRESS_UNWATCHED)"
+                    } else {
+                        "not committed"
+                    },
+                    "title memory by address: a page shaders touch is turned down; their accesses there read 0 or are dropped"
+                );
+            }
+        } else if !watched {
+            TURNED_DOWN[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         ours
     }
@@ -816,7 +856,8 @@ impl Memory {
             "title memory by address: {} pages ({} MB) in {} arenas, {} copies in all; per frame {:.0} dispatches that read, {:.0} that build, \
              {:.1} pages that had no copy, {:.1} pages turned down, {:.1} results brought back; {:.0} pages looked at, {:.1} KB changed, \
              {:.1} packed structures ({} there), {:.2} ms; {} windows; since the last line {} KB of packed structures came and {} of them went, \
-             and pages for constants {}, views written {}, others {}, upload memory {}, faults in all {}",
+             and pages for constants {}, views written {}, others {}, upload memory {}, faults in all {}; turned down since the start: \
+             {} not committed, {} committed with no write-watch answer; taken unwatched (VICTORY_BY_ADDRESS_UNWATCHED) {}",
             self.pages.len(),
             (self.pages.len() as u64 * PAGE) >> 20,
             self.arenas.len(),
@@ -838,7 +879,10 @@ impl Memory {
             s.came[1],
             s.came[2],
             s.came[3],
-            self.faulted
+            self.faulted,
+            TURNED_DOWN[0].load(std::sync::atomic::Ordering::Relaxed),
+            TURNED_DOWN[1].load(std::sync::atomic::Ordering::Relaxed),
+            TURNED_DOWN[2].load(std::sync::atomic::Ordering::Relaxed),
         );
         self.stats.from = Some((now, self.frame));
     }
