@@ -160,7 +160,7 @@ namespace Foxhound
 
     // launcher.ini: key=value lines; in a value a line break is written as \n, a backslash as two.
     // v0.8.2's launcher reads the same file. A value it does not know is written under "<key>.v2" as
-    // "<value>;<what the key itself holds>", and the key itself gets the nearest value v0.8.2 knows (gap-gap-8-1: a
+    // "<value>;<what the key itself holds>", and the key itself gets the nearest value v0.8.2 knows (a
     // 3440 output read there as 1440p ran the stock output). If the key changed since (v0.8.2 was used meanwhile), the
     // key wins.
     class Store
@@ -664,7 +664,7 @@ namespace Foxhound
         public static Opt[] Options(Card card)
         {
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
-            // Only limits under the card's own memory: one at or above it changes nothing (upscaling-fg-8).
+            // Only limits under the card's own memory: one at or above it changes nothing.
             List<string> vramValues = new List<string> { "auto" }, vramNames = new List<string> { "Auto (what Windows gives; card: " + cardText + ")" };
             foreach (int gb in new int[] { 6, 8, 10, 12, 16, 20, 24 })
                 if (VramOffered(card, gb)) { vramValues.Add(gb.ToString()); vramNames.Add(gb + " GB"); }
@@ -677,7 +677,7 @@ namespace Foxhound
                 new Opt("Picture", "display", "Display", false, "fullscreen",
                     new string[] { "fullscreen", "borderless", "windowed" },
                     new string[] { "Fullscreen (black bars as needed)", "Borderless window", "Window with a title bar (shows fps)" },
-                    "How the game's window is shown (the game sets it when it starts). Fullscreen keeps the picture's aspect ratio with black bars when the monitor differs; the 3440x1440 ultrawide resolution keeps its wide output. Exclusive fullscreen is not available."),
+                    "How the game's window is shown (the game sets it when it starts). Fullscreen keeps the picture's aspect ratio with black bars when the monitor differs (not with FSR frame generation: the picture is stretched to the monitor then), and scales a picture larger than the monitor down to it; the 3440x1440 ultrawide resolution keeps its wide output. Fullscreen draws at the monitor's own pixels on a scaled desktop. Exclusive fullscreen is not available."),
                 new Opt("Picture", "dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance", "ultraperformance" },
                     new string[] { "Off (the game's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)", "Ultra Performance (scene at 33%)" },
@@ -830,12 +830,13 @@ namespace Foxhound
             "VICTORY_STALE_TEXTURES", "VICTORY_FLIP_REQUEUE", "VICTORY_TEXTURE_LOOK_MS", "VICTORY_NEUTRAL_ALPHA", "VICTORY_QUERIES",
             "VICTORY_CARD_STEPS_ASIDE",
             "VICTORY_KEEP_SHOWN", "VICTORY_PRESSURE_RELATIVE", "VICTORY_QUEUE_SNAPSHOT", "VICTORY_TEXTURE_STAGE_MS",
-            // Host-only switches (launcher-13): toggling one for an A/B no longer sends the shaders through again.
+            // Host-only switches: toggling one for an A/B no longer sends the shaders through again.
             "VICTORY_PLACED_WAIT", "VICTORY_PLACED_READS", "VICTORY_FPS_OVERLAY", "VICTORY_GPU_RO_SKIP", "VICTORY_GPU_RO_GUARD",
             "VICTORY_CARD_WORDS_KEPT", "VICTORY_JOIN_COPIES", "VICTORY_CARD_STEPS", "VICTORY_LOOSE_READ", "VICTORY_STREAM_BOUND", "VICTORY_PAGE_REUSE",
             "VICTORY_PIPELINE_WAIT_MS", "VICTORY_PIPELINE_WAIT_ALL", "VICTORY_SCREEN_WAIT_MS", "VICTORY_COMPUTE_WAIT_MS", "VICTORY_PIPELINE_FRAME_CAP_MS",
             "VICTORY_PIPELINE_REWAIT", "VICTORY_FACE_SHAPES_WAIT_MS", "VICTORY_PIPELINE_JOURNAL", "VICTORY_BCPACK_NEUTRAL", "VICTORY_D3D12_CHECK",
             "VICTORY_LAUNCHER_DIR",
+            "VICTORY_RT_WALKS", "VICTORY_AMBIENT_SHAPE", "VICTORY_STREAMLINE_NO_ROUTE", "VICTORY_DPI_AWARE", "VICTORY_DISPLAY_MODE",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -874,7 +875,7 @@ namespace Foxhound
 
         // AMD's FidelityFX DLLs (the player's own copy of the SDK: never shipped here). FSR upscaling loads the upscaler
         // (streamline/fsr_upscale.rs); FSR frame generation the loader and the frame generation (streamline/fsr.rs).
-        // Each feature is checked for its own (gap-gap-8-2: 0.8.3 asked all three of both).
+        // Each feature is checked for its own (0.8.3 asked all three of both).
         public static readonly string[] FfxUpscaler = { "amd_fidelityfx_upscaler_dx12.dll" };
         public static readonly string[] FfxFrameGen = { "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll" };
 
@@ -1088,7 +1089,7 @@ namespace Foxhound
         }
 
         // Values a launcher.ini holds that no row lists (a 0.8.3.2 "1200", a VRAM limit this card cannot use, another
-        // card's frame generation): back to the row's default, so what the row shows is what is passed (launcher-7).
+        // card's frame generation): back to the row's default, so what the row shows is what is passed.
         public static void Normalize(Store s, Card card)
         {
             foreach (Opt o in Options(card))
@@ -1161,7 +1162,7 @@ namespace Foxhound
             if (s.Get("stats", "off") == "on") env["VICTORY_PANEL"] = "1";
             if (s.Get("fps_counter", "off") == "on") env["VICTORY_FPS_OVERLAY"] = "1";
             // "Save PC memory": the 16 GB window layout as one set, with the lock-free reads it was meant to go with
-            // (launcher-4: 0.8.3 set the first two on every PC with 16 GB or less).
+            // (0.8.3 set the first two on every PC with 16 GB or less).
             if (s.Get("pc_memory", "normal") == "save")
             {
                 env["VICTORY_WINDOW_KB"] = "1024"; env["VICTORY_WINDOW_TAILS"] = "1";
@@ -1292,8 +1293,8 @@ namespace Foxhound
             return m.Success ? int.Parse(m.Groups[1].Value) : 0;
         }
 
-        // Under this much card memory: the Series S profile, at the first start and in Recommended alike (launcher-14:
-        // 0.8.3 sent 10-11 GB cards to Series S at the first start and to Series X here). The Series X profile takes
+        // Under this much card memory: the Series S profile, at the first start and in Recommended alike
+        // (0.8.3 sent 10-11 GB cards to Series S at the first start and to Series X here). The Series X profile takes
         // about 11.6 GB at 1440p; a 12 GB card reports a little less than 12.
         public const double SeriesXGb = 11.5;
 
@@ -1375,7 +1376,7 @@ namespace Foxhound
             }
             else if (fsrWhy == null && (!card.Nvidia || series == 0))
             {
-                // AMD, Intel and older NVIDIA cards: FSR upscaling at the same sizes (upscaling-fg-4: 0.8.3 never set it).
+                // AMD, Intel and older NVIDIA cards: FSR upscaling at the same sizes (0.8.3 never set it).
                 picks.Add(new KeyValuePair<string, string>("fsr", "auto"));
                 picks.Add(new KeyValuePair<string, string>("fsr_mode", mode));
                 notes.Add("No DLSS on this card: FSR upscaling (FSR 4 where AMD's driver offers it, else 3.1). Not measured on the development PC.");
@@ -1708,7 +1709,7 @@ namespace Foxhound
         bool filling;
         public readonly Label Hint;
         public event Action<Opt> Changed;
-        // (196: "Frame generation under 30 fps" fits; launcher-15, the F1 menu had 130.)
+        // (196: "Frame generation under 30 fps" fits; the F1 menu had 130.)
         const int LabelWidth = 196, Row = 32;
 
         public OptionsPanel(Store store, Card card, bool menu, int width, Label hint)
@@ -1832,7 +1833,7 @@ namespace Foxhound
             Opt o = (Opt)c.Tag;
             if (c.SelectedIndex < 0 || c.SelectedIndex >= o.Values.Length) return;
             string value = o.Values[c.SelectedIndex];
-            // Software ray tracing puts up to 4 GB more on the card (memory-residency-12): asked on a card under 12 GB.
+            // Software ray tracing puts up to 4 GB more on the card: asked on a card under 12 GB.
             if (o.Key == "rt" && value == "software" && card.Gb > 0 && card.Gb < 12
                 && MessageBox.Show(c.FindForm(),
                     string.Format("Software ray tracing places up to 4 GB more on the card. This card has {0:0.#} GB: the game's memory can overflow into the PC's memory, which is slower, and frame rates can fall far.\n\nTurn it on anyway?", card.Gb),
@@ -2639,7 +2640,7 @@ namespace Foxhound
         readonly bool playAtOnce;
         readonly bool prepareOnly;
 
-        // The settings' version this launcher writes (launcher-6): a launcher.ini without it is from 0.8.3 or before.
+        // The settings' version this launcher writes: a launcher.ini without it is from 0.8.3 or before.
         const string SettingsVersion = "2";
 
         const string Welcome =
@@ -3009,7 +3010,7 @@ namespace Foxhound
 
         // Asks victory.exe about the title profile for the chosen game, shows it, then runs `then` (on this thread).
         // victory.exe hashes the game's executable (100 MB and more): asked on a thread of its own. Asked again at every
-        // Play, so files placed while this window is open count (launcher-11).
+        // Play, so files placed while this window is open count.
         void CheckProfile(Action then)
         {
             string exe = store.Get("game_exe", "");
@@ -3144,7 +3145,7 @@ namespace Foxhound
 
         // The "PROFILE ..." line victory.exe printed for `arguments` (title-profile status or install), or why there is
         // none. Its output is read as it comes, so a full pipe cannot hold it up, and a victory.exe that does not answer
-        // within a minute is ended (launcher-8: 0.8.3 read to the end first, so its time limit never fired).
+        // within a minute is ended (0.8.3 read to the end first, so its time limit never fired).
         static string AskVictory(string victory, string arguments, Dictionary<string, string> env)
         {
             try
@@ -3185,7 +3186,7 @@ namespace Foxhound
             }
             bool upgraded = store.Has("recommended_asked") && store.Get("settings_version", "") != SettingsVersion;
             // A 0.8.3 or older launcher.ini with DLSS off and no Streamline folder: taken as "off for want of the folder",
-            // so giving the folder turns DLSS on, as after a first start (launcher-6).
+            // so giving the folder turns DLSS on, as after a first start.
             if (upgraded && store.Get("dlss", "balanced") == "off" && Settings.StreamlineDir(store).Length == 0) store.Set("dlss_off_no_folder", "1");
             playWhenReady = playAtOnce;
             string exe = store.Get("game_exe", "");
@@ -3571,7 +3572,7 @@ namespace Foxhound
                 List<string> parts = new List<string>();
                 foreach (KeyValuePair<string, string> p in env) if (p.Key != "VICTORY_GAME_DIR") parts.Add(p.Key + "=" + p.Value);
                 parts.Sort(StringComparer.Ordinal);
-                // The header: what was chosen, the title profile, what of it is not passed and why (gap-gap-8-3), and the
+                // The header: what was chosen, the title profile, what of it is not passed and why, and the
                 // switches passed, last (scripts read "switches: " to the line's end).
                 List<string> lost = Settings.NotApplied(store, card);
                 log.WriteLine("# launcher " + Application.ProductVersion + "; card: " + card.Name + string.Format(" {0:0.#} GB", card.Gb) + "; console=" + console +

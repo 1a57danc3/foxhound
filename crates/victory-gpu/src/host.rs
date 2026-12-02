@@ -2317,10 +2317,13 @@ fn plane_pass() -> Option<&'static PlanePass> {
 fn composer_aside(format: DXGI_FORMAT) -> Option<Result<crate::compose::Composer, String>> {
     type Slot = Option<(i32, Option<Result<crate::compose::Composer, String>>)>;
     static SLOT: Mutex<Slot> = Mutex::new(None);
-    let make = move || {
-        let made = host()
+    let made_now = move || {
+        host()
             .ok_or_else(|| "no host".to_string())
-            .and_then(|host| crate::compose::Composer::new(host, format).map_err(|e| e.to_string()));
+            .and_then(|host| crate::compose::Composer::new(host, format).map_err(|e| e.to_string()))
+    };
+    let make = move || {
+        let made = made_now();
         let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((f, kept)) = slot.as_mut()
             && *f == format.0
@@ -2341,8 +2344,16 @@ fn composer_aside(format: DXGI_FORMAT) -> Option<Result<crate::compose::Composer
         _ => {
             *slot = Some((format.0, None));
             drop(slot);
-            let _ = std::thread::Builder::new().name("victory-composer".into()).spawn(make);
-            None
+            match std::thread::Builder::new().name("victory-composer".into()).spawn(make) {
+                Ok(_) => None,
+                // No thread for it: made here (else the slot waited for a thread that never
+                // came, and every present after was left out).
+                Err(e) => {
+                    tracing::warn!(error = %e, "the display composer's thread did not start: it is made on the presenting thread");
+                    *SLOT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    Some(made_now())
+                }
+            }
         }
     }
 }
@@ -2362,14 +2373,37 @@ fn composer_aside_on() -> bool {
 }
 
 /// The two-plane composer for `format`: made aside ([`composer_aside_on`],
-/// `None` while it is being made) or here.
-fn composer_for(host: &Host, format: DXGI_FORMAT) -> Option<Result<crate::compose::Composer, String>> {
-    if composer_aside_on() {
-        composer_aside(format)
-    } else {
-        Some(crate::compose::Composer::new(host, format).map_err(|e| e.to_string()))
+/// `None` while it is being made) or here. With `wait` (black bars: a present
+/// without the composer shows nothing) this thread waits up to half a second
+/// for the one being made aside: the pipeline is still made on its own thread,
+/// which is what keeps the present from slowing, and the presents of the first
+/// frames are not left out (they were, with frame generation, for as long as
+/// it took). The presents left out while it is made are counted in one line.
+fn composer_for(host: &Host, format: DXGI_FORMAT, wait: bool) -> Option<Result<crate::compose::Composer, String>> {
+    if !composer_aside_on() {
+        return Some(crate::compose::Composer::new(host, format).map_err(|e| e.to_string()));
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(if wait { 500 } else { 0 });
+    loop {
+        if let Some(made) = composer_aside(format) {
+            let skipped = COMPOSER_SKIPPED.swap(0, Ordering::Relaxed);
+            if skipped > 0 {
+                tracing::info!(skipped, "the display composer is made: presents left out while it was being made");
+            }
+            return Some(made);
+        }
+        if std::time::Instant::now() >= until {
+            if wait {
+                COMPOSER_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            }
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
+
+/// Presents with black bars left out while the composer was being made aside.
+static COMPOSER_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
 /// One of our HLSL programs: the bytes compiled when the crate was built ([`crate::shaders`]),
 /// or, for a form not among them, compiled now (said once per entry).
@@ -12777,10 +12811,11 @@ impl Host {
         // differently shaped fullscreen display that would stretch it, so
         // compose into a monitor-sized buffer with black bars instead.
         let source_size = (desc.Width as u32, desc.Height);
-        let target_size = fullscreen_output_size(source_size);
-        let fit = target_size.map_or([1.0, 1.0], |output| {
-            crate::compose::fit_span(source_size, output)
-        });
+        let fitted = fullscreen_output_size(source_size);
+        // (The buffer the size this process sees the monitor at; the fit by the
+        // shape of its mode in pixels.)
+        let target_size = fitted.map(|(buffer, _)| buffer);
+        let fit = fitted.map_or([1.0, 1.0], |(_, mode)| crate::compose::fit_span(source_size, mode));
         let letterbox = target_size.is_some();
         let composite = if let Some(planes) = planes {
             Some(planes)
@@ -12829,7 +12864,7 @@ impl Host {
             });
         }
         if composite.is_some() && p.composer.is_none() {
-            let Some(made) = composer_for(self, format) else {
+            let Some(made) = composer_for(self, format, letterbox) else {
                 if letterbox {
                     drop(presenter);
                     return None;
@@ -12882,7 +12917,7 @@ impl Host {
             }
         }
         if composite.is_some() && p.composer.is_none() {
-            let Some(made) = composer_for(self, format) else {
+            let Some(made) = composer_for(self, format, letterbox) else {
                 if letterbox {
                     drop(presenter);
                     return None;
@@ -13238,6 +13273,12 @@ impl Host {
                     .CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None)
                     .and_then(|s| s.cast::<IDXGISwapChain3>())
             });
+            let path = match (&fsr, &proxied) {
+                (Some(_), _) => "FidelityFX's frame interpolation swap chain",
+                (None, Some(Ok(_))) => "Streamline's proxy",
+                (None, Some(Err(_))) => "plain (Streamline's proxy refused)",
+                (None, None) => "plain",
+            };
             let swap_chain = if let Some(swap_chain) = fsr { swap_chain } else { match proxied {
                 Some(Ok(swap_chain)) => {
                     crate::streamline::swap_chain_made(true, None);
@@ -13259,9 +13300,29 @@ impl Host {
                     factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?,
                 ),
             } };
+            // Every chain, the plain one too: the system's Alt+Enter would take it to exclusive
+            // full screen, which this presenter does not follow (its buffers are the picture's
+            // size, the window is styled by `VICTORY_DISPLAY`). Asked of the factory that made it.
+            match swap_chain.GetParent::<IDXGIFactory1>() {
+                Ok(parent) => {
+                    let _ = parent.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+                }
+                Err(_) => {
+                    let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+                }
+            }
             let copy = self.new_list()?;
             copy.close();
-            tracing::info!(width, height, format = format.0, "presenting to a window");
+            let mut client = windows::Win32::Foundation::RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            tracing::info!(
+                width,
+                height,
+                format = format.0,
+                path,
+                window = ?(client.right - client.left, client.bottom - client.top),
+                "presenting to a window (the window's size now; the display choice may restyle it in its first seconds, said by its own line)"
+            );
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
                 swap_chain,
@@ -13318,15 +13379,21 @@ fn bars_failed<T>() -> Option<T> {
     None
 }
 
-/// A monitor-sized target only when the fullscreen picture needs bars. The
-/// explicitly selected ultrawide profile keeps its existing fill behavior.
+/// A monitor-sized target, and the shape the picture is fitted to, when the
+/// fullscreen picture needs bars, or when it is larger than the monitor's mode
+/// in pixels (the program's own 3840x2160 output on a smaller monitor: left to
+/// the swap chain's scaling, a player's picture was white; the composer now
+/// scales it into a monitor-sized buffer). The explicitly selected ultrawide
+/// profile keeps its existing fill behavior. The fit is worked out from the
+/// mode in pixels, not from the size this process sees, which Windows' display
+/// scale rounds.
 ///
 /// `VICTORY_FIT_BARS=0`: no bars (stretched, as before). `VICTORY_FIT_AS=<W>x<H>`
 /// (a test): the monitor is taken to be that size, so the bars and frame
 /// generation with them can be seen on a 16:9 monitor (Windows then squeezes
 /// the result into the window). After a failure to draw the bars
 /// ([`bars_failed`]), none for the rest of the session.
-fn fullscreen_output_size(source: (u32, u32)) -> Option<(u32, u32)> {
+fn fullscreen_output_size(source: (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
     static MONITOR: OnceLock<((u32, u32), (u32, u32))> = OnceLock::new();
     static ENABLED: OnceLock<bool> = OnceLock::new();
     static AS: OnceLock<Option<(u32, u32)>> = OnceLock::new();
@@ -13378,7 +13445,28 @@ fn fullscreen_output_size(source: (u32, u32)) -> Option<(u32, u32)> {
         let _ = MONITOR.set(sizes);
         sizes
     };
-    if same_shape(source, mode) { None } else { Some(monitor) }
+    let fitted = fit_decision(source, monitor, mode)?;
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::info!(
+            ?source,
+            buffer = ?monitor,
+            ?mode,
+            bars = !same_shape(source, mode),
+            larger = source.0 > mode.0 || source.1 > mode.1,
+            "fullscreen: the picture is composed into a monitor-sized buffer"
+        );
+    });
+    Some(fitted)
+}
+
+/// [`fullscreen_output_size`]'s choice for a picture of `source` on a monitor
+/// this process sees as `monitor` whose mode in pixels is `mode`: the buffer
+/// (`monitor`) and the shape the picture is fitted to (`mode`), or `None`
+/// where the swap chain shows the picture as it is (its shape, and no larger).
+fn fit_decision(source: (u32, u32), monitor: (u32, u32), mode: (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
+    let larger = source.0 > mode.0 || source.1 > mode.1;
+    (!same_shape(source, mode) || larger).then_some((monitor, mode))
 }
 
 /// The monitor of `hwnd`: its size as this process sees it (scaled by
@@ -13424,7 +13512,24 @@ fn same_shape(source: (u32, u32), output: (u32, u32)) -> bool {
 
 #[cfg(test)]
 mod shape_tests {
-    use super::same_shape;
+    use super::{fit_decision, same_shape};
+
+    /// A picture larger than the monitor's mode is composed into a
+    /// monitor-sized buffer even with the monitor's shape (the program's own
+    /// 3840x2160 on a 2560x1440 monitor); one of its shape and no larger is
+    /// left to the swap chain; the fit follows the mode in pixels where the
+    /// process sees the monitor scaled.
+    #[test]
+    fn larger_pictures_are_scaled_down_by_the_composer() {
+        let qhd = (2560, 1440);
+        assert_eq!(fit_decision((3840, 2160), qhd, qhd), Some((qhd, qhd)));
+        assert_eq!(fit_decision((2560, 1440), qhd, qhd), None);
+        assert_eq!(fit_decision((1920, 1080), qhd, qhd), None);
+        // 16:10 at 150 %: the buffer the size seen, the fit the mode's shape.
+        assert_eq!(fit_decision((2560, 1440), (1707, 1067), (2560, 1600)), Some(((1707, 1067), (2560, 1600))));
+        // A 4K monitor at 175 %, seen as 2194x1234: 2560x1440 is not larger than its mode.
+        assert_eq!(fit_decision((2560, 1440), (2194, 1234), (3840, 2160)), None);
+    }
 
     /// 16:9 on 16:9 screens, scaled or sold as such, takes no bars; 21:9 and
     /// 16:10 do.
