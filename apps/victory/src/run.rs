@@ -122,10 +122,15 @@ pub fn run(
     // The title profile for this executable (or the one in the folder given),
     // if one is there (docs/title-profile-format.md): read before anything
     // asks it.
+    // This build, and the profile state, on the error stream whatever the
+    // log filter (a log at `warn` still says them).
+    eprintln!("foxhound {} ({})", env!("CARGO_PKG_VERSION"), env!("VICTORY_COMMIT"));
     crate::title_profile::load(exe);
     // The BCPack format's tables, from the profile or the player's file
-    // (none: said at the first packed texture, which then fails).
-    victory_hle::modules::dstorage::give_bcpack_tables(crate::title_profile::bcpack_tables());
+    // (none: packed textures are filled flat grey, `VICTORY_BCPACK_NEUTRAL`).
+    let bcpack = crate::title_profile::bcpack_tables();
+    eprintln!("{}", crate::title_profile::run_line(bcpack.is_ok()));
+    victory_hle::modules::dstorage::give_bcpack_tables(bcpack);
     // `VICTORY_DPI_AWARE=1`: before any window or monitor is asked about.
     victory_hle::modules::lifecycle::dpi_aware();
     let cfg = victory_core::Config::load()?;

@@ -343,7 +343,7 @@ struct BakeSync {
 /// list). Without a profile, none.
 fn bake_shader(shader: &crate::pipeline::Shader) -> bool {
     static ANY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ANY.get_or_init(|| crate::title::has("bake", "bake uploads")) {
+    if !*ANY.get_or_init(|| crate::title::has_any(&["bake", "bake_geometry"], "bake uploads")) {
         return false;
     }
     let h = shader.hash.as_str();

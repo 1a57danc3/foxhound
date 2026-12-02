@@ -1575,7 +1575,7 @@ pub(crate) fn interface_composite(pipeline: &crate::pipeline::host::HostPipeline
     if !*ANY.get_or_init(|| crate::title::has("interface_composite", "telling the picture before the interface apart (frame generation)")) {
         return false;
     }
-    crate::title::hashes("interface_composite").iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash))
+    crate::title::all_held("interface_composite", |hash| pipeline.stages.iter().any(|s| s.shader.hash == hash))
 }
 
 /// Whether draws are looked at for the colour without the interface: frame

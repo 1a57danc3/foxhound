@@ -171,10 +171,11 @@ enum Command {
     /// Show the resolved configuration and check it.
     Config,
     /// The title profile for an executable (or its folder): `status` prints
-    /// one line, `loaded <folder>`, `other-version <folder>`, `refused
-    /// <folder>: <why>` or `not-loaded`; `install <profile.toml>` checks the
-    /// chosen profile against the executable and copies it and its tables to
-    /// %LOCALAPPDATA%\foxhound\profiles\<hash> (docs/title-profile-format.md).
+    /// one line starting `PROFILE loaded`, `PROFILE not-loaded` or `PROFILE
+    /// refused`, with the groups, tables, roles and BCPack table file found;
+    /// `install <profile.toml>` checks the chosen profile and its tables and
+    /// copies them to %LOCALAPPDATA%\foxhound\profiles\<hash>, then prints the
+    /// same line (docs/title-profile-format.md).
     TitleProfile {
         #[command(subcommand)]
         action: ProfileAction,

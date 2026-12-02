@@ -209,6 +209,8 @@ fn child(
         const IDLE_PRIORITY_CLASS: u32 = 0x40;
         Command::new(exe)
             .args(["warm", "--threads", &threads.max(1).to_string(), "--these", &list.join(",")])
+            // The title's executable and its hash: each child would hash it again.
+            .envs(crate::title_profile::child_env())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

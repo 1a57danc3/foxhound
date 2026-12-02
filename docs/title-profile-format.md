@@ -1,18 +1,49 @@
 # Title profiles
 
-The engine is generic: a translator of console and system interfaces. What it knows of one title (where to patch its executable, which of its shaders play which role for the engine, and data tables) lives in a **title profile**, a file kept outside this repository. The engine reads one at start if one is there; without one, it runs the title as generically as it can, and every feature that needs the profile is off (said once in the log).
+The engine is generic: a translator of console and system interfaces. What it knows of one title (where to patch its executable, which of its shaders play which role for the engine, and data tables) lives in a **title profile**, a file kept outside this repository. The engine reads one at start if one is there. Without one it runs the title as generically as it can, every feature that needs the profile is off, and the log says which.
 
 This repository holds the engine side only: the reader (`crates/victory-profile`), the roles it knows, the refusal rules, and tests with a made-up executable. It holds no profile of any real title.
 
 ## Where a profile is looked for
 
-In order, the first that has a `profile.toml` for this executable:
+In order:
 
 1. the folder named by `VICTORY_TITLE_PROFILE_DIR`;
-2. the folder of the title's executable;
-3. `%LOCALAPPDATA%\foxhound\profiles\<hash>`, where `<hash>` is the BLAKE3 hash of the executable's file in hex.
+2. `%LOCALAPPDATA%\foxhound\profiles\<hash>`, where `<hash>` is the BLAKE3 hash of the executable's file in hex: what the launcher's **Load title profile…** installs, so a profile installed on purpose wins over a stray copy;
+3. the folder of the title's executable;
+4. the folder of `victory.exe`;
+5. the launcher's folder (`VICTORY_LAUNCHER_DIR`, which the launcher passes);
+6. one level of folders inside 3 to 5 (an archive unpacked as it is, `install\profile.toml`).
 
-A profile found for another executable is passed by, with a line. The launcher's **Load title profile…** button runs `victory title-profile install <profile.toml> <executable>`: the chosen profile is checked against the executable (another version, or a malformed profile, is refused and nothing is copied), then it and the table files beside it are copied into the third place. `victory title-profile status <executable>` prints one line (`loaded`, `other-version`, `refused`, `not-loaded`), which the launcher shows; without a profile loaded it greys the options that need one. The shader commands take the executable from `VICTORY_TITLE_EXE` (the launcher sets it), else the folder they are given.
+In each folder the engine reads `profile.toml`, then any other `profile*.toml` (a browser's renamed copy such as `profile (1).toml`). The first profile for this executable is used. If there is none, the first profile for another copy of the executable is used for its shaders' roles and tables only (see below). When more than one profile is found, the log names the one used and the others. When none is found, the log lists every folder searched and the executable's hash.
+
+Profile files are read as UTF-8 (with or without a byte-order mark) or as UTF-16 with its mark.
+
+### A changed or updated executable
+
+A profile names the executable it is for by the hash of its file. A profile for another copy (a patched or updated executable) is still used for its shaders' roles and its tables. Its patch groups (output size, upscaler route, frame rate) and places are not used, because their offsets belong to the other file; the log says so (`exe=differs`). If a copy kept beside the executable (a `.bak` or `.orig`, or another file named after it) is the one the profile is for, the log says to put that copy back. `VICTORY_PROFILE_ANY_EXE=0` refuses such a profile whole instead.
+
+### The launcher's line
+
+`victory title-profile status <executable>` prints one line that starts with `PROFILE `:
+
+- `PROFILE loaded <folder> | groups=<a,b> | tables=ok|missing:<name,..> | roles=<n>/<N> | bcpack=ok|missing`, then ` | exe=differs` for a profile of another copy and ` | others=<files>` for profiles found and not used;
+- `PROFILE not-loaded | searched=<folder>;<folder>;.. | bcpack=ok|missing`;
+- `PROFILE refused <why> | <file>`.
+
+`roles=<n>/<N>` counts the roles below that the profile names shaders for (a family counts once). The launcher shows the line and, without a profile loaded, greys the options that need one. **Load title profile…** runs `victory title-profile install <profile> <executable>`. The chosen profile and its table files are checked first, and nothing is copied if one is missing or malformed. Then they are copied into place 2 under the names the profile gives, whatever names they had (a renamed download is found by its hash). The command then prints the same line. Picking `bcpack-tables.bin` by mistake installs the profile beside it.
+
+The run prints the profile state and its own version on the error stream whatever the log filter, so a log at `warn` still shows them. The shader commands take the executable from `VICTORY_TITLE_EXE` (the launcher sets it), else the folder they are given.
+
+### The BCPack table file
+
+Textures packed with BCPack need the format's table file, `bcpack-tables.bin`, which is not part of this repository. The engine takes the first usable one of:
+
+1. the file `VICTORY_BCPACK_TABLES` names;
+2. the profile's `bcpack` table (checked against the hash the profile gives);
+3. a `bcpack*.bin` file in the places above, with or without a profile.
+
+Each must parse; one that does not is said, and the next is tried. Without any, packed textures are filled with flat grey blocks of their kind and a line says how many (`VICTORY_BCPACK_NEUTRAL=0`: such reads fail instead, as in 0.8.3, and their textures keep whatever their memory held).
 
 ## The file
 
@@ -37,24 +68,23 @@ offset = 0x5678                 # or value = 0x48, a number
 
 [[shader]]
 role = "bake"                   # what the engine does with it
-hash = "0123456789abcdef"       # the engine's 16-hex id of the program
-# or, for shaders known by name:
+hash = "0123456789abcdef"       # the engine's 16-hex id of the program (roles told by hash)
+# or, for roles told by name:
 # name_len = 24
 # name_fnv = "…16 hex…"         # FNV-1a 64 of the name
-
-# or by the 16-byte digest the shader's container carries:
+# or, for roles told by digest (the 16 bytes the shader's container carries):
 # digest = "…32 hex…"
 
 [[code_patch]]                  # a patch of a shader's own code before translation
 role = "tiled_light_writers"
-digest = "…32 hex…"             # or hash = "…16 hex…"
+digest = "…32 hex…"             # by digest only: the translator has nothing else at hand
 offset = 0x40                   # in the program
 expect = "…hex…"                # the bytes there; a shader that differs is left alone
 replace = "…hex…"               # as many bytes as `expect`
 
 [[table]]
 name = "bcpack"
-file = "bcpack-tables.dat"     # beside profile.toml
+file = "bcpack-tables.bin"      # beside profile.toml (or in the places above)
 blake3 = "…64 hex…"
 ```
 
@@ -74,41 +104,53 @@ A patch's `replace` is a template. Each value is written little-endian, and only
 | `upscaler_mode` | u8 | the FidelityFX quality mode (0 native AA to 4 ultra performance) |
 | `upscaler_scale` | f32 | that mode's scale |
 
-The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`VICTORY_NATIVE_1440P`, `VICTORY_NATIVE_ULTRAWIDE`, `VICTORY_RENDER_1080P`), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `VICTORY_FSR_PATH`), and `frame_rate` for a frame rate. A group is applied all or nothing: every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group (not the profile); a width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once.
+The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`VICTORY_NATIVE_1440P`, `VICTORY_NATIVE_ULTRAWIDE`, `VICTORY_RENDER_1080P`), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `VICTORY_FSR_PATH`), and `frame_rate` for a frame rate. A group is applied all or nothing. Every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group, not the profile. A width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once.
 
-A group writes every one of its sites each time it is applied, whatever the values. For some values a site's result can equal what the program already holds there, or a site can redirect a load to a literal holding the same value the stock constant holds. The engine does not skip such sites, because a rule that skips sites for particular values would be logic about one program. The program behaves the same, but its image is not byte for byte what code that skipped those writes made. Profiles are checked against such code by behaviour, not by bytes alone, where this applies.
+A group writes every one of its sites each time it is applied, whatever the values. For some values a site's result can equal what the program already holds there, or a site can redirect a load to a literal holding the same value the stock constant holds. The engine does not skip such sites, because a rule that skips sites for particular values would be logic about one program. The program behaves the same, but its image is not byte for byte what code that skipped those writes made. Where this applies, profiles are checked against such code by behaviour, not by bytes alone.
 
 ## Roles
 
-A role names what the engine does with a shader, never what the title calls it:
+A role names what the engine does with a shader, never what the title calls it. Each role's shaders are told in one way only: by the engine's **hash** of the program (the 16 hex digits the frame listings print), by its container's **digest**, or by its **name** (`name_len` and `name_fnv`). A shader told in another way could never be matched; it is left out with a line.
 
-| Role | The engine… |
-|---|---|
-| `bake` | uploads the textures it picks by index before it draws |
-| `bake_geometry` | treats it as the geometry stage of a bake |
-| `interface_composite` | takes the picture before it as the scene without the interface (frame generation) |
-| `scene_kernel_64` | runs it 64 lanes wide |
-| `leave_out` | does not run it by default (`VICTORY_LEAVE_OUT` adds hashes; `VICTORY_LEAVE_OUT_PROFILE=0` runs the role's shaders) |
-| `early_pipeline` | makes its pipeline early |
-| `face_shapes` | gives it the blend-shape map made at creation |
-| `ambient.*` | uses it for the stand-in for indirect light (each sub-role one input) |
-| `water.*` | applies the water fixes to it; `water.leave_out`: does not run it with `VICTORY_WATER_LEAVE_OUT=1` (the launcher's water setting "nopatches") |
-| `pass.*` | counts it in the culling census under that number (`pass.0` to `pass.8`) |
+| Role | Told by | The engine… |
+|---|---|---|
+| `bake` | hash | uploads the textures a bake's pixel shader picks by index before it draws, and makes its pipelines at creation |
+| `bake_geometry` | hash | treats it as the geometry stage of a bake (catching pixel shaders the profile does not list) |
+| `interface_composite` | hash | takes the picture before the pipeline that holds every shader of the role as the scene without the interface (frame generation) |
+| `scene_input` | hash | makes its pipeline at creation, before the first frame needs it |
+| `face_shapes` | hash | gives it the blend-shape map made at creation, and makes its pipeline once at its first use |
+| `leave_out` | hash | does not run it (`VICTORY_LEAVE_OUT` adds hashes; `VICTORY_LEAVE_OUT_PROFILE=0` runs the role's shaders) |
+| `lds_unbounded` | hash | translates it without the shared-memory bounds checks (`VICTORY_LDS_UNBOUNDED=0`: bounded like every other) |
+| `rt_resolve` | name | leaves it out of cold pipeline making while ray tracing is skipped |
+| `probe_ray_activation` | name | leaves it out of cold pipeline making while probe rays are skipped |
+| `ambient.*` | name | uses it for the stand-in for indirect light: `ambient.resolve`, `ambient.radiance`, `ambient.air`, `ambient.miss`, one input each |
+| `water.*` | hash | `water.leave_out`: does not run it with `VICTORY_WATER_LEAVE_OUT=1` (the launcher's water setting "nopatches"); other `water.` roles are accepted and read by nothing in this version |
+| `pass.*` | hash | counts it in the culling census under that number (`pass.0` to `pass.8`) |
+| `scene_kernel_64` | digest | gives programs of groups of 64 the wave-wide form on a 32-lane host |
+| `wave_wide` | digest | gives programs of groups of 128 the wave-wide form on a 32-lane host |
+| `wave_wide_refused` | digest | gives the wave-wide form to programs otherwise refused (`VICTORY_WAVE_WIDE_REFUSED`) |
+| `meet_lowering` | digest | lets the halves of a two-wave group meet per console wave where not every thread arrives (`VICTORY_MEET_LOWERING`) |
+| `tile_list_append` | digest | replaces a tile-list program's wave-wide slot allocation with one slot per lane (`VICTORY_WATER_TILE_APPEND`) |
+| `tile_list_local_plain` | digest | sends that program's tiles with local lights to the plain list (`VICTORY_WATER_LOCAL_PLAIN`) |
+| `tiled_light_writers` | digest | lets every lane of a tiled light program write where one lane did (`VICTORY_WATER_ALL_WRITE`) |
+| `shadow_rays` | name | treats the program's rays as shadow rays (`VICTORY_SHADOW_RAYS_LIT`) |
+| `early_pipeline` | hash | accepted, and read by nothing in this version |
+| `cull_census` | hash | accepted, and read by nothing in this version |
 
-The translator's roles (`scene_kernel_64`, `wave_wide`, `wave_wide_refused`, `tile_list_append`, `tiled_light_writers`, `tile_list_local_plain`, `shadow_rays`) and code patches decide how shaders are translated: the profile's translation key (a digest of those alone, with the format number) is part of the shader cache's key, so a profile that changes a translation translates anew, and one that changes only other roles does not. The run and the shader commands (`victory shaders`, `victory warm`) read the same profile in the same way.
+Translator roles: `scene_kernel_64`, `wave_wide`, `wave_wide_refused`, `meet_lowering`, `tile_list_append`, `tiled_light_writers`, `tile_list_local_plain`, `shadow_rays`, `lds_unbounded`.
 
-Other roles: `scene_input` (pipelines made at creation), `rt_resolve` and `probe_ray_activation` (left out of cold pipeline making), `cull_census` (a diagnostic count).
+The translator roles and the code patches decide how shaders are translated. The profile's translation key (a digest of those alone, with the format number) is part of the shader cache's key, so a profile that changes a translation translates anew, and one that changes only other roles does not. The run and the shader commands (`victory shaders`, `victory warm`) read the same profile in the same way. The run logs the shaders per role it read (`title profile: shaders per role`).
 
-A role the engine does not know is left out with a line, not an error.
+A role the engine does not know is left out with a line, not an error. A `[[code_patch]]` given by hash is read, said, and never applied, because code patches are matched by digest.
 
 ## Refusals
 
-- **Another executable:** the whole profile is refused.
+- **Another executable:** used for its roles and tables only (see above), or refused whole with `VICTORY_PROFILE_ANY_EXE=0`.
 - **Another format number:** the whole profile is refused (read before the rest, so a newer format with new keys is said as such).
 - **Patch sites that overlap**, in one group or in two: the whole profile is refused.
-- **A table file that is not a plain name** beside the profile (a folder, a drive, a stream): the whole profile is refused.
+- **A table file that is not a plain name** (a folder, a drive, a stream): the whole profile is refused.
 - **A patch group whose stock bytes differ** at any of its sites (or cannot be read): the group is skipped whole; nothing of it is written. Other groups are checked on their own.
-- **A table whose file is missing or hashes otherwise:** refused; the feature that needs it is off.
+- **A table whose file is missing or hashes otherwise:** that table is refused, and the launcher's line says `tables=missing:<name>`; the feature that needs it is off (for `bcpack`, see the BCPack table file above).
 - **A malformed entry:** the whole profile is refused, with the entry named.
 
 Every line says file names and hashes, never title words.
