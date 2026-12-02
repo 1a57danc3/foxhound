@@ -861,6 +861,30 @@ static TILED_PAGES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// only: what the frame line's "copies" are made of.
 pub(crate) static REFRESH_PATHS: [[AtomicU64; 4]; 3] = [const { [const { AtomicU64::new(0) }; 4] }; 3];
 
+/// Since the last frame-rate line: the write watch's answers asked by
+/// refreshes and their microseconds (the cost a newly watched reservation
+/// adds); since the start: copies marked not watched for good (they are
+/// copied whole from then on). Log only.
+pub(crate) static WATCH_ASKED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Since the start: reservations at an address of the title's own given a
+/// write watch (`VICTORY_WATCH_ALL_RESERVES`), their MB, and those refused
+/// with it (made again without).
+pub(crate) static RESERVES_WATCHED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// A reservation of `bytes` at the title's own address was given a write
+/// watch (`ok`), or was refused with it and made without.
+pub fn reserve_watched(bytes: u64, ok: bool) {
+    if ok {
+        RESERVES_WATCHED[0].fetch_add(1, Ordering::Relaxed);
+        RESERVES_WATCHED[1].fetch_add(bytes, Ordering::Relaxed);
+    } else {
+        RESERVES_WATCHED[2].fetch_add(1, Ordering::Relaxed);
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!(bytes, "a reservation was refused with a write watch: made without it (VICTORY_WATCH_ALL_RESERVES)"));
+    }
+}
+
 /// With [`windows_tiled`]: a buffer for a window of `size` bytes in card
 /// memory the CPU maps, reserved (its pages get tiles of
 /// `crate::tilepool::Kind::Mapped` as they are filled), if it is to be
@@ -5818,7 +5842,11 @@ impl Shadow {
         }
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
             let planned = WRITTEN.with_borrow_mut(|written| {
-                let now = crate::watch::writes_into(from, to, true, written)?;
+                let asking = std::time::Instant::now();
+                let answer = crate::watch::writes_into(from, to, true, written);
+                WATCH_ASKED[0].fetch_add(1, Ordering::Relaxed);
+                WATCH_ASKED[1].fetch_add(asking.elapsed().as_micros() as u64, Ordering::Relaxed);
+                let now = answer?;
                 // (A range whose blocks rest after a write has no guard now.)
                 let guarded = self.watched.load(Ordering::Relaxed) == GUARDED || crate::watch::guarded(from, to);
                 self.watched.store(if guarded { GUARDED } else { 1 }, Ordering::Relaxed);
@@ -5836,6 +5864,7 @@ impl Shadow {
                 return tally(0, copied);
             }
             self.watched.store(NOT_WATCHED, Ordering::Relaxed);
+            WATCH_ASKED[2].fetch_add(1, Ordering::Relaxed);
         }
         if let Some(copied) = self.refresh_unwatched_diff(from, to) {
             return tally(1, copied);

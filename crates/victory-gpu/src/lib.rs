@@ -156,6 +156,8 @@ pub use shadow::{
     title_memory_write_combined,
 };
 #[cfg(windows)]
+pub use shadow::reserve_watched;
+#[cfg(windows)]
 pub use watch::{
     SoftViews, kernel_writing, soft_view_guards, title_memory_allocated, title_memory_decommitted, title_memory_freed,
     title_memory_freeing_span, title_memory_made_real,

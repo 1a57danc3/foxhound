@@ -12036,6 +12036,22 @@ impl Meter {
                     closing / 1000.0
                 );
             }
+            {
+                let [asked, us] = [0, 1].map(|i| crate::shadow::WATCH_ASKED[i].swap(0, Ordering::Relaxed) as f64 / frames);
+                let unwatched = crate::shadow::WATCH_ASKED[2].load(Ordering::Relaxed);
+                let reserves = crate::shadow::RESERVES_WATCHED.each_ref().map(|a| a.load(Ordering::Relaxed));
+                if asked > 0.0 || reserves[0] + reserves[2] > 0 {
+                    tracing::info!(
+                        "write watch asked by refreshes per frame: {asked:.0}, {:.2} ms; copies not watched for good since the start: \
+                         {unwatched}; reservations at the title's own address given a write watch (VICTORY_WATCH_ALL_RESERVES): {} \
+                         ({} MB), refused with it {}",
+                        us / 1000.0,
+                        reserves[0],
+                        reserves[1] >> 20,
+                        reserves[2],
+                    );
+                }
+            }
             let past = crate::descriptor::host::PAST_SHARE[0].swap(0, Ordering::Relaxed);
             if past > 0 {
                 tracing::info!(

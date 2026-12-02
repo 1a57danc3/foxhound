@@ -94,6 +94,12 @@ const ADDRESS_32BIT: u64 = 4;
 /// The host's write watching (not in windows-sys' memory module).
 const MEM_WRITE_WATCH: u32 = 0x20_0000;
 
+/// [`virtual_alloc_traced`]'s `VICTORY_WATCH_ALL_RESERVES` (off). Read once.
+fn watch_all_reserves() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WATCH_ALL_RESERVES").is_some_and(|v| v == "1"))
+}
+
 /// Address space kept free for the title above 4 GiB from the start
 /// (`VICTORY_TITLE_SPARE_MB`, 8,192 unless set, 0: none). On some PCs the
 /// window is full by the time the title asks for its 6.5 GB heap
@@ -309,7 +315,19 @@ pub extern "system" fn XMemVirtualAlloc(
             kind |= MEM_WRITE_WATCH;
         }
     }
-    let mut allocate = || {
+    // `VICTORY_WATCH_ALL_RESERVES=1` (off): a reservation at an address the
+    // title gives itself is write-watched too (the flag is a property of
+    // the reservation: only on a call that reserves, never on a commit into
+    // one, and never on a placeholder). Without it such memory is neither
+    // watched nor a view, and its copies are copied whole at every use.
+    let watch_added = !constrained
+        && watch_all_reserves()
+        && kind & MEM_RESERVE != 0
+        && kind & (MEM_RESERVE_PLACEHOLDER | MEM_WRITE_WATCH) == 0;
+    if watch_added {
+        kind |= MEM_WRITE_WATCH;
+    }
+    let mut allocate = |kind: u32| {
         // SAFETY: the title's own arguments, cleaned of console bits; the
         // parameter points at `requirements`, which outlives the call.
         unsafe {
@@ -328,7 +346,17 @@ pub extern "system" fn XMemVirtualAlloc(
             )
         }
     };
-    let mut at = if constrained && refuse_for_test(size) { std::ptr::null_mut() } else { allocate() };
+    let mut at = if constrained && refuse_for_test(size) { std::ptr::null_mut() } else { allocate(kind) };
+    // Refused with the watch it was given here: as before, without it (counted).
+    if watch_added {
+        if at.is_null() {
+            kind &= !MEM_WRITE_WATCH;
+            at = allocate(kind);
+            victory_gpu::reserve_watched(size as u64, false);
+        } else {
+            victory_gpu::reserve_watched(size as u64, true);
+        }
+    }
     if at.is_null() && constrained {
         // No room in the title's window: the spare kept for it goes, and the
         // request is tried again.
@@ -339,7 +367,7 @@ pub extern "system" fn XMemVirtualAlloc(
         let spare = error.raw_os_error() != Some(ERROR_COMMITMENT_LIMIT as i32)
             && release_title_spare(highest <= u32::MAX as usize);
         if spare {
-            at = allocate();
+            at = allocate(kind);
         }
         tracing::warn!(
             size,
