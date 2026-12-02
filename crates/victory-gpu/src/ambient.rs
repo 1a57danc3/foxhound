@@ -890,14 +890,14 @@ mod tests {
             miss: Some(name(b"CS_TestMiss_")),
         };
         let role = |c: &[u8]| role_in(c, &names);
-        assert_eq!(role(b"..CS_Program36.."), Some(Role::Resolve));
-        assert_eq!(role(b"..CS_Program35.."), Some(Role::Radiance));
-        assert_eq!(role(b"CS_Program34"), Some(Role::Air));
+        assert_eq!(role(b"..CS_Test_Resolve_00000001_Wrapped.."), Some(Role::Resolve));
+        assert_eq!(role(b"..CS_Test_Radiance_00000002.."), Some(Role::Radiance));
+        assert_eq!(role(b"CS_Test_Air_00000003"), Some(Role::Air));
         assert_eq!(role(b"CS_Resolve"), None);
-        assert_eq!(role(b"..CS_Program33.."), Some(Role::Miss));
-        assert_eq!(role(b"..CS_Program31.."), None);
-        assert_eq!(role(b"..CS_Program15.."), None);
-        assert_eq!(role(b"..CS_Program32"), None);
+        assert_eq!(role(b"..CS_TestMiss_00000004_Wrapped.."), Some(Role::Miss));
+        assert_eq!(role(b"..CS_TestMiss_Extra_00000005_Wrapped.."), None);
+        assert_eq!(role(b"..CS_Other_TestMiss_00000006_Wrapped.."), None);
+        assert_eq!(role(b"..CS_TestMiss_0000000"), None);
     }
 
     #[test]
