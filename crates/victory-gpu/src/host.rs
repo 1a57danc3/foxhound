@@ -12495,7 +12495,7 @@ impl Meter {
             }
             crate::pool::log();
             prof::line();
-            if crate::resource::held_only() {
+            if crate::resource::held_levels() {
                 let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
                 let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));
                 tracing::info!(
@@ -13616,7 +13616,10 @@ impl Host {
         VIDEO_PEAK[1].fetch_min(own.Budget, Ordering::Relaxed);
         VIDEO_PEAK[2].fetch_max(shared.CurrentUsage, Ordering::Relaxed);
         VIDEO_PEAK[3].fetch_add(1, Ordering::Relaxed);
-        Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+        let memory = [budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage];
+        // (For what is made without asking for room: `resource::over_budget`.)
+        crate::resource::note_video_memory(memory);
+        Some(memory)
     }
 
     /// One look at the card's memory of our own, at most every tenth of a

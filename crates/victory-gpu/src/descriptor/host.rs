@@ -503,8 +503,8 @@ fn neutral() -> Option<&'static ID3D12Resource> {
     neutral_of(Neutral::Flat)
 }
 
-/// The gray stand-in texture of `kind`, made once: colour 0x80, alpha just
-/// under a half (`VICTORY_NEUTRAL_ALPHA`, 0 to 255; unset: 127).
+/// The gray stand-in texture of `kind`, made once: colour 0x80, alpha a half
+/// (`VICTORY_NEUTRAL_ALPHA`, 0 to 255; unset: 128, as in 0.8.2).
 fn neutral_of(kind: Neutral) -> Option<&'static ID3D12Resource> {
     static TEXTURES: [std::sync::OnceLock<Option<ID3D12Resource>>; 4] = [const { std::sync::OnceLock::new() }; 4];
     TEXTURES[kind as usize].get_or_init(|| make_neutral(kind)).as_ref()
@@ -526,11 +526,13 @@ fn make_neutral(kind: Neutral) -> Option<ID3D12Resource> {
     // for before what it names goes.
     unsafe {
         // Colour 0x80 (the middle, for colour, normal and material textures alike);
-        // alpha 0x7F, just under a half, so that surfaces cut out by alpha (leaves,
-        // fences, wires) are discarded while their texture is not there, and not
-        // drawn as grey or stippled sheets. After VIctory-Belobug-AMD 803a301c
-        // (eikkapine). `VICTORY_NEUTRAL_ALPHA=128`: as before.
-        let alpha = std::env::var("VICTORY_NEUTRAL_ALPHA").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0x7f);
+        // alpha 0x80, a half, as in 0.8.2. `VICTORY_NEUTRAL_ALPHA=127`: just under a
+        // half, so that surfaces cut out by alpha (leaves, fences, wires) are
+        // discarded while their texture is not there, and not drawn as grey or
+        // stippled sheets (after VIctory-Belobug-AMD 803a301c, eikkapine). 0.8.3 had
+        // that by default without a comparison; whole vehicles drawn with a cut-out
+        // test can vanish with it while their textures load, so it waits for one.
+        let alpha = std::env::var("VICTORY_NEUTRAL_ALPHA").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0x80);
         for pixel in std::slice::from_raw_parts_mut(data, 256).chunks_exact_mut(4) {
             pixel.copy_from_slice(&[0x80, 0x80, 0x80, alpha]);
         }
@@ -599,6 +601,12 @@ fn make_neutral(kind: Neutral) -> Option<ID3D12Resource> {
     }
 }
 
+/// Whether DXGI format `format` is read as integers: the UINT and SINT formats
+/// and the stencil planes' views.
+fn integer_format(format: u32) -> bool {
+    matches!(format, 3 | 4 | 7 | 8 | 12 | 14 | 17 | 18 | 22 | 25 | 30 | 32 | 36 | 38 | 42 | 43 | 47 | 50 | 52 | 57 | 59 | 62 | 64)
+}
+
 /// Makes the descriptor of a gray stand-in ([`neutral_of`]) for a slot of
 /// `view` at `at`, if the view is a 2D texture's or an array's (with
 /// [`neutral_all_kinds`] also a 1D, 3D or cube texture's, of a stand-in of
@@ -611,11 +619,22 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
     const TEXTURE3D: u32 = 8;
     const TEXTURECUBE: u32 = 9;
     const TEXTURECUBE_ARRAY: u32 = 10;
-    let dimension = match view {
-        View::Shader(_, Some(desc)) => desc[1],
-        View::Placed(false, resource, desc) if resource[0] != 1 => desc[1],
-        _ => 0,
+    let (dimension, format) = match view {
+        View::Shader(_, Some(desc)) => (desc[1], desc[0]),
+        View::Placed(false, resource, desc) if resource[0] != 1 => (desc[1], desc[0]),
+        _ => (0, 0),
     };
+    // A view read as integers (UINT, SINT, a stencil plane) takes the typed null: the
+    // stand-in's view is UNORM, and an integer read of it is undefined (float, UNORM, SNORM
+    // and block-compressed views read it as a half). Said once.
+    if integer_format(crate::resource::pc_format(format)) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(format, "a view read as integers gets a null view, not the gray stand-in (said once)");
+        });
+        null_for(view, at);
+        return None;
+    }
     let all = neutral_all_kinds();
     let srv = |dimension, anonymous| D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -7376,7 +7395,12 @@ enum Kin {
     /// One of the same format and shape in another size: the same texture
     /// with more or fewer levels, as a title streams it.
     Sized,
-    /// A view of the same dimension, of another texture.
+    /// A view of the same dimension, of another texture, read the same way:
+    /// its format of the same family and the same component mapping, and
+    /// neither texture one that is drawn into (0.8.3 took any of the same
+    /// dimension, so that with `VICTORY_KEEP_SHOWN=2` a slot could go on
+    /// showing a render target or a texture of another format: wrong colours
+    /// while the new one loads).
     Other,
     /// A view no shader that reads the one can read.
     None,
@@ -7396,6 +7420,13 @@ impl Kin {
 
 /// [`Kin`] of the view `old`, which a slot shows, and `new`.
 fn kin(old: &View, new: &View) -> Kin {
+    /// `D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL`.
+    const TARGET: u32 = 0x3;
+    // (A view description's format is word 0, its component mapping word 2.)
+    let read_alike = |from: &[u32], to: &[u32]| {
+        crate::resource::family(crate::resource::pc_format(from[0])) == crate::resource::family(crate::resource::pc_format(to[0]))
+            && from[2] == to[2]
+    };
     if same_placed_texture(old, new) {
         return Kin::Same;
     }
@@ -7403,25 +7434,38 @@ fn kin(old: &View, new: &View) -> Kin {
         if a[0] == 1 || b[0] == 1 || from[1] != to[1] {
             return Kin::None;
         }
-        // (Width, 64 bits, height, depth and levels, format: words 4 to 8.)
+        // (Width, 64 bits, height, depth and levels, format: words 4 to 8;
+        // the flags word 12.)
         if a[0] == b[0] && a[2..13] == b[2..13] {
             return Kin::Moved;
         }
         let (wide, high) = ([a[4], b[4]].map(u64::from), [a[6], b[6]].map(u64::from));
         return if from[0] == to[0] && a[0] == b[0] && wide[0] * high[1] == wide[1] * high[0] {
             Kin::Sized
-        } else {
+        } else if read_alike(from, to) && (a[12] | b[12]) & TARGET == 0 {
             Kin::Other
+        } else {
+            Kin::None
         };
     }
-    let dimension = |view: &View| match view {
-        View::Placed(false, resource, desc) if resource[0] != 1 => desc[1],
-        View::Shader(r, Some(desc)) if crate::resource::buffer_bytes(*r as crate::object::This).is_none() => desc[1],
-        _ => 0,
+    // Dimension, the view's words, and whether its texture is drawn into.
+    let look = |view: &View| -> Option<(u32, [u32; 3], bool)> {
+        match view {
+            View::Placed(false, resource, desc) if resource[0] != 1 => {
+                Some((desc[1], [desc[0], desc[1], desc[2]], resource[12] & TARGET != 0))
+            }
+            View::Shader(r, Some(desc)) if crate::resource::buffer_bytes(*r as crate::object::This).is_none() => {
+                Some((desc[1], [desc[0], desc[1], desc[2]], crate::resource::drawn_into(*r as crate::object::This)))
+            }
+            _ => None,
+        }
     };
-    match (dimension(old), dimension(new)) {
-        (0, _) | (_, 0) => Kin::None,
-        (a, b) if a == b => Kin::Other,
+    match (look(old), look(new)) {
+        (Some((a, from, old_target)), Some((b, to, new_target)))
+            if a != 0 && a == b && read_alike(&from, &to) && !old_target && !new_target =>
+        {
+            Kin::Other
+        }
         _ => Kin::None,
     }
 }
@@ -8245,6 +8289,18 @@ mod tests {
         assert_eq!([read(1), read(2)], [second, 0]);
     }
 
+    /// Views read as integers get no gray stand-in; float, UNORM, SNORM and
+    /// block-compressed views do.
+    #[test]
+    fn integer_views_get_no_gray_stand_in() {
+        for format in [42, 43, 30, 62, 47, 22, 25] {
+            assert!(integer_format(format), "{format}");
+        }
+        for format in [2, 10, 26, 28, 29, 31, 41, 46, 61, 71, 83, 95, 98] {
+            assert!(!integer_format(format), "{format}");
+        }
+    }
+
     /// What may stand for a texture that is not there yet: one of its kind in
     /// another place or size; another one only if asked; nothing a shader
     /// cannot read in its place.
@@ -8267,7 +8323,18 @@ mod tests {
         assert_eq!(kin(&old, &view(texture, 98, 4, 0x2000_0000)), Kin::Moved);
         assert_eq!(kin(&old, &view(twice, 98, 4, 0x2000_0000)), Kin::Sized);
         assert_eq!(kin(&old, &view(square, 98, 4, 0x2000_0000)), Kin::Other);
-        assert_eq!(kin(&old, &view(twice, 83, 4, 0x2000_0000)), Kin::Other);
+        // Another texture stands in only if it is read the same way: a format of the same
+        // family (the sRGB view of 98 is 99), the same mapping, and not drawn into.
+        assert_eq!(kin(&old, &view(square, 99, 4, 0x2000_0000)), Kin::Other);
+        assert_eq!(kin(&old, &view(twice, 83, 4, 0x2000_0000)), Kin::None);
+        let mut swizzled = view(square, 98, 4, 0x2000_0000);
+        if let View::Placed(_, _, desc) = &mut swizzled {
+            desc[2] = 0x1688;
+        }
+        assert_eq!(kin(&old, &swizzled), Kin::None);
+        let mut target = square;
+        target[12] = 0x1;
+        assert_eq!(kin(&old, &view(target, 98, 4, 0x2000_0000)), Kin::None);
         assert_eq!(kin(&old, &view(texture, 98, 9, 0x2000_0000)), Kin::None);
         assert_eq!(kin(&old, &view(buffer, 98, 1, 0x2000_0000)), Kin::None);
         for (kin, kept) in [(Kin::Same, [true; 3]), (Kin::Moved, [false, true, true]), (Kin::Sized, [false, true, true]), (Kin::Other, [false, false, true]), (Kin::None, [false; 3])] {
