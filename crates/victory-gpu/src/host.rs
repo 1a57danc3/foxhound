@@ -5884,7 +5884,7 @@ impl Host {
         let declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
         // (Of a copy with a declared range here, that says it.)
         let looked: Vec<crate::picked::Range> =
-            picked.looked.iter().filter(|l| !declared.iter().any(|(s, _)| Arc::ptr_eq(s, &l.0))).cloned().collect();
+            not_among(picked.looked.iter().cloned(), declared.iter().map(|(s, _)| Arc::as_ptr(s) as usize), |l| Arc::as_ptr(&l.0) as usize);
         let sent_as = match order {
             Some(order) => {
                 *order += 1;
@@ -5911,6 +5911,8 @@ impl Host {
         // A copy whose shader writes are declared for the first time gets
         // its bytes from before, whole.
         let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
+        // The copies `dirty` holds, by address (made at the first one declared for the first time).
+        let mut in_dirty: Option<AddressSet> = None;
         for shadow in declared.iter().map(|d| &d.0).chain(looked.iter().map(|l| &l.0)) {
             if shadow.card_make_before(|size| {
                 let before = self.uav_buffer(crate::shadow::card_hash_bytes(size))?;
@@ -5918,7 +5920,8 @@ impl Host {
                 Some(before)
             }) {
                 whole.push(shadow.clone());
-                if !dirty.iter().any(|(s, _)| Arc::ptr_eq(s, shadow)) {
+                let set = in_dirty.get_or_insert_with(|| dirty.iter().map(|(s, _)| Arc::as_ptr(s) as usize).collect());
+                if set.insert(Arc::as_ptr(shadow) as usize) {
                     dirty.push((shadow.clone(), Vec::new()));
                 }
             }
@@ -5975,7 +5978,7 @@ impl Host {
                     // pass: a wait between each copy and its pass had the
                     // card do them one after the other.
                     let mut sent = Vec::new();
-                    let mut transitioned = Vec::new();
+                    let mut transitioned = AddressSet::default();
                     if let Some(own) = &own {
                         own.record(self, list, &dirty, |shadow| looks.as_ref().is_some_and(|l| l.hold(shadow)));
                     }
@@ -5995,8 +5998,7 @@ impl Host {
                         traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
                         if own.is_none() && before.is_some() && !ranges.is_empty() {
                             let raw = shadow.buffer.as_raw();
-                            if !transitioned.contains(&raw) {
-                                transitioned.push(raw);
+                            if transitioned.insert(raw as usize) {
                                 sent.push(transition(
                                     &shadow.buffer,
                                     D3D12_RESOURCE_STATE_COPY_DEST,
@@ -6013,8 +6015,9 @@ impl Host {
                     let differs_gpu = work.differs.0.GetGPUVirtualAddress();
                     let jobs_gpu = work.jobs.0.GetGPUVirtualAddress();
                     let jobs_cap = (work.jobs.2 / 8) as u32;
+                    let whole_set: AddressSet = whole.iter().map(|s| Arc::as_ptr(s) as usize).collect();
                     for (shadow, ranges) in &dirty {
-                        let is_whole = whole.iter().any(|s| Arc::ptr_eq(s, shadow));
+                        let is_whole = whole_set.contains(&(Arc::as_ptr(shadow) as usize));
                         if !is_whole && ranges.is_empty() {
                             continue;
                         }
@@ -9979,6 +9982,18 @@ pub(crate) type ByCopy<T> = std::collections::HashMap<usize, T, std::hash::Build
 /// but our own.
 #[derive(Default)]
 pub(crate) struct AddressHash(u64);
+
+/// A set of addresses (of copies, of buffers) with [`AddressHash`]: the membership tests of a
+/// submission's copies in one look each, where a scan of the list was one per pair (some
+/// thousands of copies a submission).
+type AddressSet = std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>;
+
+/// The items of `items` whose key (`key`) is not among `listed`, in their order: what
+/// `items.filter(|i| !listed.any(|l| l == key(i)))` gives, in one pass over each.
+fn not_among<T>(items: impl Iterator<Item = T>, listed: impl Iterator<Item = usize>, key: impl Fn(&T) -> usize) -> Vec<T> {
+    let listed: AddressSet = listed.collect();
+    items.filter(|i| !listed.contains(&key(i))).collect()
+}
 
 impl std::hash::Hasher for AddressHash {
     fn finish(&self) -> u64 {
@@ -14853,5 +14868,63 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(ram_idle_ms(Some(0)), 2_000);
         // Missing falls back to normal
         assert_eq!(ram_idle_ms(None), 10_000);
+    }
+}
+
+#[cfg(test)]
+mod address_set_tests {
+    use super::*;
+
+    /// The scan it replaces.
+    fn not_among_by_scan(items: &[(usize, u32)], listed: &[usize]) -> Vec<(usize, u32)> {
+        items.iter().filter(|i| !listed.iter().any(|&l| l == i.0)).copied().collect()
+    }
+
+    /// A small generator of mixed inputs: repeats, overlaps, addresses 16 apart as copies' are.
+    fn mixed(seed: u64, n: usize, spread: usize) -> Vec<usize> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                0x1_0000_0000 + ((x >> 33) as usize % spread) * 16
+            })
+            .collect()
+    }
+
+    #[test]
+    fn not_among_gives_what_the_scan_gave_in_the_same_order() {
+        for (seed, n, m, spread) in [(1, 0, 5, 10), (2, 7, 0, 10), (3, 50, 50, 40), (4, 300, 120, 200), (5, 1000, 1000, 5000)] {
+            let items: Vec<(usize, u32)> = mixed(seed, n, spread).into_iter().enumerate().map(|(k, a)| (a, k as u32)).collect();
+            let listed = mixed(seed + 100, m, spread);
+            let by_set = not_among(items.iter().copied(), listed.iter().copied(), |i| i.0);
+            assert_eq!(by_set, not_among_by_scan(&items, &listed), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn an_address_set_inserts_once() {
+        let mut s = AddressSet::default();
+        assert!(s.insert(0x1000));
+        assert!(!s.insert(0x1000));
+        assert!(s.contains(&0x1000) && !s.contains(&0x1010));
+    }
+
+    /// A bench by hand (`cargo test -p victory-gpu --lib address_set_tests::bench -- --ignored
+    /// --nocapture`): a submission's sizes, the scan against the set.
+    #[test]
+    #[ignore]
+    fn bench_not_among_against_the_scan() {
+        for n in [256usize, 2048, 8192] {
+            let items: Vec<(usize, u32)> = mixed(7, n, n * 4).into_iter().enumerate().map(|(k, a)| (a, k as u32)).collect();
+            let listed = mixed(8, n, n * 4);
+            let t0 = std::time::Instant::now();
+            let a = not_among_by_scan(&items, &listed);
+            let scan = t0.elapsed();
+            let t1 = std::time::Instant::now();
+            let b = not_among(items.iter().copied(), listed.iter().copied(), |i| i.0);
+            let set = t1.elapsed();
+            assert_eq!(a, b);
+            println!("{n} copies each: scan {scan:?}, set {set:?}");
+        }
     }
 }
