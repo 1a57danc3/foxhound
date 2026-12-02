@@ -627,6 +627,8 @@ pub(crate) fn sync_heaps() {
         let began = std::time::Instant::now();
         let copied = host.copied_begin(step as usize);
         let samplers = heap.samplers();
+        // (The heap's size taken here: the heap itself is not shared with the jobs.)
+        let heap_count = heap.desc.count;
         let in_place = sync_in_place() && step == 32 && crate::safecopy::on();
         let found: Vec<std::sync::Mutex<SyncPart>> = parts.chunks(pages_a_job).map(|_| Default::default()).collect();
         crate::land::each_view(true, found.len(), &|n| {
@@ -647,7 +649,7 @@ pub(crate) fn sync_heaps() {
                 let past_from = first_slot.max(u64::from(mirrored_count));
                 if end_slot > past_from {
                     host::title_slots_past_share(end_slot - past_from, end_slot - 1, mirrored_count);
-                    past_share_page(from, to, start, step, mirrored_count, heap.desc.count, samplers);
+                    past_share_page(from, to, start, step, mirrored_count, heap_count, samplers);
                 }
                 if first_slot >= u64::from(mirrored_count) {
                     let past = ((to - start as usize) as u64).div_ceil(step) - first_slot;
