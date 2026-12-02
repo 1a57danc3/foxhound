@@ -10963,11 +10963,15 @@ impl Batch {
         }
         let started = std::time::Instant::now();
         let before = PREPARING[0].load(Ordering::Relaxed);
+        // Those known to copy nothing are left out first, with one take of the journal for all
+        // of them (as the refreshes of copies do), not one take per copy on the helpers.
+        let due: Vec<_> = {
+            let j = (!journal_short()).then(crate::watch::read_journal);
+            due.into_iter().filter(|(shadow, from, to)| !nothing_new_with(shadow, j.as_ref(), *from, *to - *from)).collect()
+        };
         crate::shadow::wide_each(due.len(), move |i| {
             let (shadow, from, to) = &due[i];
-            if !shadow.nothing_new(*from, *to - *from) {
-                Self::update(shadow, *from, *to);
-            }
+            Self::update(shadow, *from, *to);
         });
         // The time counted is the time it took, not the threads' sum.
         let summed = PREPARING[0].load(Ordering::Relaxed).saturating_sub(before);
