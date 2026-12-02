@@ -3716,6 +3716,8 @@ pub fn title_memory_notes_gathered<R>(f: impl FnOnce() -> R) -> R {
 
 pub fn title_memory_remapped(at: usize, len: usize) {
     crate::texback::remapped(at, len);
+    // (`VICTORY_STREAM_BOUND`: a texture whose memory was mapped anew ends no stream.)
+    crate::texture::live_freed(at, len);
     open(&mut title_memory_changed(at, len), at, at.saturating_add(len));
 }
 
@@ -3726,6 +3728,7 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 /// its bits ([`PUBLISHED`]) with no view behind it.
 pub fn title_memory_unmapping(at: usize, len: usize) {
     crate::texback::remapped(at, len);
+    crate::texture::live_freed(at, len);
     let mut g = title_memory_changed(at, len);
     if CHANGING.get().0 && len != 0 {
         CHANGING.set((true, true));
@@ -3750,6 +3753,10 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
     crate::shadow::write_combined_freed(at, len);
+    // (`VICTORY_STREAM_BOUND`: textures whose memory went end no stream.)
+    if len != 0 {
+        crate::texture::live_freed(at, len);
+    }
     // (With no length, the allocation's end found before it goes: read-only
     // intervals of neighbouring allocations were merged when noted.)
     let whole = len == 0 && crate::shadow::gpu_readonly_noted();
