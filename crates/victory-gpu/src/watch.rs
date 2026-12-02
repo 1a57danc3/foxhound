@@ -181,6 +181,19 @@ impl Journal {
         }
     }
 
+    /// How many of the pages `[first, last)` were written after asking
+    /// `since` (all of them for 0): [`any_written_after`]'s count.
+    fn written_after_count(&self, first: usize, last: usize, since: u64) -> usize {
+        if since == 0 {
+            return last.saturating_sub(first);
+        }
+        if last.saturating_sub(first) <= 4 {
+            (first..last).filter(|page| self.written_fast.get(page).is_some_and(|&w| w > since)).count()
+        } else {
+            self.written.range(first..last).filter(|(_, &w)| w > since).count()
+        }
+    }
+
     fn any_written_after(&self, first: usize, last: usize, since: u64) -> bool {
         if since == 0 {
             return true;
@@ -1253,6 +1266,14 @@ pub(crate) fn writes_into(start: usize, end: usize, guarded: bool, out: &mut Vec
 /// this checks `published(start, end)` before acquiring `Asking::hold` or calling
 /// `kernel_written` (`GetWriteWatch`), eliminating both the doomed kernel syscall
 /// and per-call `Vec` allocation on guarded view-memory textures.
+/// Diagnostics (`VICTORY_DETILE_COUNT=1`, `crate::texture`): of the pages of
+/// `[start, end)`, how many the journal has written after asking `since`,
+/// and how many there are.
+pub(crate) fn pages_written_after(start: usize, end: usize, since: u64) -> (usize, usize) {
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    (journal().written_after_count(first, last, since), last.saturating_sub(first))
+}
+
 pub(crate) fn writes_since(start: usize, end: usize, since: u64, allow_guarded: bool) -> Option<(u64, bool, bool)> {
     if allow_guarded && soft().is_none() {
         materialize(start, end.saturating_sub(start));

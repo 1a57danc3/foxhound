@@ -11952,6 +11952,22 @@ impl Meter {
                      hold still (the runtime remapping it); the rest is reading, hashing and detiling"
                 );
             }
+            let d: Vec<f64> = crate::texture::DETILES.iter().map(|a| a.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+            if d[0] > 0.0 {
+                tracing::info!(
+                    "textures detiled whole per frame: {:.1}, {:.1} MB; of those after a named write (VICTORY_DETILE_COUNT=1): {:.1}, \
+                     {:.0} pages with {:.0} written; written share at most 1/16: {:.1}, at most 1/4: {:.1}, at most 1/2: {:.1}, more: {:.1}",
+                    d[0],
+                    d[1] / (1 << 20) as f64,
+                    d[2],
+                    d[3],
+                    d[4],
+                    d[5],
+                    d[6],
+                    d[7],
+                    d[8],
+                );
+            }
             let [through, left, filled, short] =
                 [0, 1, 2, 3].map(|i| crate::texture::UNLOCKED[i].swap(0, Ordering::Relaxed) as f64 / frames);
             if through + left + filled > 0.0 {

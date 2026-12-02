@@ -533,6 +533,28 @@ fn exact_unlocked() -> bool {
 /// submitting thread is not running while it lasts (run 93: 240-310 ms of
 /// its own time a frame beside 1,100-1,800 ms of "textures"): it waits.
 /// These say for what.
+/// Since the last frame-rate line: textures detiled (each detile is of the
+/// whole texture, see this file's header), their bytes; and with
+/// `VICTORY_DETILE_COUNT=1`, of the detiles after a write the write watch or
+/// the guards named: how many, their pages, the pages written of them, and
+/// how many had at most 1/16, at most 1/4, at most 1/2 or more of their
+/// pages written. Log only: sizes what a detile of the written pages alone
+/// would spare.
+pub(crate) static DETILES: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
+/// `VICTORY_DETILE_COUNT=1` (off): [`DETILES`]' written share, at the cost
+/// of one more look at the write watch's journal for each detile it names.
+pub(crate) fn detile_count() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DETILE_COUNT").is_some_and(|v| v == "1"))
+}
+
+thread_local! {
+    /// With [`detile_count`]: the pages written and all the pages of the
+    /// texture this thread is refreshing, for its [`Texture::detile`].
+    static WRITTEN_SHARE: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
 pub(crate) static REFRESH_WAITS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// `f`'s result, its time added to [`REFRESH_WAITS`]' place `slot`.
@@ -1625,6 +1647,9 @@ impl Staging {
         let last = &mut *last;
         let exact = self.exact.swap(false, std::sync::atomic::Ordering::Relaxed);
         let alone = self.once.load(std::sync::atomic::Ordering::Relaxed);
+        if detile_count() {
+            WRITTEN_SHARE.set(None);
+        }
         if alone && !exact && last.hash.is_some() {
             return 0;
         }
@@ -1674,6 +1699,10 @@ impl Staging {
                 None
             }
         {
+            // (Diagnostics: how much of it was written, for its detile.)
+            if detile_count() && any_written {
+                WRITTEN_SHARE.set(Some(crate::watch::pages_written_after(start, start + size, asked)));
+            }
             if !guarded {
                 if !exact && !any_written {
                     return 0;
@@ -1946,6 +1975,28 @@ impl Staging {
     /// Detiles `tiled` (the texture's memory) into the staging buffer.
     fn detile(&self, tiled: &[u8]) {
         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            DETILES[0].fetch_add(1, Relaxed);
+            DETILES[1].fetch_add(tiled.len() as u64, Relaxed);
+            if let Some((written, pages)) = WRITTEN_SHARE.take()
+                && pages > 0
+            {
+                DETILES[2].fetch_add(1, Relaxed);
+                DETILES[3].fetch_add(pages as u64, Relaxed);
+                DETILES[4].fetch_add(written as u64, Relaxed);
+                let bucket = if written * 16 <= pages {
+                    5
+                } else if written * 4 <= pages {
+                    6
+                } else if written * 2 <= pages {
+                    7
+                } else {
+                    8
+                };
+                DETILES[bucket].fetch_add(1, Relaxed);
+            }
+        }
         // Levels on demand: which levels are the title's is judged here,
         // once, for what the staging buffer holds from now on. The step
         // that gives levels their memory goes by this answer.
