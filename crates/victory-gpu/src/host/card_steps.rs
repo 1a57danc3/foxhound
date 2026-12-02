@@ -181,6 +181,10 @@ fn read_behind_placed(does: &mut [Does], written: &[(usize, usize)]) -> usize {
 /// Why a submission whose fills read where a copy at its place does ([`read_behind_placed`]) is
 /// refused all the same.
 const PLACED_READER: &str = "a step other than a fill done on the card reads what a copy at its place writes";
+/// A copy at its place in a list takes its bytes through upload memory on the CPU, from a source
+/// flights in the air write (`place::Waits::Yes`): without the card's steps the submission waits
+/// for those flights before it fills that memory; with them it would fill it from stale bytes.
+const PLACED_SOURCE: &str = "a copy at its place takes on the CPU a source flights write";
 
 /// Whether a step reads the destination of a copy at its place whose source or destination
 /// flights may write: title memory does not hold that copy's bytes until they have landed
@@ -200,7 +204,10 @@ fn placed_read_on_cpu(does: &[Does], written: &[(usize, usize)]) -> bool {
         let to = (dst, dst + len);
         does[p + 1..].iter().any(|r| match *r {
             Does::Read { from, to: end, .. } => meet((from, end), to),
-            Does::Copy { src, len: n, .. } | Does::Fill { src, len: n, .. } => meet((src, src + n), to),
+            // (A copy or fill that flights stop on the CPU is the card's, done in the list's order
+            // after the copy: the plan takes it or refuses; `plan`'s own rule for copies at their
+            // place covers it there.)
+            Does::Copy { src, len: n, asked: false } | Does::Fill { src, len: n, asked: false, .. } => meet((src, src + n), to),
             Does::Placed { src, len: n, .. } => meet((src, src + n), to),
             _ => false,
         })
@@ -1171,8 +1178,23 @@ impl Host {
     fn take_steps(&self, written: &[(usize, usize)], runs: &[&HostList], later: bool) -> Result<Option<Taken>, &'static str> {
         let mut spent = crate::timeline::span("steps on the card: chosen");
         let (mut does, steps, mut dests) = does_and_fills(written, runs, true);
+        // What the submission would wait for without the card's steps, refused here: taking
+        // them skips that wait (`late_blocked`), so a copy at its place must not need it. Its
+        // source written by flights: through upload memory, the bytes put there are stale
+        // (PLACED_SOURCE); and any step behind it on the CPU that reads its destination reads
+        // what was there before (PLACED_READER), since title memory there is not written while
+        // flights may write the source.
+        for list in runs {
+            for step in &list.deferred().copies {
+                if let Step::Placed(p) = step
+                    && matches!(p.waits(written), super::place::Waits::Yes)
+                {
+                    return Err(PLACED_SOURCE);
+                }
+            }
+        }
         let by_source = placed_reads() && read_behind_placed(&mut does, written) > 0;
-        if by_source && placed_read_on_cpu(&does, written) {
+        if placed_read_on_cpu(&does, written) {
             return Err(PLACED_READER);
         }
         let chosen = plan(&does, stage(), placed_order() || by_source, &mut None)?;
@@ -2104,5 +2126,41 @@ mod tests {
         eprintln!("{done} of 48 copies were done on the card, {} submissions waited", DONE[3].load(Ordering::Relaxed));
         eprintln!("settles for title memory under shader writes: {}", LATE_STATS[WHY_STALE].load(Ordering::Relaxed));
         assert!(done >= 20, "only {done} copies were done on the card");
+    }
+}
+
+#[cfg(test)]
+mod placed_wait_tests {
+    use super::*;
+
+    /// A copy at its place whose source flights write, and a fill of its destination behind it
+    /// that stays on the CPU: refused (the fill would read what was there before the copy).
+    #[test]
+    fn a_reader_behind_a_copy_whose_source_is_written_is_refused() {
+        let written = [(0x9000, 0x9200)];
+        let does = vec![
+            Does::Placed { dst: 0x1000, src: 0x9000, len: 0x200 },
+            Does::Fill { src: 0x1080, len: 0x40, asked: false, to: false },
+        ];
+        assert!(placed_read_on_cpu(&does, &written), "the fill behind reads the copy's destination");
+        // A fill the card does (flights stop it on the CPU) is in the list's order: not this rule's.
+        let on_card = vec![does[0], Does::Fill { src: 0x1080, len: 0x40, asked: true, to: true }];
+        assert!(!placed_read_on_cpu(&on_card, &written));
+        // Ahead of the copy it reads what was there before, as it should: not refused.
+        let ahead = vec![does[1].clone(), does[0].clone()];
+        assert!(!placed_read_on_cpu(&ahead, &written));
+    }
+
+    /// The waits a copy at its place has: through upload memory with its source written, the
+    /// submission waits (refused for the card's steps as PLACED_SOURCE); without upload memory,
+    /// only for readers.
+    #[test]
+    fn a_copy_through_upload_memory_from_a_written_source_waits() {
+        use super::super::place::{Waits, waits_for};
+        let written = [(0x9000, 0x9200)];
+        assert!(matches!(waits_for(0x1000, 0x9000, 0x200, true, &written), Waits::Yes));
+        assert!(matches!(waits_for(0x1000, 0x9000, 0x200, false, &written), Waits::ForReaders));
+        assert!(matches!(waits_for(0x9100, 0x3000, 0x200, true, &written), Waits::ForReaders), "its destination written");
+        assert!(matches!(waits_for(0x1000, 0x3000, 0x200, true, &written), Waits::No));
     }
 }
