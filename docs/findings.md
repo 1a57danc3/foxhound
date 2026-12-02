@@ -113,8 +113,8 @@ each commit naming its source. In short:
 # What was learned on a 12 GB RTX card (2026-11-28)
 
 One PC: a 12 GB RTX card with 32 GB RAM, Series X profile, 1440p, DLSS Quality. Short launches
-from one save (80 s, measured in the first heavy scenes), timelines of 60 frames 55 s and 70 s after the start,
-a stack profile of 12 s in a heavy heavy scene, and one played session of 20 minutes.
+from one save (80 s, measured in the first minutes), timelines of 60 frames 55 s and 70 s after the start,
+a stack profile of 12 s in a heavy scene, and one played session of 20 minutes.
 
 ## Where a frame goes now
 

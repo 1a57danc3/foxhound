@@ -11,7 +11,7 @@
 //!
 //! Mono convolutions of 1024-frame blocks, the only kind the title has been
 //! seen to use, are computed here ([`convolve`]): reverb, and the speakers in
-//! the world (in-world speakers), whose sound goes through the DSP alone.
+//! the world (positional sound sources), whose sound goes through the DSP alone.
 //! `VICTORY_DSP_CONVOLVE=0` turns that off.
 // shortcut: stereo and 512-frame convolutions and the other block transforms
 // are not computed; their outputs are zeros.
@@ -35,7 +35,7 @@ fn convolve_on() -> bool {
 
 /// What the computed convolutions are scaled by: `VICTORY_DSP_GAIN`, else 2.
 /// The hardware's own scaling is not known. With the textbook 1/2048 of the
-/// inverse FFT, in-world speakers sounded quiet next to the rest of the
+/// inverse FFT, positional sound sources sounded quiet next to the rest of the
 /// mix; twice that sounded right by ear.
 const GAIN: f32 = 2.0;
 

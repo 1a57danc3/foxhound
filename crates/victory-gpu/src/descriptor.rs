@@ -193,7 +193,7 @@ static SHADER_HEAPS: std::sync::RwLock<Vec<(u64, u64, usize)>> = std::sync::RwLo
 /// slots, how many hold one, how many of those by each 65,536 slots, and how many lie at or
 /// past `shown`, the number of the title's slots a host heap of 1,000,000 shows (NVIDIA:
 /// 737,855 with the dynamic slots taken off). A view up there is one no shader of ours can
-/// reach: it reads other slots' tables or the null slot. (A small in-world screen's target
+/// reach: it reads other slots' tables or the null slot. (A small display surface's target
 /// was drawn and shown at a low slot, yet nothing sampled it: one capture, 2026-11-29.)
 #[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) fn slots_in_use(shown: u32) -> Vec<String> {

@@ -52,7 +52,7 @@ pub fn census() -> bool {
 /// tracing (`VICTORY_HW_RT=1`, whose host structures are built from these calls).
 ///
 /// Why (PR #418 by wellisrite): with the builder's programs off, the work the library records is
-/// dropped on the card anyway (some 320-357 dispatches a frame in the city, "a stage of the
+/// dropped on the card anyway (some 320-357 dispatches a frame in a busy area, "a stage of the
 /// ray-tracing structure builder, which is off"), while the library still allocates upload memory
 /// and descriptors on the CPU for it: a report showed "Failed to allocate upload buffer" at load
 /// on Series X and a null write in heavy scenes on Series S, both gone with the calls skipped.

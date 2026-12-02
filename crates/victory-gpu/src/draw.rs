@@ -3883,7 +3883,7 @@ impl State {
             (4000 / MOST.load(Ordering::Relaxed).max(1)).max(1)
         };
         // (`took` is since the last pass, of any heap and list: several a frame, so the count
-        // was often its most, 256 frames: many seconds at a city's frame rate, while a
+        // was often its most, 256 frames: many seconds at a busy area's frame rate, while a
         // texture whose memory had come stayed as it was. By the frame's time now,
         // `VICTORY_TEXTURE_LOOK_MS`; after VIctory-Belobug-AMD.)
         let most = (4000 / took).clamp(16, 256);

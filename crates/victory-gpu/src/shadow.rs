@@ -1201,7 +1201,7 @@ pub(crate) fn stale_pages(most: usize, say: &mut dyn FnMut(&Shadow, usize, usize
 /// buffer of exactly one of these lengths, the first 128 bytes of title memory and of the copy's CPU side, as
 /// words and as floats, whenever either changed since the last look. Written to follow two small buffers the
 /// title's CPU code and its shaders share (one capture, 2026-11-29): the table of 384 light colours and
-/// strengths (0x1800 bytes) that scales what emissive surfaces show, whose entry for a small in-world screen held
+/// strengths (0x1800 bytes) that scales what emissive surfaces show, whose entry for a small display surface held
 /// 0.55 where sunlit entries hold thousands, and the 32 bytes the exposure pass stores from a pixel shader.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn watched_lengths() -> Vec<String> {
