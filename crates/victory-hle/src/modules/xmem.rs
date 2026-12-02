@@ -347,12 +347,16 @@ pub extern "system" fn XMemVirtualAlloc(
         }
     };
     let mut at = if constrained && refuse_for_test(size) { std::ptr::null_mut() } else { allocate(kind) };
-    // Refused with the watch it was given here: as before, without it (counted).
+    // Refused with the watch it was given here: as before, without it. Counted
+    // as refused for the watch only when the call without it succeeds (a
+    // fixed address can also be refused for being taken).
     if watch_added {
         if at.is_null() {
             kind &= !MEM_WRITE_WATCH;
             at = allocate(kind);
-            victory_gpu::reserve_watched(size as u64, false);
+            if !at.is_null() {
+                victory_gpu::reserve_watched(size as u64, false);
+            }
         } else {
             victory_gpu::reserve_watched(size as u64, true);
         }
