@@ -3334,7 +3334,7 @@ impl CardPlan {
     /// protection (shaders should not have written it, so leaving such
     /// memory out of declared writes would lose nothing).
     ///
-    /// With `VICTORY_GPU_RO_GUARD=1` (and the skip): the same look at the
+    /// With `VICTORY_GPU_RO_GUARD` (on with the skip): the same look at the
     /// ranges it kept whole, and a changed piece in read-only memory turns
     /// the skip off for the run (`shadow::gpu_ro_guard_trip`, one warning).
     fn gpu_readonly_found(&self, differs: &[u32]) {
