@@ -5225,7 +5225,7 @@ fn late_line(frames: f64) {
         let t: Vec<f64> = torn::STATS.iter().map(|r| r.swap(0, Ordering::Relaxed) as f64 / frames).collect();
         if t[0] > 0.0 {
             tracing::info!(
-                "fetched pieces checked per frame (VICTORY_FETCH_CHECK): {:.1}, of which {:.2} were not what their flight ended                  with (caught while a later flight was at them, or title bytes went up meanwhile); {:.2} were found whole when                  fetched again",
+                "fetched pieces checked per frame (VICTORY_FETCH_CHECK): {:.1}, of which {:.2} were not what their flight ended with (caught while a later flight was at them, or title bytes went up meanwhile); {:.2} were found whole when fetched again",
                 t[0],
                 t[1],
                 t[2],
@@ -5236,7 +5236,7 @@ fn late_line(frames: f64) {
     if place::on() {
         let t: Vec<f64> = place::STATS.iter().map(|r| r.swap(0, Ordering::Relaxed) as f64 / frames).collect();
         tracing::info!(
-            "title buffer copies at their place in the lists, per frame (VICTORY_COPIES_IN_PLACE): {:.1} of {:.1} KB, {:.1} of them out              of what shaders wrote; {:.2} copies into textures out of what shaders wrote",
+            "title buffer copies at their place in the lists, per frame (VICTORY_COPIES_IN_PLACE): {:.1} of {:.1} KB, {:.1} of them out of what shaders wrote; {:.2} copies into textures out of what shaders wrote",
             t[0],
             t[1] / 1024.0,
             t[2],
@@ -10212,7 +10212,7 @@ fn submit_split_line(frames: f64) {
     let sent_back = crate::watch::faults_again() as f64 / frames;
     if sent_back > 0.0 {
         tracing::info!(
-            "write faults on a block open already, per frame: {sent_back:.1} sent back to their write with no question to Windows              (VICTORY_FAULT_ASK=1: asked first)"
+            "write faults on a block open already, per frame: {sent_back:.1} sent back to their write with no question to Windows (VICTORY_FAULT_ASK=1: asked first)"
         );
     }
 }
@@ -10270,7 +10270,7 @@ fn split_line(frames: f64) {
     let g: Vec<f64> = GAPS.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames).collect();
     if g[3] > 0.0 {
         tracing::info!(
-            "refreshes in front of a submission's steps, per frame: {:.0} copies over spans of {:.1} MB in all; joined only              within 64 KiB their ranges are {:.1} MB in {:.0} pieces",
+            "refreshes in front of a submission's steps, per frame: {:.0} copies over spans of {:.1} MB in all; joined only within 64 KiB their ranges are {:.1} MB in {:.0} pieces",
             g[3],
             g[0] / 1048576.0,
             g[1] / 1048576.0,
@@ -11989,7 +11989,7 @@ impl Meter {
             let split = crate::descriptor::host::SPLIT_STATS.each_ref().map(|a| a.load(Ordering::Relaxed));
             if split[0] > 0 {
                 tracing::info!(
-                    "view split following the title (VICTORY_VIEW_SPLIT_ADAPTIVE), since the start: the line rose {} times; dynamic slots given                      to the title at once {}, when a table gave them back {}; title views not mirrored while a table held their slot {},                      mirrored when it came free {}",
+                    "view split following the title (VICTORY_VIEW_SPLIT_ADAPTIVE), since the start: the line rose {} times; dynamic slots given to the title at once {}, when a table gave them back {}; title views not mirrored while a table held their slot {}, mirrored when it came free {}",
                     split[0], split[1], split[2], split[3], split[4],
                 );
             }
@@ -12317,7 +12317,7 @@ impl Meter {
                 let [kept, dropped, slots, uploaded] =
                     [0, 1, 2, 3].map(|i| crate::descriptor::host::PAGE_WRITES[i].load(Ordering::Relaxed));
                 tracing::info!(
-                    "writes behind the guards, since the start: {writes} DirectStorage writes into physical pages at addresses the                      title had mapped ({} MB); {guarded} guarded 64 KiB blocks of host copies lay under them ({}); {plain} reads to                      plain addresses finished ({}); {kept} ranges under texture views kept for the texture pass ({dropped} dropped);                      {slots} slots of placed textures held their bytes, {uploaded} of them uploaded before the write ({})                      (VICTORY_PAGE_WRITES: unset or guards opens the guarded blocks, 0 counts only, 1, slots, all)",
+                    "writes behind the guards, since the start: {writes} DirectStorage writes into physical pages at addresses the title had mapped ({} MB); {guarded} guarded 64 KiB blocks of host copies lay under them ({}); {plain} reads to plain addresses finished ({}); {kept} ranges under texture views kept for the texture pass ({dropped} dropped);                      {slots} slots of placed textures held their bytes, {uploaded} of them uploaded before the write ({}) (VICTORY_PAGE_WRITES: unset or guards opens the guarded blocks, 0 counts only, 1, slots, all)",
                     bytes >> 20,
                     if mode & 1 != 0 { "opened, taken again" } else { "left as they were" },
                     if mode & 4 != 0 { "told as well" } else { "counted only" },
@@ -12356,9 +12356,9 @@ impl Meter {
                  GPU; {back_ms:.1} copying back {back_mb:.1} MB), {draws:.0} draws/frame, \
                  dropped {dropped:.0} without a host pipeline ({making} being made) and \
                  {indirect:.0} indirect ({left_out:.0} of all these left out on purpose: \
-                 ray-tracing passes without the structure builder); heap buffers {picked:.1} passes {picked_ms:.1} ms;                  texture slots written so far: {placed} placed, {objects} of objects; \
+                 ray-tracing passes without the structure builder); heap buffers {picked:.1} passes {picked_ms:.1} ms; texture slots written so far: {placed} placed, {objects} of objects; \
                  textures picked by index: {picked_textures} uploaded so far ({picked_mb} MB), \
-                 {picked_waiting} waiting, {picked_away} passed over unmapped; depth textures with                  unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x,                  unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}; \
+                 {picked_waiting} waiting, {picked_away} passed over unmapped; depth textures with unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x, unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}; \
                  raw view clamp (past end, shortened, sub-dword, unaligned) since start: SRV {raw_srv:?}, UAV {raw_uav:?}",
                 picked_textures = crate::draw::HEAP_TEXTURES.load(Ordering::Relaxed),
                 picked_mb = crate::draw::HEAP_TEXTURE_BYTES.load(Ordering::Relaxed) >> 20,
@@ -12441,7 +12441,7 @@ impl Meter {
                         .map(|(i, name)| format!("{name} {} ({} MB)", c[i][0], mb(c[i][1])))
                         .collect();
                     tracing::info!(
-                        "host textures the title does not fill, by kind: {}; by size: under 4 MB {} ({} MB), 4 to 16 MB {} ({} MB),                          16 to 64 MB {} ({} MB), 64 MB and more {} ({} MB)",
+                        "host textures the title does not fill, by kind: {}; by size: under 4 MB {} ({} MB), 4 to 16 MB {} ({} MB), 16 to 64 MB {} ({} MB), 64 MB and more {} ({} MB)",
                         kinds.join(", "),
                         c[5][0], mb(c[5][1]), c[6][0], mb(c[6][1]), c[7][0], mb(c[7][1]), c[8][0], mb(c[8][1]),
                     );
