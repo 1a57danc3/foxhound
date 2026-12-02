@@ -929,6 +929,19 @@ static TILED_PAGES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// only: what the frame line's "copies" are made of.
 pub(crate) static REFRESH_PATHS: [[AtomicU64; 4]; 3] = [const { [const { AtomicU64::new(0) }; 4] }; 3];
 
+/// Whether refreshes by the write watch or the guards count, before they
+/// copy, how many of the bytes they copy changed (`VICTORY_COPY_CHANGED=1`;
+/// off: it reads every byte copied twice). For telling stale runs, copied
+/// whole for a write anywhere in them, from changed bytes.
+pub(crate) fn copy_changed() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_CHANGED").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame-rate line, with [`copy_changed`]: bytes of the runs
+/// about to be copied looked at, and of them those in 64-byte lines that differ.
+pub(crate) static COPY_CHANGED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// Since the last frame-rate line: the write watch's answers asked by
 /// refreshes and their microseconds (the cost a newly watched reservation
 /// adds); since the start: copies marked not watched for good (they are
@@ -2663,6 +2676,46 @@ pub(crate) fn wide_run(jobs: Vec<Box<dyn FnOnce() + Send>>) {
     wide(jobs);
 }
 
+/// Runs `here` on this thread and `there` beside it on a kept thread, if one
+/// takes it before `here` is done (else here, after `here`); returns when
+/// both are done. Unlike [`wide`], this thread runs only its own two jobs: it
+/// takes nothing else from the kept threads' queue. For the asking thread,
+/// which in 0.8.3 drained other callers' refreshes and merges while the
+/// submitting thread waited for its asking alone.
+pub(crate) fn beside(here: impl FnOnce(), there: Box<dyn FnOnce() + Send>) {
+    let slot: Arc<Mutex<Option<Job>>> = Arc::new(Mutex::new(Some(there)));
+    let done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    {
+        let workers = workers();
+        let (slot, done) = (slot.clone(), done.clone());
+        workers.there.fetch_add(1, Ordering::AcqRel);
+        workers.jobs.lock().unwrap_or_else(|e| e.into_inner()).push_back(Box::new(move || {
+            let job = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let Some(job) = job else {
+                // Taken back by its caller.
+                return;
+            };
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                tracing::error!("a job beside the asking panicked: its work is left undone");
+            }
+            *done.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            done.1.notify_all();
+        }));
+        workers.more.notify_one();
+    }
+    here();
+    let mine = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match mine {
+        Some(job) => job(),
+        None => {
+            let mut d = done.0.lock().unwrap_or_else(|e| e.into_inner());
+            while !*d {
+                d = done.1.wait(d).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+}
+
 /// Calls `work` with every number under `n`, on the kept threads and on
 /// this one, the next number to whichever is free: for thousands of small
 /// pieces of work, where a job each ([`wide`]) is mostly the jobs' queue.
@@ -2939,9 +2992,34 @@ pub(crate) fn back_line(frames: f64) {
 
 #[cfg(test)]
 mod wide_tests {
-    use super::{Job, PIECE, WIDE_JOB, copy_jobs, find_pieces, wide};
+    use super::{Job, PIECE, WIDE_JOB, beside, copy_jobs, find_pieces, wide};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Both of `beside`'s jobs are done when it returns, whether a kept thread
+    /// took the second or this thread did after the first; a job another
+    /// caller queued meanwhile is not this thread's to run.
+    #[test]
+    fn beside_runs_its_two_jobs_and_no_other() {
+        for _ in 0..200 {
+            let done = Arc::new(AtomicUsize::new(0));
+            let (a, b) = (done.clone(), done.clone());
+            beside(move || {
+                a.fetch_add(1, Ordering::SeqCst);
+            }, Box::new(move || {
+                b.fetch_add(10, Ordering::SeqCst);
+            }));
+            assert_eq!(done.load(Ordering::SeqCst), 11);
+        }
+        // A slow second job: taken by a kept thread or here, still done on return.
+        let done = Arc::new(AtomicUsize::new(0));
+        let b = done.clone();
+        beside(|| {}, Box::new(move || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            b.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(done.load(Ordering::SeqCst), 1);
+    }
 
     /// Waits awake `us` microseconds.
     fn busy(us: u64) {
@@ -3372,9 +3450,23 @@ fn gpu_readonly_bounds(all: &[(u64, u64)]) {
 /// On by default: ranges declared written there made submissions wait for
 /// flights that cannot write them (a copy at its place read behind them,
 /// about one wait a frame), and [`gpu_ro_guard`] watches the skip.
+///
+/// Only where the title's own `VirtualProtect` is seen
+/// (`VICTORY_SOFT_VIEWS`, which the launcher and the play script set): a
+/// later change of a range's GPU protection is known only through it, and
+/// without it a range made writable would stay read-only in the books.
 pub(crate) fn gpu_ro_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !gpu_ro_check() && on_unless_zero("VICTORY_GPU_RO_SKIP"))
+    *ON.get_or_init(|| {
+        let asked = !gpu_ro_check() && on_unless_zero("VICTORY_GPU_RO_SKIP");
+        let seen = std::env::var_os("VICTORY_SOFT_VIEWS").is_some_and(|v| v != "0");
+        if asked && !seen {
+            tracing::info!(
+                "the skip of read-only GPU memory is off: the title's changes of protection are seen only with VICTORY_SOFT_VIEWS"
+            );
+        }
+        asked && seen
+    })
 }
 
 /// Whether switch `name` is on: unset or anything but `0`.
@@ -3421,9 +3513,16 @@ const GUARD_EVERY: u64 = 64;
 static GUARD_TRIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Since the start: ranges touching read-only memory seen by [`gpu_ro_guard`],
-/// those of them kept whole (checked), the guard's trips (0 or 1), and
-/// changed pieces that straddle read-only and writable memory (not trips).
-pub(crate) static GUARD_STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// those of them kept whole, the guard's trips (0 or 1), changed pieces that
+/// straddle read-only and writable memory (not trips), and ranges kept whole
+/// whose compare was looked at (the only ones checked: a range kept whole
+/// that the card did not compare is fetched whole, and nothing looks at it).
+pub(crate) static GUARD_STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// [`gpu_ro_guard`]: a range kept whole whose compare was looked at.
+pub(crate) fn gpu_ro_guard_compared() {
+    GUARD_STATS[4].fetch_add(1, Ordering::Relaxed);
+}
 
 /// [`gpu_ro_guard`]: a changed piece that straddles read-only and writable
 /// memory (counted, no trip).
@@ -5127,7 +5226,16 @@ impl Shadow {
     /// so do copies in place and those whose writes stay on the card, which
     /// keep nothing to compare.)
     pub(crate) fn shader_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
-        if !gpu_ro_skip_now() || self.place.is_some() || self.writes_stay_on_card() {
+        // Only copies in the card's memory with a twin to compare against: the
+        // compare after the submission is the only place the guard looks. A
+        // copy in PC memory is handed back by pieces nothing compares, so a
+        // write the skip left out there would never be seen.
+        if !gpu_ro_skip_now()
+            || self.place.is_some()
+            || self.writes_stay_on_card()
+            || self.card.is_none()
+            || !self.card_has_before()
+        {
             return self.gpu_writes(list, address, len);
         }
         let len = len.min(self.left(address));
@@ -6086,6 +6194,9 @@ impl Shadow {
                 Some(self.plan_stale(from, to, now, written))
             });
             if let Some(runs) = planned {
+                if copy_changed() {
+                    self.count_changed(&runs);
+                }
                 let copied = self.take_all(runs);
                 self.refresh_check(from, to);
                 #[cfg(feature = "diagnostics")]
@@ -6110,6 +6221,33 @@ impl Shadow {
         #[cfg(feature = "diagnostics")]
         crate::copystat::whole(from, to - from, started.elapsed().as_micros() as u64);
         tally(2, to - from)
+    }
+
+    /// [`copy_changed`]: of the runs a refresh is about to copy, the bytes in
+    /// 64-byte lines that differ between title memory and the copy.
+    fn count_changed(&self, runs: &[(usize, usize, Taken)]) {
+        const LINE: usize = 64;
+        const CHUNK: usize = 4096;
+        let start = self.start as usize;
+        let mut title = [0u8; CHUNK];
+        let (mut looked, mut changed) = (0u64, 0u64);
+        for &(from, to, _) in runs {
+            let mut at = from;
+            while at < to {
+                let n = CHUNK.min(to - at);
+                let n = if self.tiled.is_some() { n.min(TILE - (at - start) % TILE) } else { n };
+                if crate::host::read_into(at as *const u8, &mut title[..n]) {
+                    // SAFETY: the runs lie inside the buffer (`update`), so these bytes are inside
+                    // the copy's mapping, as in `refresh_check`.
+                    let copy = unsafe { std::slice::from_raw_parts(self.held_at(at - start), n) };
+                    looked += n as u64;
+                    changed += title[..n].chunks(LINE).zip(copy.chunks(LINE)).filter(|(a, b)| a != b).map(|(a, _)| a.len() as u64).sum::<u64>();
+                }
+                at += n;
+            }
+        }
+        COPY_CHANGED[0].fetch_add(looked, Ordering::Relaxed);
+        COPY_CHANGED[1].fetch_add(changed, Ordering::Relaxed);
     }
 
     /// Diagnostic (`VICTORY_REFRESH_CHECK=1`; off by default): after a

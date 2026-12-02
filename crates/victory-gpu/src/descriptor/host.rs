@@ -1251,14 +1251,8 @@ pub(crate) fn page_written(at: usize, len: usize) {
         last.1 = end;
         return;
     }
-    if ranges.len() >= most {
-        if keep {
-            join(&mut ranges);
-        }
-        if ranges.len() >= most {
-            PAGE_WRITES[1].fetch_add(ranges.len() as u64, Relaxed);
-            ranges.clear();
-        }
+    if let Some(dropped) = make_room(&mut ranges, keep, most) {
+        PAGE_WRITES[1].fetch_add(dropped, Relaxed);
     }
     ranges.push((start, end));
 }
@@ -1403,19 +1397,35 @@ fn record_ranges(spans: impl IntoIterator<Item = (usize, usize)>) {
             last.1 = end;
             continue;
         }
-        if ranges.len() >= most {
-            if keep {
-                join(ranges);
-            }
-            if ranges.len() >= most {
-                // No pass runs (no shader that picks textures by index is bound):
-                // the slots there are looked at when they are due, as before.
-                STALE[2].fetch_add(ranges.len() as u64, Relaxed);
-                ranges.clear();
-            }
+        if let Some(dropped) = make_room(ranges, keep, most) {
+            // No pass runs (no shader that picks textures by index is bound):
+            // the slots there are looked at when they are due, as before.
+            STALE[2].fetch_add(dropped, Relaxed);
         }
         ranges.push((start, end));
     }
+}
+
+/// Room for one more range in a list kept for the texture pass that holds
+/// `most`: when full, joined ([`join`]) if `keep`; if that leaves less than
+/// an eighth of the list free, all of it is dropped, and how many is the
+/// answer. In 0.8.3 a join that freed a few entries left the list full
+/// again at the next push, and each push sorted all 131,072 under the
+/// runtime's locks; now each join is followed by at least an eighth of the
+/// list of pushes before the next.
+fn make_room(ranges: &mut Vec<(u64, u64)>, keep: bool, most: usize) -> Option<u64> {
+    if ranges.len() < most {
+        return None;
+    }
+    if keep {
+        join(ranges);
+    }
+    if ranges.len() < most - most / 8 {
+        return None;
+    }
+    let dropped = ranges.len() as u64;
+    ranges.clear();
+    Some(dropped)
 }
 
 /// Ranges of memory, those that touch made one (DexNom/VIctory 921d8d3b:
@@ -7898,6 +7908,28 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A full list of kept ranges is joined; a join that frees less than an
+    /// eighth drops the list, so the next pushes do not sort it again each.
+    #[test]
+    fn a_full_range_list_is_joined_or_dropped_never_sorted_at_each_push() {
+        let most = 64;
+        // Disjoint ranges: the join frees nothing, so all is dropped.
+        let mut ranges: Vec<(u64, u64)> = (0..most as u64).map(|i| (i * 10, i * 10 + 1)).collect();
+        assert_eq!(make_room(&mut ranges, true, most), Some(most as u64));
+        assert!(ranges.is_empty());
+        // Half of them repeats: the join frees half, kept.
+        let mut ranges: Vec<(u64, u64)> = (0..most as u64).map(|i| ((i % 32) * 10, (i % 32) * 10 + 1)).collect();
+        assert_eq!(make_room(&mut ranges, true, most), None);
+        assert_eq!(ranges.len(), 32);
+        // Not full: untouched.
+        let mut ranges = vec![(5, 6), (1, 2)];
+        assert_eq!(make_room(&mut ranges, true, most), None);
+        assert_eq!(ranges, vec![(5, 6), (1, 2)]);
+        // Without the join: dropped when full, as before.
+        let mut ranges: Vec<(u64, u64)> = (0..most as u64).map(|i| (0, i)).collect();
+        assert_eq!(make_room(&mut ranges, false, most), Some(most as u64));
+    }
 
     fn rr(size: u64, offset: u64, len: u64) -> (Option<(u64, u32)>, Option<Cut>) {
         let (range, cut) = raw_range(size, offset, len);

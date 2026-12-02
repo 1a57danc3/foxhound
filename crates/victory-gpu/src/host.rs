@@ -335,6 +335,11 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
     Ok(())
 }
 
+/// Spans of a refresh flush one thread takes at a time: 32, as in 0.8.2.
+/// 0.8.3 took 128, which leaves fewer pieces to share between the threads
+/// when a flush has a few hundred spans; it was not measured on its own.
+const SPANS_A_CHUNK: usize = 32;
+
 /// Times, microseconds and the longest of [`mapped`].
 static MAPPED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
@@ -2149,22 +2154,44 @@ fn prelude_away() -> bool {
     on
 }
 
+/// A prelude's recording ([`record_away`]): not begun yet, being recorded on the thread kept for
+/// it, or recorded.
+enum Rec {
+    Queued(PreludeWork),
+    Running,
+    Done(Result<ID3D12CommandList, String>),
+}
+
 /// A prelude being recorded on the thread kept for it ([`record_away`]).
-struct Recording(std::sync::Arc<(Mutex<Option<Result<ID3D12CommandList, String>>>, std::sync::Condvar)>);
+struct Recording(std::sync::Arc<(Mutex<Rec>, std::sync::Condvar)>);
 
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Recording {}
 
+/// Since the start: preludes the submitting thread recorded itself when it needed them, as the
+/// kept thread had not begun them yet.
+static PRELUDES_TAKEN_BACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Recording {
-    /// The recorded list, once it is.
+    /// The recorded list, once it is. One the kept thread has not begun is recorded here: the
+    /// submitting thread waits only for those being recorded, not behind the kept thread's queue
+    /// (one thread records every prelude of a submission, some 226 a frame in the world).
     fn wait(self) -> ID3D12CommandList {
-        let (done, moved) = &*self.0;
-        let mut done = done.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, moved) = &*self.0;
+        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            match done.take() {
-                Some(Ok(list)) => return list,
-                Some(Err(e)) => fail(format_args!("a host state prelude did not record ({e})")),
-                None => done = moved.wait(done).unwrap_or_else(|e| e.into_inner()),
+            match std::mem::replace(&mut *s, Rec::Running) {
+                Rec::Queued(work) => {
+                    drop(s);
+                    let n = PRELUDES_TAKEN_BACK.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n.is_power_of_two() && n >= 64 {
+                        tracing::info!(n, "preludes recorded by the submitting thread, the kept thread not having begun them");
+                    }
+                    return work.record_here();
+                }
+                Rec::Done(Ok(list)) => return list,
+                Rec::Done(Err(e)) => fail(format_args!("a host state prelude did not record ({e})")),
+                Rec::Running => s = moved.wait(s).unwrap_or_else(|e| e.into_inner()),
             }
         }
     }
@@ -2177,38 +2204,45 @@ fn place_preludes(lists: &mut [Option<ID3D12CommandList>], preludes: Vec<(usize,
     }
 }
 
-/// Records `work` on the thread kept for preludes ([`prelude_away`]); here if there is none.
+/// Records `work` on the thread kept for preludes ([`prelude_away`]); where it is waited for, if
+/// that thread has not begun it by then or there is no such thread.
 fn record_away(work: PreludeWork) -> Recording {
-    type Job = (PreludeWork, Recording);
-    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Job>>>> = OnceLock::new();
-    let recording = Recording(std::sync::Arc::new((Mutex::new(None), std::sync::Condvar::new())));
+    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Recording>>>> = OnceLock::new();
+    let recording = Recording(std::sync::Arc::new((Mutex::new(Rec::Queued(work)), std::sync::Condvar::new())));
     let told = Recording(recording.0.clone());
     let thread = THREAD.get_or_init(|| {
-        let (send, jobs) = std::sync::mpsc::channel::<Job>();
+        let (send, jobs) = std::sync::mpsc::channel::<Recording>();
         std::thread::Builder::new()
             .name("victory-prelude".into())
             .spawn(move || {
                 crate::cores::keep_helper_on_fast_cores("victory-prelude");
-                for (work, told) in jobs {
+                for told in jobs {
+                    let (state, moved) = &*told.0;
+                    let work = {
+                        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                        match std::mem::replace(&mut *s, Rec::Running) {
+                            Rec::Queued(work) => work,
+                            // Taken back by the submitting thread.
+                            other => {
+                                *s = other;
+                                continue;
+                            }
+                        }
+                    };
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         work.record().map_err(|e| e.to_string()).and_then(|()| work.list.cast::<ID3D12CommandList>().map_err(|e| e.to_string()))
                     }))
                     .unwrap_or_else(|_| Err("recording it panicked".into()));
-                    let (done, moved) = &*told.0;
-                    *done.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                    *state.lock().unwrap_or_else(|e| e.into_inner()) = Rec::Done(result);
                     moved.notify_all();
                 }
             })
             .ok()
             .map(|_| Mutex::new(send))
     });
-    let unsent = match thread {
-        Some(send) => send.lock().unwrap_or_else(|e| e.into_inner()).send((work, told)).err().map(|e| e.0),
-        None => Some((work, told)),
-    };
-    if let Some((work, told)) = unsent {
-        let list = work.record_here();
-        *told.0.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(list));
+    // Not sent (no thread, or it is gone): it stays queued, and is recorded where it is waited for.
+    if let Some(send) = thread {
+        let _ = send.lock().unwrap_or_else(|e| e.into_inner()).send(told);
     }
     recording
 }
@@ -3435,6 +3469,11 @@ impl CardPlan {
         static WARNED: AtomicU64 = AtomicU64::new(0);
         for r in self.ranges.iter().filter(|r| !r.picked && r.compared) {
             let (base, len) = r.shadow.span();
+            // With the skip on, a declared span that still touches read-only
+            // memory holds a range the guard kept whole: it is checked here.
+            if !checking && crate::shadow::overlaps_gpu_readonly(r.declared.0 as u64, (r.declared.1 - r.declared.0) as u64) {
+                crate::shadow::gpu_ro_guard_compared();
+            }
             for p in 0..r.span.pieces {
                 if !differs.get((r.at + p) as usize).is_some_and(|&d| torn::flagged(d)) {
                     continue;
@@ -5018,10 +5057,12 @@ fn late_threads() {
 /// time flights have landed. Counted as a settle for `why`, and its time
 /// as waiting for the card. The caller may hold the submission lock: the
 /// thread that lands flights never takes it.
-fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
+/// True when it stood (some flight had to land first); false when nothing in
+/// the air held it.
+fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) -> bool {
     let mut line = line();
     if done(&line) {
-        return;
+        return false;
     }
     LATE_STATS[1].fetch_add(1, Ordering::Relaxed);
     LATE_STATS[why].fetch_add(1, Ordering::Relaxed);
@@ -5048,6 +5089,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
     #[cfg(feature = "diagnostics")]
     blamed(why, us);
+    true
 }
 
 /// As [`relay_wait`], for [`sender`], which does not hold the submission
@@ -7246,7 +7288,7 @@ impl Host {
             self.settle(&mut submitted, WHY_READ);
         } else if most && relay_exact() {
             // Until there are fewer, not until there are none.
-            relay_wait(WHY_MOST, |line| line.lists < late_most());
+            let _ = relay_wait(WHY_MOST, |line| line.lists < late_most());
         } else if most {
             self.settle(&mut submitted, WHY_MOST);
         } else {
@@ -7422,7 +7464,7 @@ impl Host {
             // nothing is being landed. Every point that settled before
             // comes here, so each still sees title memory, fences and
             // bottom-of-pipe values as after a settle.
-            relay_wait(why, |line| line.line.is_empty() && !line.settling);
+            let _ = relay_wait(why, |line| line.line.is_empty() && !line.settling);
             return;
         }
         let was_working = working(true);
@@ -7578,7 +7620,7 @@ impl Host {
             for _ in 0..3 {
                 #[cfg(feature = "diagnostics")]
                 blame_stale(&stale);
-                relay_wait(WHY_STALE, |_| stale.iter().all(|(shadow, from, to)| !shadow.writes_pending_in(*from, *to)));
+                let _ = relay_wait(WHY_STALE, |_| stale.iter().all(|(shadow, from, to)| !shadow.writes_pending_in(*from, *to)));
                 crate::watch::ask_once(ranges);
                 stale = stale_under_flights(runs);
                 if stale.is_empty() {
@@ -7680,11 +7722,13 @@ impl Host {
         stage.next("submit: waiting for flights it reads from");
         let mut waited_for_flights = false;
         // Steps the card took, and copies at their place that need flights' bytes all the same:
-        // only until those flights have landed (`VICTORY_PLACED_WAIT`).
+        // only until those flights have landed (`VICTORY_PLACED_WAIT`). The heaps' sync begun
+        // before is redone only if a flight did land meanwhile: when none was in the way, the
+        // wait stood for nothing and the first round saw what there is.
         if let Some(taken) = &own
             && !taken.placed_wait().is_empty()
+            && card_steps::wait_for_placed(taken.placed_wait())
         {
-            card_steps::wait_for_placed(taken.placed_wait());
             waited_for_flights = true;
         }
         if !late {
@@ -7696,7 +7740,7 @@ impl Host {
             if relay_exact() && why == WHY_READ {
                 // Only until the flights that may write what is read have
                 // landed: their copy-back's end, not the card's other work.
-                relay_wait(why, |line| {
+                let _ = relay_wait(why, |line| {
                     blocked_by(&line.written, runs, false).is_none() && !card_steps::copied_read(&card_steps::copies(line), runs)
                 });
             } else {
@@ -11101,9 +11145,9 @@ impl Batch {
             due.len(),
             move |i| due[i].refresh(),
             spans.len(),
-            128,
+            SPANS_A_CHUNK,
             move |start, end| {
-                let mut need = [0usize; 128];
+                let mut need = [0usize; SPANS_A_CHUNK];
                 let mut need_len = 0usize;
                 let mut skipped = 0u64;
                 if many {
@@ -11331,9 +11375,9 @@ impl Batch {
                     0,
                     |_| {},
                     refreshes.len(),
-                    128,
+                    SPANS_A_CHUNK,
                     move |start, end| {
-                        let mut need = [0usize; 128];
+                        let mut need = [0usize; SPANS_A_CHUNK];
                         let mut need_len = 0usize;
                         let mut skipped = 0u64;
                         if many {
@@ -11439,7 +11483,24 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     // not all mapped. Then the destination stays as it is (the kernel may
     // have written its first pages).
     if title_dst && !ask_first && !crate::texture::committed(dst, len) {
-        crate::watch::lost("a copy of the title's", dst as usize, len);
+        // By the destination's 64 KiB pages: those committed take their bytes, the rest are left
+        // as they are. Before, the whole copy was left, and a copy joined of several of the
+        // title's (`VICTORY_JOIN_COPIES`) lost them all for one page of one of them.
+        const PAGE: usize = 64 << 10;
+        let (mut off, mut lost_any) = (0usize, false);
+        while off < len {
+            let here = dst as usize + off;
+            let n = ((here / PAGE + 1) * PAGE - here).min(len - off);
+            if crate::texture::committed(dst.wrapping_add(off), n) {
+                read_pieces(src.wrapping_add(off), dst.wrapping_add(off), n);
+            } else {
+                lost_any = true;
+            }
+            off += n;
+        }
+        if lost_any {
+            crate::watch::lost("a copy of the title's", dst as usize, len);
+        }
         return;
     }
     #[cfg(feature = "diagnostics")]
@@ -12095,11 +12156,12 @@ impl Meter {
                 let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
                 if at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60)) {
                     *at = Some(std::time::Instant::now());
-                    let [seen, kept, trips, straddles] = crate::shadow::GUARD_STATS.each_ref().map(|a| a.load(Ordering::Relaxed));
+                    let [seen, kept, trips, straddles, compared] =
+                        crate::shadow::GUARD_STATS.each_ref().map(|a| a.load(Ordering::Relaxed));
                     tracing::info!(
                         "the read-only skip's guard since the start (VICTORY_GPU_RO_GUARD): {seen} declared ranges touching read-only \
-                         memory, {kept} of them kept whole and checked, tripped {trips} times (the skip is {} now); straddles changed: \
-                         {straddles} (pieces partly read-only that changed: no trip)",
+                         memory, {kept} of them kept whole, {compared} spans holding them compared (only those are checked), tripped \
+                         {trips} times (the skip is {} now); straddles changed: {straddles} (pieces partly read-only that changed: no trip)",
                         if trips > 0 { "off" } else { "on" }
                     );
                 }
@@ -12193,6 +12255,15 @@ impl Meter {
                     paths[1][0], mb(paths[1][1]), mb(paths[1][2]), paths[1][3] / 1000.0,
                     paths[2][0], mb(paths[2][1]), mb(paths[2][2]), paths[2][3] / 1000.0,
                 );
+                if crate::shadow::copy_changed() {
+                    let [looked, changed] = crate::shadow::COPY_CHANGED.each_ref().map(|a| a.swap(0, Ordering::Relaxed) as f64 / frames);
+                    tracing::info!(
+                        "of what the write watch or the guards had copied per frame, {:.1} MB looked at before the copy, {:.1} MB in \
+                         64-byte lines that changed (VICTORY_COPY_CHANGED)",
+                        mb(looked),
+                        mb(changed)
+                    );
+                }
             }
             let [lists, copies, us, closing] = SEND_RECORDING.each_ref().map(|a| a.swap(0, Ordering::Relaxed) as f64 / frames);
             if lists > 0.0 {
@@ -12289,7 +12360,7 @@ impl Meter {
             if copies > 0.0 {
                 tracing::info!(
                     "title buffer copies recorded per frame: {copies:.0}, of them {joined:.0} continue the one before \
-                     (VICTORY_JOIN_COPIES=1 makes those one copy with it: now {}); joined with an earlier list's: {across:.0}",
+                     (VICTORY_JOIN_COPIES=1 makes those one copy with it: now {}); joined with an earlier list's: {across:.2}",
                     if join_copies() { "on" } else { "off" }
                 );
             }

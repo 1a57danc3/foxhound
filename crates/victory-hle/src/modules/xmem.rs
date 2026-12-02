@@ -3586,7 +3586,7 @@ extern "system" fn title_virtual_protect(address: *const c_void, size: usize, pr
     materialize_for(address as usize, size, Touch::TitleCall);
     if !victory_gpu::gpu_readonly_noted() {
         // SAFETY: the title's own arguments.
-        return unsafe { VirtualProtect(address, size, protect, old) };
+        return victory_gpu::title_memory_protecting(address as usize, size, || unsafe { VirtualProtect(address, size, protect, old) });
     }
     // The console's GPU bits are no host CPU protection, and Windows refuses
     // a value with them: the CPU part alone goes to the host. A change of the
@@ -3597,7 +3597,7 @@ extern "system" fn title_virtual_protect(address: *const c_void, size: usize, pr
     let cpu = protect & (HOST_PROTECTION | HOST_MODIFIERS);
     let ok = if protect & HOST_PROTECTION != 0 {
         // SAFETY: the title's own arguments, without the console's bits.
-        unsafe { VirtualProtect(address, size, cpu, old) }
+        victory_gpu::title_memory_protecting(address as usize, size, || unsafe { VirtualProtect(address, size, cpu, old) })
     } else {
         if !old.is_null() {
             // SAFETY: plain data the query fills in.
