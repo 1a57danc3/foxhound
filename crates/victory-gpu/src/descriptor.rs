@@ -1037,6 +1037,26 @@ pub(crate) fn release_dynamic_batch(items: impl IntoIterator<Item = (usize, u64,
     flush(&current, &mut batch);
 }
 
+/// `VICTORY_RELEASE_STALE_SLOTS`: a window of 65,536 host slots of the
+/// title's largest view heap, in turn, swept for slots made from released
+/// views (`host::HostHeap::release_stale`). Once a second, from the sweep.
+#[cfg(windows)]
+pub(crate) fn release_stale_slots() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    if !host::release_stale_slots_on() {
+        return;
+    }
+    static WINDOW: AtomicU64 = AtomicU64::new(0);
+    const N: usize = 1 << 16;
+    let _ = with_view_heap(|heap| {
+        let slots = heap.slots().max(1);
+        let from = (WINDOW.fetch_add(N as u64, Relaxed) as usize) % slots;
+        let (nulled, bytes) = heap.release_stale(from, N);
+        host::STALE_RELEASED[0].fetch_add(nulled, Relaxed);
+        host::STALE_RELEASED[1].fetch_add(bytes, Relaxed);
+    });
+}
+
 /// Runs `f` with the host heap of the title's largest view heap, if there is
 /// one (nothing is waited for).
 #[cfg(windows)]

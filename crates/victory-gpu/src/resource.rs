@@ -3602,6 +3602,13 @@ fn note_census(kind: u8, bytes: u64, add: bool) {
 pub(crate) static HOST_TEXTURES: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// The bytes the host allocates for `resource` (a host slot's kept resource,
+/// as `crate::descriptor` counts what it frees).
+#[cfg(windows)]
+pub(crate) fn host_bytes_of(resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> u64 {
+    host_bytes(resource)
+}
+
 /// The bytes the host allocates for `texture`.
 #[cfg(windows)]
 fn host_bytes(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> u64 {

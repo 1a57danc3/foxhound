@@ -130,6 +130,30 @@ impl Made {
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// `VICTORY_RELEASE_STALE_SLOTS=1` (off): host view slots made from a record
+/// whose view is gone (the title released its resource) are made null in a
+/// slow sweep, a window of slots a second, and the host resource each kept is
+/// retired after the lists in flight. Without it such a slot keeps that card
+/// memory until the title writes the slot again, which a slot it never uses
+/// again never is: memory out of every counter of ours (#414). Read once.
+pub(crate) fn release_stale_slots_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RELEASE_STALE_SLOTS").is_some_and(|v| v == "1"))
+}
+
+/// Since the start: slots made null by [`release_stale_slots_on`]'s sweep,
+/// and the bytes their kept resources had.
+pub(crate) static STALE_RELEASED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Whether a slot seen made from record key `seen` (a view record: its
+/// generation part not 0) is to be made null, now that, under its lock, it
+/// holds key `now`, whose view is `now_alive`: only if the slot was not
+/// written again in between (the title's new write wins) and the view is
+/// gone.
+fn stale_release(seen: u64, now: u64, now_alive: bool) -> bool {
+    seen != 0 && seen >> 32 != 0 && now == seen && !now_alive
+}
+
 pub(crate) struct HostHeap {
     /// Identity of this host heap instance, checked by [`release`] so a stale
     /// list resetting after a title heap was replaced at the same address does
@@ -3555,6 +3579,46 @@ impl HostHeap {
             }
         }
         (kept, stale)
+    }
+
+    /// [`release_stale_slots`]: of the host slots `[from, from + n)`, each
+    /// made from a record whose view is gone (its title resource released)
+    /// that still keeps a host resource gets a null view, and the resource is
+    /// retired after the lists in flight (`make_null`). The test is made again
+    /// under the slot's lock, where the title's writes of it are made: a slot
+    /// written again since (another record) is left as it is
+    /// ([`stale_release`]). Slots made null and the bytes their resources had.
+    pub(crate) fn release_stale(&self, from: usize, n: usize) -> (u64, u64) {
+        let (mut nulled, mut bytes) = (0, 0);
+        let end = from.saturating_add(n).min(self.kept.len()).min(self.keys_len());
+        for index in from..end {
+            let seen = self.made.get(index as u32).unwrap_or(0);
+            if seen == 0 || seen >> 32 == 0 || self.kept[index].lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+                continue;
+            }
+            if super::record_alive(seen) {
+                continue;
+            }
+            let _made = self.made.lock(index as u32);
+            let now = self.made.get(index as u32).unwrap_or(0);
+            if !stale_release(seen, now, super::record_alive(now)) {
+                continue;
+            }
+            let held = self.kept[index].lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(crate::resource::host_bytes_of);
+            self.make_null(index as u32);
+            self.made.set(index as u32, 0);
+            if let Some(q) = self.quick.get(index) {
+                q.store(0, std::sync::atomic::Ordering::Release);
+            }
+            nulled += 1;
+            bytes += held.unwrap_or(0);
+        }
+        (nulled, bytes)
+    }
+
+    /// The slots [`Made`] has keys for.
+    fn keys_len(&self) -> usize {
+        self.made.keys.len()
     }
 
     /// Host slots in all (for [`HostHeap::kept_census`]'s windows).
@@ -9712,6 +9776,22 @@ mod zero_alloc_tests {
             assert!(split.handles.lock().unwrap().is_empty(), "round {round}: a record was left behind");
             assert!(slots.lock().unwrap().taken(0), "round {round}: the title's slot went back to the tables");
         }
+    }
+
+    /// The sweep of stale slots never undoes a write the title made in between: a slot seen made
+    /// from a dead record but written again (another record) before its lock was taken is left
+    /// as it is; one still made from the dead record is made null; one whose record is alive is
+    /// not.
+    #[test]
+    fn a_stale_slot_written_again_keeps_the_new_write() {
+        let dead = 7u64 << 32 | 42;
+        let new = 8u64 << 32 | 42;
+        assert!(stale_release(dead, dead, false), "still the dead record: made null");
+        assert!(!stale_release(dead, new, false), "written again in between: the new write wins");
+        assert!(!stale_release(dead, new, true), "written again with a live record: kept");
+        assert!(!stale_release(dead, dead, true), "the record is alive after all: kept");
+        assert!(!stale_release(0, 0, false), "never made from a record");
+        assert!(!stale_release(42, 42, false), "a key with no generation is not a view record");
     }
 
     #[test]

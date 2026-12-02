@@ -523,6 +523,8 @@ fn sweep() {
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
+    // Host slots keeping released resources alive (`VICTORY_RELEASE_STALE_SLOTS`).
+    crate::descriptor::release_stale_slots();
     if crate::residency::pressured() {
         // Not to nothing: what the lists in the air use comes back next
         // frame, and was made anew for as long as the pressure held, which on
@@ -12512,11 +12514,15 @@ impl Meter {
                         (from, slots, kept, stale)
                     });
                     if let Some((from, slots, kept, stale)) = census {
+                        let released = crate::descriptor::host::STALE_RELEASED.each_ref().map(|a| a.load(Ordering::Relaxed));
                         tracing::info!(
                             "host slots {from}..{} of {slots}: {kept} keep a host resource, {stale} of them made from a view whose \
-                             resource was released (they keep its card memory until written again); the write watch's journal: \
-                             {journal} pages ({fast} in the fast map)",
-                            (from + N).min(slots)
+                             resource was released (they keep its card memory until written again); made null since the start \
+                             (VICTORY_RELEASE_STALE_SLOTS): {} slots, {} MB; the write watch's journal: {journal} pages ({fast} in \
+                             the fast map)",
+                            (from + N).min(slots),
+                            released[0],
+                            released[1] >> 20,
                         );
                     }
                 }
