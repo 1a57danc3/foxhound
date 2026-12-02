@@ -397,8 +397,8 @@ fn pass() -> Option<&'static Pass> {
     .as_ref()
 }
 
-/// Bytes of the floor's counts (four words).
-const STATS_BYTES: u64 = 16;
+/// Bytes of the floor's counts (five words, and one spare).
+const STATS_BYTES: u64 = 24;
 
 /// The room's floor for the estimate (`VICTORY_AMBIENT_FLOOR=<share>`, e.g. 0.6; off by default):
 /// in a close view (under three metres, fully from one metre) the indirect light is not let under
@@ -406,21 +406,39 @@ const STATS_BYTES: u64 = 16;
 /// that fills it sends out what is already dark, and the estimate followed it down within a second
 /// (a close view at a wall turned dark, grainy and blue, its figure black). The floor follows the
 /// room's slow mean while the view is three metres or more deep, down as well as up (a dark room,
-/// the night: a dark floor); closer, it keeps what it had, halving in about [`FLOOR_HALF_FRAMES`]
-/// frames, never under the slow mean. A cut straight from a bright place into a close view of a
-/// dark one keeps the bright floor for that long (seen as a light that fades).
-fn floor_share() -> f32 {
-    static SHARE: OnceLock<f32> = OnceLock::new();
-    *SHARE.get_or_init(|| parse_floor(std::env::var("VICTORY_AMBIENT_FLOOR").ok().as_deref()))
+/// the night: a dark floor); closer, it keeps what it had until a view is open again, never under
+/// the slow mean. A view with too little depth to tell (under a quarter of 144 points: a close shot
+/// whose depth this pass does not see read as all sky, 50 m deep) keeps the floor and how close
+/// the view was. A cut straight from a bright place into a close view of a dark one keeps the
+/// bright floor until the view opens.
+///
+/// `VICTORY_AMBIENT_FLOOR=<share>,<least>`: in a close view the light is not under `least` either,
+/// in the units of `VICTORY_AMBIENT=constant:<x>` (`0.3` lit the close view where the floor alone
+/// did not: its level had fallen with the view's depth misread, 2026-12-02).
+///
+/// Before (2026-12-02): the floor halved in about 8 s in a close view and followed the slow mean
+/// when the view read as all sky: in a close shot it fell from 7.4 to 1.9 in 20 s, then to 0.
+fn floor_set() -> Floor {
+    static SET: OnceLock<Floor> = OnceLock::new();
+    *SET.get_or_init(|| parse_floor(std::env::var("VICTORY_AMBIENT_FLOOR").ok().as_deref()))
 }
 
-/// [`floor_share`] from the switch's value: a share from 0 (off) to 1.
-fn parse_floor(v: Option<&str>) -> f32 {
-    v.and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0).map_or(0.0, |v| v.min(1.0))
+/// [`floor_set`]: the floor's share of the room's light (0: off) and the least light in a close
+/// view (0: none).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Floor {
+    share: f32,
+    least: f32,
 }
 
-/// Frames in which the floor halves in a close view (some 8 s at 30 frames a second).
-const FLOOR_HALF_FRAMES: f32 = 240.0;
+/// [`floor_set`] from the switch's value: a share from 0 (off) to 1, and the least light (0 to 4).
+fn parse_floor(v: Option<&str>) -> Floor {
+    let number = |s: Option<&str>| s.and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0);
+    let mut parts = v.unwrap_or("").split(',');
+    let share = number(parts.next()).map_or(0.0, |v| v.min(1.0));
+    let least = if share > 0.0 { number(parts.next()).map_or(0.0, |v| v.min(4.0)) } else { 0.0 };
+    Floor { share, least }
+}
 
 /// The floor's line every 5 s while it is on: frames, those in which it rose over the room's mean
 /// (it lit a close view), its level and the view's distance at the last frame.
@@ -435,19 +453,23 @@ fn floor_line(stats: usize) {
     let p = stats as *mut u32;
     // SAFETY: the mapping of our four words; the card may be writing (a count read early is read
     // whole the next time).
-    let [frames, rose, level, dist] = std::array::from_fn(|k| unsafe { p.add(k).read_volatile() });
+    let [frames, rose, level, dist, held] = std::array::from_fn(|k| unsafe { p.add(k).read_volatile() });
     // SAFETY: as above.
     unsafe {
         p.write_volatile(0);
         p.add(1).write_volatile(0);
+        p.add(4).write_volatile(0);
     }
     if frames > 0 {
+        let Floor { share, least } = floor_set();
         tracing::info!(
             frames,
             rose,
+            held,
             level = f32::from_bits(level),
             distance_m = f32::from_bits(dist),
-            "ambient floor (VICTORY_AMBIENT_FLOOR), last 5 s: in {rose} of {frames} frames it lit a close view; its level {:.3}, the view {:.1} m deep",
+            "ambient floor (VICTORY_AMBIENT_FLOOR={share},{least}), last 5 s: in {rose} of {frames} frames it lit a close view; \
+             in {held} the view had too little depth to tell how far it is (the floor held); its level {:.3}, the view {:.1} m deep",
             f32::from_bits(level),
             f32::from_bits(dist)
         );
@@ -771,9 +793,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
     words[12] = u32::from(kept);
     words[13] = garbage();
-    words[14] = 0.5f32.powf(1.0 / FLOOR_HALF_FRAMES).to_bits();
     // (Off without memory the host reads its counts from.)
-    let floor = if matches!(pass.stats, Some((_, Some(_)))) { floor_share() } else { 0.0 };
+    let Floor { share: floor, least } = if matches!(pass.stats, Some((_, Some(_)))) { floor_set() } else { Floor { share: 0.0, least: 0.0 } };
+    words[14] = least.to_bits();
     words[15] = floor.to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
@@ -879,14 +901,17 @@ mod tests {
 
     #[test]
     fn the_floor_switch_is_a_share_or_off() {
-        assert_eq!(parse_floor(None), 0.0);
-        assert_eq!(parse_floor(Some("0.6")), 0.6);
-        assert_eq!(parse_floor(Some(" 0 ")), 0.0);
-        assert_eq!(parse_floor(Some("off")), 0.0);
-        assert_eq!(parse_floor(Some("2")), 1.0);
-        // The fall a frame halves the floor in FLOOR_HALF_FRAMES frames.
-        let d = 0.5f32.powf(1.0 / FLOOR_HALF_FRAMES);
-        assert!((d.powf(FLOOR_HALF_FRAMES) - 0.5).abs() < 1e-3);
+        let f = |share, least| Floor { share, least };
+        assert_eq!(parse_floor(None), f(0.0, 0.0));
+        assert_eq!(parse_floor(Some("0.6")), f(0.6, 0.0));
+        assert_eq!(parse_floor(Some(" 0 ")), f(0.0, 0.0));
+        assert_eq!(parse_floor(Some("off")), f(0.0, 0.0));
+        assert_eq!(parse_floor(Some("2")), f(1.0, 0.0));
+        // The least light in a close view: only with the floor on, at most 4.
+        assert_eq!(parse_floor(Some("0.6,0.3")), f(0.6, 0.3));
+        assert_eq!(parse_floor(Some("0.6, 9")), f(0.6, 4.0));
+        assert_eq!(parse_floor(Some("0,0.3")), f(0.0, 0.0));
+        assert_eq!(parse_floor(Some("0.6,x")), f(0.6, 0.0));
     }
 
     #[test]

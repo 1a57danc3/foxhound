@@ -48,8 +48,9 @@ cbuffer Set : register(b0) {
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; float once;
     uint kept; uint garbage;
-    // The room's floor (`VICTORY_AMBIENT_FLOOR`): its fall a frame, its share (0: off).
-    float floor_decay; float floor_share;
+    // The room's floor (`VICTORY_AMBIENT_FLOOR=<share>[,<least>]`): the least light in a close
+    // view, and its share (0: off).
+    float floor_least; float floor_share;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
@@ -61,7 +62,8 @@ Texture2D<float> depth : register(t0);
 #define FLOOR (SHARES + 25 * CELLS)
 RWStructuredBuffer<float4> cells : register(u1);
 // The floor's counts for the host (memory it reads): frames, frames the floor rose over the room's
-// mean, the floor's luminance and the view's distance (as float bits).
+// mean, the floor's luminance and the view's distance (as float bits), frames whose view had too
+// little depth to tell how far it is (the floor held).
 RWStructuredBuffer<uint> stats : register(u4);
 // Three a point: red, green and blue, each a mean and a direction.
 RWStructuredBuffer<float4> points : register(u2);
@@ -116,22 +118,28 @@ void mean() {
     // How far the view is: the mean distance of 16x9 points of the scene (at most 50 m each).
     float2 size = float2(width, height);
     float zsum = 0.0;
-    uint zn = 0;
+    uint zn = 0, there = 0;
     for (uint y = 0; y < 9; y++) for (uint x = 0; x < 16; x++) {
         float z = seen(int2((float2(x, y) + 0.5) * size / float2(16, 9)), size).z;
         // (The sky and anything past 50 m count as 50 m: far.)
         if (z > 0.0) { zsum += min(z, 50.0); zn++; }
+        if (z < 50.0) there++;
     }
     float dist = zn > 0 ? zsum / zn : 50.0;
     // The room as seen from three metres or more: the floor follows the slow mean, down as well
     // as up (a dark room, the night: a dark floor). Closer, the view sees too little of the room
-    // to tell its light (a wall fills it): the floor keeps what it had, falling slowly, and never
-    // under the slow mean.
+    // to tell its light (a wall fills it): the floor keeps what it had, until a view is open
+    // again, never under the slow mean. A view with depth at under a quarter of the points tells
+    // nothing of how far it is (a close shot whose depth this pass does not see read as all sky,
+    // 50 m, and the floor followed the slow mean down to nothing): the floor and how close the
+    // view was are kept as they were.
     float4 fl = cells[FLOOR];
-    float3 f = fl.a < 0.0 || dist >= 3.0 || all(fl.rgb == 0.0) ? slow : max(fl.rgb * floor_decay, slow);
-    float close = saturate((3.0 - dist) / 2.0);
+    bool unknown = there < 36 && fl.a >= 0.0 && any(fl.rgb != 0.0);
+    float3 f = unknown ? fl.rgb : fl.a < 0.0 || dist >= 3.0 || all(fl.rgb == 0.0) ? slow : max(fl.rgb, slow);
+    float close = unknown ? fl.a : saturate((3.0 - dist) / 2.0);
     cells[FLOOR] = float4(f, close);
     InterlockedAdd(stats[0], 1);
+    if (unknown) InterlockedAdd(stats[4], 1);
     if (close > 0.0 && dot(f, LUMA) * floor_share > dot(slow, LUMA)) InterlockedAdd(stats[1], 1);
     stats[2] = asuint(dot(f, LUMA));
     stats[3] = asuint(dist);
@@ -349,6 +357,10 @@ void raise(uint3 at : SV_DispatchThreadID) {
     // Not under the room's floor in a close view (`VICTORY_AMBIENT_FLOOR`): a wall that fills the
     // view sends out what is already dark, and the estimate, taken from the view, would follow it.
     if (floor_share > 0.0) found = max(found, cells[FLOOR].rgb * floor_share * saturate(cells[FLOOR].a) * level * open);
+    // And not under the least light the switch names (its second value, in the units of
+    // `VICTORY_AMBIENT=constant:<x>`, which lit such a close view where the floor did not).
+    if (floor_share > 0.0 && floor_least > 0.0)
+        found = max(found, float3(1.0, 0.98, 0.94) * floor_least * saturate(cells[FLOOR].a) * open);
     if (any(isnan(found)) || any(isinf(found)) || any(found < 0.0)) found = 0.0;
     float3 was = unpack(light[p]);
     if (any(isnan(was)) || any(isinf(was)) || any(was < 0.0)) was = 0.0;
