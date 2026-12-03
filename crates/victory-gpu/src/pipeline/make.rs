@@ -431,7 +431,9 @@ mod frame_total {
     }
 
     /// Gives back what was taken and not waited; says when the frame's
-    /// waits pass 5 s and 15 s.
+    /// waits pass 5 s and 15 s. The sum is over every thread that waits
+    /// for the frame, with what the others hold now, so it is not how long
+    /// the frame took.
     pub(super) fn give_back(frame: u64, taken: Duration, waited: Duration) {
         let passed = TOTAL.lock().unwrap_or_else(|e| e.into_inner()).give_back(frame, taken, waited);
         for secs in passed {
@@ -439,7 +441,9 @@ mod frame_total {
                 frame,
                 secs,
                 waiting = super::WAITING.load(std::sync::atomic::Ordering::Relaxed),
-                "pipeline waits have held one frame this long (VICTORY_PIPELINE_FRAME_CAP_MS caps them)"
+                "pipeline waits charged to one frame add up to this long: summed over every thread that waited for it, and \
+                 what threads waiting now have set aside, so more than the frame took (the frame-time lines say that); \
+                 VICTORY_PIPELINE_FRAME_CAP_MS caps the sum"
             );
         }
     }
