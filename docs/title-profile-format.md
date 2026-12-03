@@ -51,7 +51,7 @@ A run with `VICTORY_PIPELINE_BOOK=1` (the launcher sets it) writes down every pi
 
 `victory warm` adds the listed entries the record lacks before it compiles. It reads each shader they need from the title's own files, found by its hash (the folder of `VICTORY_TITLE_EXE`, else the configured game folder), and says what came of it in one line: `title profile pipelines: <n> listed, <n> in the record already, <n> added, <n> without their shaders in the game's files`. An entry whose shaders are not all found (another version of the title) is not added. `VICTORY_PIPELINE_LIST=<file>` takes a list file in place of the table.
 
-`victory title-profile pipelines <out>` writes the record in the cache folder as such a list, the pipelines that runs drew with first (`warm` compiles in the list's order after those), and prints the `[[table]]` lines that name it. Engines before 0.8.4 read the profile and ignore the table.
+`victory title-profile pipelines <out>` writes the record in the cache folder as such a list, the pipelines that runs drew with first (`warm` compiles in the list's order after those), and prints the `[[table]]` lines that name it. Engines before 0.8.3.5 read the profile and ignore the table.
 
 ## The file
 

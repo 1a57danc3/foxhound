@@ -48,8 +48,8 @@ What is known to be wrong:
   without the launcher runs them. Without a profile the light estimate and the bake uploads find their passes by
   rules that name no program, which may miss; the picture without the interface for frame generation is not
   taken; the water fixes are not applied. The log names each.
-- **HUD at 1440p:** with a title profile older than 0.8.4's, the HUD and menus are drawn larger than on the
-  console, and menus can run past the screen. The 0.8.4 profile's interface canvas keeps their size.
+- **HUD at 1440p:** with a title profile older than 0.8.3.5's, the HUD and menus are drawn larger than on the
+  console, and menus can run past the screen. The 0.8.3.5 profile's interface canvas keeps their size.
 - **Frame rate:** see above. The launcher's 40 and 60 fps settings tell the program to run faster; the layer does
   not reach them. DLSS Frame Generation shows twice the frames the program renders.
 - **Also reported:** soft surface textures, flicker at the draw distance, objects that load only when near (with
@@ -65,10 +65,10 @@ rate drops into the mid 20s on a 12 GB card.
 Each release's notes ([Releases](https://github.com/readmet3xt-lab/foxhound/releases)) give the details and
 measurements. In short, since the first public build:
 
-- **0.8.4:** the title profile and its table file are found where players put them, and the launcher greys and names
+- **0.8.3.5:** the title profile and its table file are found where players put them, and the launcher greys and names
   what is lost without them; pipeline waits are back to 0.8.2's shape (0.8.3 held frames for seconds on a cold
   cache); 0.8.2's defaults are back where 0.8.3 changed them without a comparison; a picture larger than the monitor
-  is scaled down in fullscreen; with the 0.8.4 profile the HUD keeps its console size at 1440p. The release notes
+  is scaled down in fullscreen; with the 0.8.3.5 profile the HUD keeps its console size at 1440p. The release notes
   list every change.
 
 - **Shader translation:** four kinds of the console's float instructions (max, min, median of three and the

@@ -72,7 +72,7 @@ No tools and no build: about 10 minutes.
 8. **The "Getting ready" window** comes up before the first start and after updates: it translates the program's
    shaders (a few minutes, once per version of foxhound and set of switches) and compiles the pipelines earlier runs
    used (seconds; minutes after an update of foxhound or of the graphics driver). With a title profile that lists
-   the program's pipelines (0.8.4's does), the first time compiles all of them ahead: many minutes, once (16 minutes
+   the program's pipelines (0.8.3.5's does), the first time compiles all of them ahead: many minutes, once (16 minutes
    for 88,604 pipelines on the PC it was measured on), those drawn first first. **Let it finish.** It has
    no close box; "Cancel" asks first and keeps what is done. During pipeline compiling, **"Skip: compile while
    playing"** starts at once, with a slow picture in new scenes at first.
@@ -84,11 +84,11 @@ No tools and no build: about 10 minutes.
 **Without a pipeline list, the very first run is slow, once.** A scene shown for the first time on your PC compiles
 its pipelines while you play: for about a minute the picture runs at a few frames a second and objects are missing.
 Every pipeline is written down; from the next start on, the "Getting ready" window compiles them ahead. A title
-profile with a pipeline list (0.8.4's) has them compiled before the first start instead.
+profile with a pipeline list (0.8.3.5's) has them compiled before the first start instead.
 
 ## Recommended settings
 
-What the launcher's **Recommended settings** button picks, by card memory and RAM (version 0.8.4). **Only one PC
+What the launcher's **Recommended settings** button picks, by card memory and RAM (version 0.8.3.5). **Only one PC
 was measured: a 12 GB NVIDIA RTX card with 32 GB of RAM, with the title profile loaded.** Every other row follows
 the button's rules and how much memory the program uses, not a test on that hardware; testers' reports are welcome
 (see *Reporting a problem*). Every row assumes the title profile: without it, the Series X profile runs the
@@ -138,12 +138,12 @@ start*, step 5). The same profile and memory rules apply. No AMD card has been t
 - Close other programs while playing.
 - A source build started with `scripts/play-foxhound.ps1` gets the saver with `-More`.
 
-**0.8.4 goes back to 0.8.2's defaults** where 0.8.3 changed them without a comparison on more than one PC. Each
+**0.8.3.5 goes back to 0.8.2's defaults** where 0.8.3 changed them without a comparison on more than one PC. Each
 0.8.3 value can still be set in **Further switches** (one per line):
 
-| 0.8.4, as 0.8.2 | 0.8.3's value | What it does |
+| 0.8.3.5, as 0.8.2 | 0.8.3's value | What it does |
 |---|---|---|
-| `KEEP_SHOWN=1` | `KEEP_SHOWN=2` | `2`: a texture slot that gets a new texture shows the old one until the new one is up. 0.8.4's `2` does so only when both are read the same way, so wrong colours no longer show while a texture loads |
+| `KEEP_SHOWN=1` | `KEEP_SHOWN=2` | `2`: a texture slot that gets a new texture shows the old one until the new one is up. 0.8.3.5's `2` does so only when both are read the same way, so wrong colours no longer show while a texture loads |
 | `NEUTRAL_ALPHA=128` | `NEUTRAL_ALPHA=127` | the alpha of the stand-in shown before a texture is up |
 | `QUEUE_SNAPSHOT=0` | `QUEUE_SNAPSHOT=1` | the texture pass works through a copy of its queue |
 | `TEXTURE_STAGE_MS=16` | `TEXTURE_STAGE_MS=24` | the texture pass's time a frame (the 8 ms cap of `TEXSPK_PASS_MS` bound in most frames anyway) |
@@ -203,7 +203,7 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
   The profile row then says **Loaded** and the folder it came from. It also says when the table file is missing,
   when another copy was found and not used, and when the profile was made for another copy of the program's
   executable (then its shader fixes are used and its patches are not).
-- **The profile handed out with 0.8.4** adds the interface canvas: at 1440p the HUD and menus keep the console's size.
+- **The profile handed out with 0.8.3.5** adds the interface canvas: at 1440p the HUD and menus keep the console's size.
   The 0.8.3 profile still works, with the HUD and menus drawn larger at 1440p; the profile row says so.
 - **Without one** the layer runs, with less, and the launcher greys what needs a profile and names it at Play:
   - the Series X profile runs the program's own 4K output: no 1440p or 3440x1440, no DLSS or FSR, no frame
@@ -236,9 +236,9 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
   and skips the Windows 10 question; if it still asks, set `VICTORY_D3D12_CHECK=0` in **Further switches**. Compiled
   pipelines are kept between starts. The layer's own small shaders are precompiled, so Proton's shader compiler is
   not needed (builds before 0.8.3 needed `d3dcompiler_47` in the prefix).
-- **The HUD and menus are too large at 1440p.** Load the title profile handed out with 0.8.4 (see *Title
+- **The HUD and menus are too large at 1440p.** Load the title profile handed out with 0.8.3.5 (see *Title
   profiles*). With it the log says `interface      on the console's 3840x2160 canvas`.
-- **Under 1 fps for minutes in a new scene.** 0.8.3 let every draw wait for its pipeline; 0.8.4 waits as 0.8.2 did.
+- **Under 1 fps for minutes in a new scene.** 0.8.3 let every draw wait for its pipeline; 0.8.3.5 waits as 0.8.2 did.
   While pipelines are being made, the frame-rate counter shows `MAKING` and how many.
 - **I closed the "Getting ready" window (or pressed Cancel).** Nothing is lost: what was done is kept and the rest is
   done at the next start. "Skip" starts at once and compiles pipelines while you play (slow at first in new scenes).
@@ -303,7 +303,7 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
 ### Switches
 
 Every `VICTORY_...` switch is described in a comment where the code reads it. The launcher's full set is in
-`scripts/play-foxhound.ps1`; these are the ones foxhound added or changed. Those 0.8.3 and 0.8.4 added or changed,
+`scripts/play-foxhound.ps1`; these are the ones foxhound added or changed. Those 0.8.3 and 0.8.3.5 added or changed,
 the translator's among them, are in [docs/commands.md](docs/commands.md):
 
 | Switch | Launcher | What |

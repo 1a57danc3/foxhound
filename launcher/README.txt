@@ -52,7 +52,7 @@ Start
 6. "Getting ready": the game's shaders are translated (a few minutes, once
    per version of Foxhound and of the title profile) and the pipelines earlier
    runs used are compiled (seconds; minutes after an update of Foxhound or of
-   the graphics driver). The 0.8.4 title profile lists the game's pipelines:
+   the graphics driver). The 0.8.3.5 title profile lists the game's pipelines:
    the first time, all of them are compiled before the game starts (many
    minutes, once; those the game draws first come first). Let it finish.
    Cancel keeps what is done. "Skip: start now" starts the game at once: the

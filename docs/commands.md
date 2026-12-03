@@ -137,9 +137,9 @@ The on/off switches below (`...=1`) are off when unset or set to `0`.
 | `VICTORY_AUDIO_CAPTURE=<file.wav>` | records what the program plays (our process only) |
 | `VICTORY_XMA_DUMP=<dir>` | saves the first 32 XMA voices' context and input |
 
-## Switches added or changed in 0.8.3 and 0.8.4
+## Switches added or changed in 0.8.3 and 0.8.3.5
 
-The README's table has the switches most players meet. These are the others that 0.8.3 or 0.8.4 added or whose
+The README's table has the switches most players meet. These are the others that 0.8.3 or 0.8.3.5 added or whose
 default changed. "Translation" marks a switch that changes the translated shaders: the shader cache keys on every
 such switch, so changing one translates again (a few minutes, once).
 
@@ -182,7 +182,7 @@ such switch, so changing one translates again (a few minutes, once).
 | `VICTORY_SMALL_WHEN_FULL` | off | `1`: with no room left on the card, textures show their small levels instead of waiting (with "Detail on demand") |
 | `VICTORY_PRESSURE_RELATIVE` | off | `1`: memory pressure judged by the PC's own size, with floors of 1.5 GiB to enter and 2.5 GiB to leave; measured on a 32 GB PC only |
 | `VICTORY_LOOSE_READ` | on with fine windows | the windows' table is read without the shared lock where the windows are finer than 4 MB (`WINDOW_KB`, `WINDOW_TAILS`); `0`: off |
-| `VICTORY_PIPELINE_*`, `VICTORY_SCREEN_WAIT_MS`, `VICTORY_COMPUTE_WAIT_MS`, `VICTORY_FACE_SHAPES_WAIT_MS` | see *Debugging* | the pipeline waits; 0.8.4 has 0.8.2's 500 ms budget, and `WAIT_ALL` is off |
+| `VICTORY_PIPELINE_*`, `VICTORY_SCREEN_WAIT_MS`, `VICTORY_COMPUTE_WAIT_MS`, `VICTORY_FACE_SHAPES_WAIT_MS` | see *Debugging* | the pipeline waits; 0.8.3.5 has 0.8.2's 500 ms budget, and `WAIT_ALL` is off |
 | `VICTORY_THIN_THREADS` | 8, fewer where there are fewer logical processors | the list translator threads; 0.8.3 had 6 or 4 below 16 logical processors |
 | `VICTORY_ASK_PRIORITY`, `VICTORY_XMA_PRIORITY` | the helpers' priority | `2`: the write-watch asking thread, or the audio decoding thread, at the highest priority (0.8.3 had it for the asking thread) |
 | `VICTORY_ASK_NEAR` | 8 MiB | write-watch askings join ranges up to this far apart; `1`: 512 KiB, 0.8.3's |

@@ -39,8 +39,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Settings and start for the foxhound layer")]
 [assembly: AssemblyCompany("readmet3xt-lab")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
-[assembly: AssemblyVersion("0.8.4.0")]
-[assembly: AssemblyFileVersion("0.8.4.0")]
+[assembly: AssemblyVersion("0.8.3.5")]
+[assembly: AssemblyFileVersion("0.8.3.5")]
 
 namespace Foxhound
 {
@@ -791,7 +791,7 @@ namespace Foxhound
 
         // The switch set tested on a 12 GB RTX card (see scripts\play-foxhound.ps1 for what each is). v0.8.2's, less its
         // leave-out (passed below when no title profile names those programs) and its texture pass time (the engine's
-        // default since 0.8.4). The launcher sets no engine defaults of its own beyond these: 0.8.3's KEEP_SHOWN=2,
+        // default since 0.8.3.5). The launcher sets no engine defaults of its own beyond these: 0.8.3's KEEP_SHOWN=2,
         // QUEUE_SNAPSHOT=1, TEXTURE_STAGE_MS=24, PRESSURE_RELATIVE and the 16 GB window layout were never measured as
         // shipped and are gone (the last is the "PC memory" row now).
         static readonly string[] Base = {
