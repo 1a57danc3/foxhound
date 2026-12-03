@@ -2930,7 +2930,14 @@ namespace Foxhound
                 // What is wrong first; where it came from last (a long folder is cut, all of it in the tooltip).
                 List<string> notes = new List<string>();
                 if (p.ExeDiffers) notes.Add("Made for another copy of the game's .exe: its 1440p, DLSS/FSR and frame-rate patches are off; its shader fixes are used.");
-                if (p.Tables.StartsWith("missing:")) notes.Add("Its table file " + p.Tables.Substring(8) + " is missing: put it beside the profile.");
+                if (p.Tables.StartsWith("missing:"))
+                {
+                    List<string> missing = new List<string>(p.Tables.Substring(8).Split(','));
+                    // The pipeline list is optional: without it the first start prepares less ahead.
+                    if (missing.Remove("pipelines"))
+                        notes.Add("No pipeline list (pipelines.bin missing or damaged): the first start prepares fewer pipelines ahead, so it stutters more at first. Unpack the profile's archive again and press \"Load title profile...\".");
+                    if (missing.Count > 0) notes.Add("Its table file " + string.Join(",", missing) + " is missing: put it beside the profile.");
+                }
                 if (p.Bcpack == "missing") notes.Add("No bcpack-tables.bin: BCPack textures show flat grey. Put it beside the profile.");
                 if (p.Output && !p.Canvas && store.Get("resolution", "1440") == "1440")
                     notes.Add("An older profile: at 1440p it draws the HUD and menus larger than the console does. The profile handed out with this version keeps their size.");

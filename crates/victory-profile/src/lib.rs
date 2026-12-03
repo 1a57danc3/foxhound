@@ -832,7 +832,10 @@ fn table_file(dirs: &[PathBuf], file: &str, hash: &[u8; 32]) -> Result<(PathBuf,
         }
     }
     Err(match (differs, dirs.first()) {
-        (Some(path), _) => format!("{} does not hash as the profile says", path.display()),
+        (Some(path), _) => format!(
+            "{} does not hash as the profile says: it is damaged or from another download (unpack the profile's archive again)",
+            path.display()
+        ),
         (None, Some(dir)) => format!("the file {file} is not beside the profile ({}): keep the profile and {file} together", dir.display()),
         (None, None) => format!("the file {file} is not there"),
     })
@@ -1141,20 +1144,33 @@ pub fn status(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Status {
     }
 }
 
+/// Tables a profile is used without. The pipeline list only lets a first
+/// start prepare the game's pipelines ahead: without it (missing, or a
+/// damaged download) they are made while playing, as before it existed.
+pub const OPTIONAL_TABLES: &[&str] = &["pipelines"];
+
 /// Installs the profile at `chosen` (a profile file) for `executable`: it is
 /// read and checked first (a malformed profile, or a table file not beside
 /// it, is refused and nothing is copied; one for another copy of the
 /// executable only with `VICTORY_PROFILE_ANY_EXE` on), then it and its table
 /// files are copied into `into` ([`installed_place`]) under the names the
-/// profile gives, whatever names they had. The folder it went to.
+/// profile gives, whatever names they had. An [optional table](OPTIONAL_TABLES)
+/// whose file is missing or does not hash is left out with a warning. The
+/// folder it went to.
 pub fn install_file(chosen: &Path, executable: &[u8; 32], into: &Path) -> Result<PathBuf, Refused> {
     let text = read_text(chosen).map_err(|e| Refused::Unreadable(format!("{}: {e}", chosen.display())))?;
     let from = chosen.parent().unwrap_or(Path::new("."));
     let profile = Profile::parse_with(&text, from, executable, any_exe())?;
     let mut tables = Vec::new();
     for name in profile.table_names() {
-        let bytes = profile.table(name)?;
-        tables.push((profile.tables[name].0.clone(), bytes));
+        match profile.table(name) {
+            Ok(bytes) => tables.push((profile.tables[name].0.clone(), bytes)),
+            Err(why) if OPTIONAL_TABLES.contains(&name) => {
+                tracing::warn!("{why}; the profile is installed without it");
+                println!("title profile table left out: {why}");
+            }
+            Err(why) => return Err(why),
+        }
     }
     std::fs::create_dir_all(into).map_err(|e| Refused::Unreadable(format!("{}: {e}", into.display())))?;
     for (file, bytes) in tables {
@@ -1396,6 +1412,38 @@ blake3 = "{}"
         if default_switches() {
             assert!(matches!(status(Some(empty.path()), &[9u8; 32]), Status::NotLoaded(_) | Status::Loaded(_) | Status::Refused(..)));
         }
+    }
+
+    #[test]
+    fn a_profile_installs_without_an_optional_table() {
+        let (dir, _, hash, text) = setup();
+        let list = b"made-up pipeline list";
+        let text = format!(
+            "{text}[[table]]\nname = \"pipelines\"\nfile = \"pipelines.bin\"\nblake3 = \"{}\"\n",
+            hex_of(blake3::hash(list).as_bytes())
+        );
+        let chosen = dir.path().join(FILE);
+        std::fs::write(&chosen, &text).unwrap();
+        let into = tempfile::tempdir().unwrap();
+        // Missing: installed without it.
+        let target = into.path().join("missing");
+        assert_eq!(install_file(&chosen, &hash, &target).unwrap(), target);
+        assert!(target.join(FILE).exists() && target.join("blocks.bin").exists() && !target.join("pipelines.bin").exists());
+        // Damaged (a short download): installed without it, the error says so.
+        std::fs::write(dir.path().join("pipelines.bin"), &list[..5]).unwrap();
+        let p = Profile::parse(&text, dir.path(), &hash).unwrap();
+        assert!(p.table("pipelines").unwrap_err().to_string().contains("damaged"));
+        let target = into.path().join("damaged");
+        assert_eq!(install_file(&chosen, &hash, &target).unwrap(), target);
+        assert!(target.join("blocks.bin").exists() && !target.join("pipelines.bin").exists());
+        // Sound: copied.
+        std::fs::write(dir.path().join("pipelines.bin"), list).unwrap();
+        let target = into.path().join("sound");
+        install_file(&chosen, &hash, &target).unwrap();
+        assert_eq!(std::fs::read(target.join("pipelines.bin")).unwrap(), list);
+        // A required table missing still refuses the profile.
+        std::fs::remove_file(dir.path().join("blocks.bin")).unwrap();
+        assert!(install_file(&chosen, &hash, &into.path().join("no-blocks")).is_err());
     }
 
     #[test]
