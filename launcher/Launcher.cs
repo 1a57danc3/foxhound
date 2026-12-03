@@ -827,7 +827,7 @@ namespace Foxhound
 
         // Switches the launcher's own process may carry (set in Windows) that it hands on: Info() strips every other
         // VICTORY_ variable of its own, so these reach the status check and the run alike. Further switches still win.
-        static readonly string[] Inherited = { "VICTORY_TITLE_PROFILE_DIR", "VICTORY_BCPACK_TABLES", "VICTORY_PROFILE_ANY_EXE" };
+        static readonly string[] Inherited = { "VICTORY_TITLE_PROFILE_DIR", "VICTORY_BCPACK_TABLES", "VICTORY_PROFILE_ANY_EXE", "VICTORY_TITLE_PROFILE" };
 
         // Switches that do not change a shader's translation: left out of the stamp that decides
         // whether the shaders are gone through again. (VICTORY_BVH_BUILDER is not among them: the

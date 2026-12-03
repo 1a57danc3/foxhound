@@ -392,6 +392,7 @@ the translator's among them, are in [docs/commands.md](docs/commands.md):
 | `VICTORY_DSTORAGE_SAME` | off | experimental fallback for streamed reads the program asks for again |
 | `VICTORY_RESIDENCY_PRIORITY` | off | memory the card uses every frame marked high priority, on PCs of 24 GB and more |
 | `VICTORY_TITLE_PROFILE_DIR`, `VICTORY_BCPACK_TABLES` | not set | developers: a title profile folder; a BCPack table file (in Further switches or Windows' environment) |
+| `VICTORY_TITLE_PROFILE` | not set | `off`: no title profile and no table file is looked for, as for a player who has none (to compare a start without one while one is installed; a translation change) |
 | `VICTORY_D3D12_CHECK` | on | `0`: no Windows 10 Direct3D 12 question (see *Troubleshooting*, Linux); works in Further switches |
 
 ## Building from source

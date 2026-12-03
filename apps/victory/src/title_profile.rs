@@ -172,6 +172,9 @@ fn bcpack_files(dir: &Path) -> Vec<PathBuf> {
 ///
 /// Each must parse; one that does not is said, and the next is tried.
 fn find_bcpack(profile: Option<&Profile>, exe_dir: Option<&Path>, hash: &[u8; 32]) -> Result<(Vec<u8>, String), String> {
+    if victory_profile::turned_off() {
+        return Err("no BCPack table file looked for (VICTORY_TITLE_PROFILE=off)".into());
+    }
     if let Some(path) = std::env::var_os("VICTORY_BCPACK_TABLES").map(PathBuf::from) {
         match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| usable(&b).map(|()| b)) {
             Ok(bytes) => return Ok((bytes, format!("{} (VICTORY_BCPACK_TABLES)", path.display()))),
@@ -284,7 +287,10 @@ pub(crate) fn status_line(exe: &Path, hash: &[u8; 32]) -> String {
         }
         Status::Refused(path, why) => format!("PROFILE refused {} | {}", field(&why), field(&path.display().to_string())),
         Status::NotLoaded(searched) => {
-            let searched: Vec<String> = searched.iter().map(|d| field(&d.display().to_string())).collect();
+            let mut searched: Vec<String> = searched.iter().map(|d| field(&d.display().to_string())).collect();
+            if victory_profile::turned_off() {
+                searched.push("nowhere (VICTORY_TITLE_PROFILE=off)".into());
+            }
             format!("PROFILE not-loaded | searched={} | bcpack={}", searched.join(";"), bcpack_found(false))
         }
     }

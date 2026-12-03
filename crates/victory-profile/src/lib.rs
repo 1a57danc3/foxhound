@@ -920,8 +920,12 @@ pub fn installed_place(executable: &[u8; 32]) -> Option<PathBuf> {
 ///    is, `install\profile.toml`).
 ///
 /// Table files (and the BCPack table file) are looked for in the same places.
+/// With `VICTORY_TITLE_PROFILE=off` ([`turned_off`]), none.
 pub fn places(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
+    if turned_off() {
+        return out;
+    }
     let mut push = |p: PathBuf| {
         if !p.as_os_str().is_empty() && !out.iter().any(|q| same_place(q, &p)) {
             out.push(p);
@@ -945,6 +949,13 @@ pub fn places(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// `VICTORY_TITLE_PROFILE=off`: no title profile and no table file is looked
+/// for anywhere, as for a player who has none (to compare a start without
+/// one while one is installed).
+pub fn turned_off() -> bool {
+    std::env::var("VICTORY_TITLE_PROFILE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
 }
 
 /// What a search of [`places`] found.
