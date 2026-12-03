@@ -161,7 +161,7 @@ such switch, so changing one translates again (a few minutes, once).
 | `VICTORY_TYPED_STORE_BASE` | on | a full-width typed store at a scalar or built offset runs where that offset is 0 at run time; `0`: refused, as in 0.8.3 (translation) |
 | `VICTORY_AMD_DIMS_APART`, `VICTORY_AMD_FOLD_BITS` | on, AMD cards only | size queries kept apart, and no folding of bit counts and reversals of constants: AMD's compiler mishandled both; tested on no AMD card (translation) |
 | `VICTORY_RT_WALKS` | off | `1`: compute programs whose code tests structure nodes run even while no structure builder runs and the profile names no hit-resolve programs (left out by default then: their walks find nothing) |
-| `VICTORY_AMBIENT_SHAPE` | on | without the profile's names, the light estimate finds its passes by the places their tables bind; `0`: off |
+| `VICTORY_AMBIENT_SHAPE` | off | `1`: without the profile's names, the light estimate looks for its passes by the places their tables bind (untrusted: checked against the profile's names it found other programs) |
 | `VICTORY_AMBIENT_FILTER` | `1` | the probe filter of the light estimate (magenta and deep blue); `2`: also neon green, 0.8.3's default |
 | `VICTORY_BCPACK_NEUTRAL` | on | without a BCPack table file, packed textures are filled with flat blocks of their kind; `0`: the requests fail, as before |
 | `VICTORY_PROFILE_ANY_EXE` | on | a title profile made for another copy of the executable keeps its roles and tables and drops its patch groups; `0`: refused |

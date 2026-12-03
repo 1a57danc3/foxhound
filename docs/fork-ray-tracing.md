@@ -192,7 +192,7 @@ fork's constant.
 | `VICTORY_AMBIENT_AIR=<multiple>` | what the air scatters is bounded by a multiple of the light around (off: a brown veil can stay in lit interiors) |
 | `VICTORY_AMBIENT_FLOOR=<level>` | a floor under the estimate in close views; the view's distance is measured from the scene's depth in the resolve pass (off) |
 | `VICTORY_AMBIENT_FILTER=1\|2` | probe light of the colours the program's leftovers have is dropped: `1` (the default) magenta and deep blue, `2` also neon green |
-| `VICTORY_AMBIENT_SHAPE=0` | without a title profile, the passes are not looked for by shape |
+| `VICTORY_AMBIENT_SHAPE=1` | without a title profile, the passes are looked for by shape (off by default: the rule found other programs than the profile names) |
 
 It is off while the builder runs.
 

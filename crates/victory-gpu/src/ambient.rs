@@ -128,7 +128,7 @@ fn title_names() -> &'static Names {
             if shape_on() {
                 tracing::info!(
                     profile = victory_profile::get().is_some(),
-                    "the stand-in for indirect light: the title profile names none of its programs; they are looked for by the places their tables bind (the reflections' stand-in stays off; VICTORY_AMBIENT_SHAPE=0: none)"
+                    "the stand-in for indirect light: the title profile names none of its programs; they are looked for by the places their tables bind (VICTORY_AMBIENT_SHAPE=1; the reflections' stand-in stays off)"
                 );
             } else {
                 crate::title::without("the stand-in for indirect light and reflections");
@@ -227,10 +227,14 @@ fn weak(role: Role) -> bool {
 static BY_SHAPE: Mutex<[Vec<[u8; 32]>; 4]> = Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
 
 /// Whether programs are looked for by the places their tables bind
-/// (`VICTORY_AMBIENT_SHAPE=0`: not; the stand-in then needs the profile).
+/// (`VICTORY_AMBIENT_SHAPE=1`; off by default, so the stand-in needs the
+/// profile). Off since a run with the profile compared the rule with the
+/// profile's names: it gave the radiance and air parts to programs the
+/// profile does not name in every one of 48 checks, and found none of the
+/// named ones.
 fn shape_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_SHAPE").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_SHAPE").is_some_and(|v| v == "1"))
 }
 
 /// A compute program's part by the places its tables bind, those the hooks
@@ -688,6 +692,15 @@ struct Said {
     last_frame: AtomicU64,
     /// Bit 0 opaque surfaces, 1 alpha, 2 water, 3 others.
     layers: AtomicU64,
+    /// Of the dispatches followed: those that read the depth kept, and those that did not because
+    /// the kept one is of another size (the last pair of sizes, as width << 32 | height), was kept
+    /// more than two frames before, or the depth kept is off (`VICTORY_AMBIENT_MISS_DEPTH=usual`).
+    kept: AtomicU64,
+    kept_size: AtomicU64,
+    kept_stale: AtomicU64,
+    kept_off: AtomicU64,
+    size_held: AtomicU64,
+    size_asked: AtomicU64,
 }
 
 static SAID_MISS: Said = Said {
@@ -697,6 +710,12 @@ static SAID_MISS: Said = Said {
     not_ready: AtomicU64::new(0),
     last_frame: AtomicU64::new(u64::MAX),
     layers: AtomicU64::new(0),
+    kept: AtomicU64::new(0),
+    kept_size: AtomicU64::new(0),
+    kept_stale: AtomicU64::new(0),
+    kept_off: AtomicU64::new(0),
+    size_held: AtomicU64::new(0),
+    size_asked: AtomicU64::new(0),
 };
 
 /// What came of a dispatch of the miss program, counted for the line.
@@ -828,7 +847,8 @@ pub(crate) fn note_miss(note: MissNote) {
         "a stand-in for reflections (VICTORY_AMBIENT_SPECULAR={share},{sky}) in the last {:.0} s: \
          {} frames, {} dispatches of the miss program followed (surfaces: {}), each by an estimate along \
          the reflected direction put in right after it (before the screen-space resolve); {} of layers it does not \
-         follow ({}) and {} before a frame's light was kept left as the title had them",
+         follow ({}) and {} before a frame's light was kept left as the title had them; the depth kept read by {} \
+         of those followed (not by {} where it is of another size: kept {}, asked {}; {} kept too long ago; {} with it off)",
         now.duration_since(since).as_secs_f32(),
         s.frames.swap(0, Relaxed),
         s.ran.swap(0, Relaxed),
@@ -836,7 +856,18 @@ pub(crate) fn note_miss(note: MissNote) {
         s.left.swap(0, Relaxed),
         if by_layer.is_empty() { "-".to_owned() } else { by_layer.join(", ") },
         s.not_ready.swap(0, Relaxed),
+        s.kept.swap(0, Relaxed),
+        s.kept_size.swap(0, Relaxed),
+        size_text(s.size_held.load(Relaxed)),
+        size_text(s.size_asked.load(Relaxed)),
+        s.kept_stale.swap(0, Relaxed),
+        s.kept_off.swap(0, Relaxed),
     );
+}
+
+/// A size word (width << 32 | height) as `<width>x<height>`; `-` for none.
+fn size_text(word: u64) -> String {
+    if word == 0 { "-".to_owned() } else { format!("{}x{}", word >> 32, word & 0xffff_ffff) }
 }
 
 /// By the title's program followed (resolve, radiance, air, miss): how often
@@ -940,10 +971,25 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     let size_word = u64::from(views.depth_size[0]) << 32 | u64::from(views.depth_size[1]);
     let frame = crate::frame::current();
     // The depth kept, if it is of this size and of this frame or the two before.
-    let kept = role == Role::Miss
-        && kept_depth()
-        && DEPTH_KEPT.load(Ordering::Relaxed) == size_word
-        && frame.wrapping_sub(DEPTH_KEPT_IN.load(Ordering::Relaxed)) <= 2;
+    let kept = role == Role::Miss && {
+        let said = &SAID_MISS;
+        let held = DEPTH_KEPT.load(Ordering::Relaxed);
+        if !kept_depth() {
+            said.kept_off.fetch_add(1, Ordering::Relaxed);
+            false
+        } else if held != size_word {
+            said.kept_size.fetch_add(1, Ordering::Relaxed);
+            said.size_held.store(held, Ordering::Relaxed);
+            said.size_asked.store(size_word, Ordering::Relaxed);
+            false
+        } else if frame.wrapping_sub(DEPTH_KEPT_IN.load(Ordering::Relaxed)) > 2 {
+            said.kept_stale.fetch_add(1, Ordering::Relaxed);
+            false
+        } else {
+            said.kept.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+    };
     let [strength, radius] = shade();
     let floats = [level, constant, strength, radius, 0.1, 0.45];
     let mut words = [0u32; 16];
