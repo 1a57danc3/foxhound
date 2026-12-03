@@ -43,10 +43,9 @@ What is known to be wrong:
 - **Video textures** shown in bright surroundings are far too dark; which input differs from the console is not
   found yet.
 - **Left out:** two of the tested program's passes are left out when its title profile names them (role
-  `leave_out`): one smeared blocks of pixels, the other cost 5.6 ms of GPU a frame. Without a title profile the
-  launcher leaves the same two out by hash (`VICTORY_LEAVE_OUT=<16-hex hash>,...` does it by hand); a start
-  without the launcher runs them. Without a profile the light estimate and the bake uploads find their passes by
-  rules that name no program, which may miss; the picture without the interface for frame generation is not
+  `leave_out`): one smeared blocks of pixels, the other cost 5.6 ms of GPU a frame. Without a title profile both
+  run (`VICTORY_LEAVE_OUT=<16-hex hash>,...` leaves programs out by hand). Without a profile the light estimate
+  and the bake uploads find their passes by rules that name no program, which may miss; the picture without the interface for frame generation is not
   taken; the water fixes are not applied. The log names each.
 - **HUD at 1440p:** with a title profile older than 0.8.3.5's, the HUD and menus are drawn larger than on the
   console, and menus can run past the screen. The 0.8.3.5 profile's interface canvas keeps their size.

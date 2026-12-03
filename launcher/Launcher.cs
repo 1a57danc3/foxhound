@@ -790,7 +790,7 @@ namespace Foxhound
         public static bool VramOffered(Card card, double gb) { return card.Gb <= 0 || gb < card.Gb - 0.25; }
 
         // The switch set tested on a 12 GB RTX card (see scripts\play-foxhound.ps1 for what each is). v0.8.2's, less its
-        // leave-out (passed below when no title profile names those programs) and its texture pass time (the engine's
+        // leave-out (a title profile's leave_out role names those programs) and its texture pass time (the engine's
         // default since 0.8.3.5). The launcher sets no engine defaults of its own beyond these: 0.8.3's KEEP_SHOWN=2,
         // QUEUE_SNAPSHOT=1, TEXTURE_STAGE_MS=24, PRESSURE_RELATIVE and the 16 GB window layout were never measured as
         // shipped and are gone (the last is the "PC memory" row now).
@@ -819,11 +819,6 @@ namespace Foxhound
             "VICTORY_AMBIENT_SPECULAR=1", "VICTORY_EARLY_DEPTH=1",
             "VICTORY_PIPELINE_BOOK=1",
         };
-
-        // Without a title profile: the two programs that leave black tiles in the water's light on NVIDIA cards, left out
-        // by hash as v0.8.2 did for everyone (a loaded profile's leave_out role names them). A LEAVE_OUT line in Further
-        // switches replaces it.
-        public const string NoProfileLeaveOut = "02384a60fda6f2d0,731a39171b568298";
 
         // Switches the launcher's own process may carry (set in Windows) that it hands on: Info() strips every other
         // VICTORY_ variable of its own, so these reach the status check and the run alike. Further switches still win.
@@ -1229,7 +1224,6 @@ namespace Foxhound
             }
             env["VICTORY_LOG"] = s.Get("log", "full") == "warn" ? "warn" : "info";
             if (Diag(s)) env["VICTORY_RECORD"] = CaptureDir;
-            if (!profile.Loaded) env["VICTORY_LEAVE_OUT"] = NoProfileLeaveOut;
             foreach (KeyValuePair<string, string> p in ExtraLines(s)) env[p.Key] = p.Value;
             return env;
         }
