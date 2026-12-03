@@ -700,7 +700,7 @@ namespace Foxhound
                     "How the game's window is shown (the game sets it when it starts). Fullscreen keeps the picture's aspect ratio with black bars when the monitor differs (not with FSR frame generation: the picture is stretched to the monitor then), and scales a picture larger than the monitor down to it; the 3440x1440 ultrawide resolution keeps its wide output. Fullscreen draws at the monitor's own pixels on a scaled desktop. Exclusive fullscreen is not available."),
                 new Opt("Picture", "dlss", "DLSS", false, "balanced",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance", "ultraperformance" },
-                    new string[] { "Off (the game's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)", "Ultra Performance (scene at 33%)" },
+                    new string[] { "Off (the game's own upscaling)", "DLAA (scene at full size; known fault: white blocks low in the picture)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)", "Ultra Performance (scene at 33%)" },
                     "NVIDIA RTX cards: the scene is drawn smaller and DLSS makes the full picture from it. Needs the title profile and the folder of NVIDIA's Streamline SDK (Folders, below; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
                 new Opt("Picture", "fsr", "FSR upscaling", false, "off",
                     new string[] { "off", "auto", "3" },
@@ -727,7 +727,7 @@ namespace Foxhound
                 new Opt("Light and water", "ambient", "Dark areas", false, "0.8",
                     new string[] { "0.6", "0.8", "1.0", "1.3", "1.6" },
                     new string[] { "Darker (0.6)", "As tested (0.8)", "Brighter (1.0)", "Bright (1.3)", "Brightest (1.6)" },
-                    "While ray tracing is off, an estimate stands in for the light that reaches rooms and shadows indirectly. This is the share of that estimate that is used; a higher value lifts dark rooms and shadows. The estimate needs the title profile (it finds the game's light passes by it): without it rooms and shadows are darker and this row does nothing."),
+                    "While ray tracing is off, an estimate stands in for the light that reaches rooms and shadows indirectly. This is the share of that estimate that is used; a higher value lifts dark rooms and shadows. The estimate needs the title profile (it finds the game's light passes by it): without it the game's own light runs with nothing to stop its rays, lit rooms and places flood with white glare, and this row does nothing."),
                 new Opt("Light and water", "water", "Water", false, "light",
                     new string[] { "light", "nopatches" },
                     new string[] { "With its light (dark patches can show)", "No dark patches (darker water, faster)" },
@@ -1425,7 +1425,7 @@ namespace Foxhound
             // v0.8.2 fixed the water's dark blocks: its lighting is on again for everyone.
             picks.Add(new KeyValuePair<string, string>("water", "light"));
             picks.Add(new KeyValuePair<string, string>("rt", "off"));
-            if (!profile.Loaded) notes.Add("No title profile: textures packed with BCPack show flat grey, rooms and shadows are darker and some known shader faults are not fixed. Load it for the tested picture.");
+            if (!profile.Loaded) notes.Add("No title profile: textures packed with BCPack show flat grey, lit rooms and places flood with white glare (the light estimate needs the profile) and some known shader faults are not fixed. Load it for the tested picture.");
             if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB of RAM: the tested PC has 32 GB, and the game uses about 48 GB of memory in all. The page file must cover the rest (Play warns when it cannot).", ram));
             if (threads < 12) notes.Add(string.Format("{0} processor threads (tested: 16): the processor is the limit in busy scenes, expect under 30 fps there.", threads));
             return picks;
@@ -2703,7 +2703,7 @@ namespace Foxhound
             "To use them, do one of these:\n" +
             "- Put both files beside Foxhound.exe (or in a folder inside it, or beside the game's .exe), then press Play or restart Foxhound.\n" +
             "- Or press \"Load title profile...\" and choose profile.toml (keep bcpack-tables.bin beside it). They are checked against your game and copied to Foxhound's own folder.\n\n" +
-            "Without them the game still starts, but: no 1440p or ultrawide output (the Series X profile runs at the game's own 4K output), no DLSS, FSR or frame generation, no 40 or 60 fps, textures packed with BCPack show flat grey, rooms and shadows are darker, and some known shader faults are not fixed.";
+            "Without them the game still starts, but: no 1440p or ultrawide output (the Series X profile runs at the game's own 4K output), no DLSS, FSR or frame generation, no 40 or 60 fps, textures packed with BCPack show flat grey, lit rooms and places flood with white glare (the light estimate needs the profile), and some known shader faults are not fixed.";
 
         // Arguments: --game <folder or executable> sets the game folder; --play starts at once
         // with the saved settings (for a shortcut that skips this window); --prepare translates the
@@ -2966,7 +2966,7 @@ namespace Foxhound
                 profileState.ForeColor = Theme.Accent;
                 profileNote.Text = foundProfile != null
                     ? "Found " + foundProfile + ": press \"Install found profile\"."
-                    : "Without it: no 1440p, DLSS, FSR, frame generation or 40/60 fps; BCPack textures show flat grey; rooms are darker. Put profile.toml and bcpack-tables.bin beside Foxhound.exe, or press Load." +
+                    : "Without it: no 1440p, DLSS, FSR, frame generation or 40/60 fps; BCPack textures show flat grey; lit places flood with white glare. Put profile.toml and bcpack-tables.bin beside Foxhound.exe, or press Load." +
                       (p.Bcpack == "ok" ? " (A BCPack table file was found: textures are unpacked.)" : "");
             }
         }
@@ -3385,7 +3385,7 @@ namespace Foxhound
                 {
                     bool profileWhy = !p.Loaded || p.ExeDiffers;
                     string text = "These choices do not apply now:\n\n- " + string.Join("\n- ", lost.ToArray()) + "\n\n" +
-                        (!p.Loaded ? "Without the title profile, textures packed with BCPack also show flat grey, rooms and shadows are darker, and some known shader faults are not fixed.\n\n"
+                        (!p.Loaded ? "Without the title profile, textures packed with BCPack also show flat grey, lit rooms and places flood with white glare (the light estimate needs the profile), and some known shader faults are not fixed.\n\n"
                             : p.ExeDiffers ? "The title profile was made for another copy of the game's .exe (changed, or another version): its patches are off.\n\n" : "") +
                         "Your choices are kept and apply once their need is met.";
                     string[] buttons = profileWhy ? new string[] { "Load title profile...", "Play without them", "Cancel" } : new string[] { "Play without them", "Cancel" };

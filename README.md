@@ -63,7 +63,8 @@ No tools and no build: about 10 minutes.
 6. **Load the title profile** (see *Title profiles*). It is two files, `profile.toml` and `bcpack-tables.bin`: keep
    them together. Press **Load title profile…** and choose `profile.toml`, or put both files beside `Foxhound.exe`
    or the program's `.exe`, where they are found as they are. The profile row then says **Loaded**. Without it the
-   1440p output, DLSS, FSR and frame generation are off, and packed textures are flat colour. A copy installed with
+   1440p output, DLSS, FSR and frame generation are off, packed textures are flat colour, and lit places flood with
+   white glare (the light estimate needs the profile). A copy installed with
    the button wins over files placed beside the programs: after an update, load the new profile with the button.
 7. **Choose your settings** (see *Recommended settings* and *Upscaling and frame generation*) and press **Play**.
    The **Ray tracing** row is Off by default; *Software* is experimental, costs frame rate, and re-prepares shaders

@@ -96,8 +96,9 @@ Without the title profile the game still starts, but:
 - no 40 or 60 fps: the game's own 30;
 - textures packed with BCPack show flat colour (the table file is needed
   for them even with a profile);
-- "Dark areas" finds the passes it lightens by a rule that may miss them,
-  so rooms and shadows can be darker;
+- the light estimate ("Dark areas") cannot find the game's light passes:
+  the game's own light runs with nothing to stop its rays, and lit rooms
+  and places flood with white glare;
 - the "Water" choice does nothing, and some known shader faults are not
   fixed.
 Those rows show "Needs the title profile" in place of their choices. Your
@@ -138,7 +139,9 @@ Picture
                       when the monitor differs) / borderless window / window.
   DLSS                Off / DLAA / Quality / Balanced / Performance / Ultra
                       Performance. NVIDIA RTX; needs the title profile and
-                      the Streamline folder.
+                      the Streamline folder. DLAA has a known fault at 1440p:
+                      white blocks low in the picture, on lit floors. Use
+                      Quality until it is fixed.
   FSR upscaling       Off / FSR (FSR 4 where the driver offers it, else 3.1) /
                       FSR 3.1. Any card; used only when DLSS is off. Needs the
                       title profile and the FidelityFX folder.
